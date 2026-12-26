@@ -1,0 +1,7 @@
+/target/
+.env
+*.sqlite3*
+/local/
+*.token
+*.log
+.DS_Store
