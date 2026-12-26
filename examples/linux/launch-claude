@@ -1,0 +1,24 @@
+#!/bin/sh
+# Example for a dedicated, unprivileged Linux service account. See docs/linux.md.
+# Requires a minimal read-only CLI rootfs and a narrowly scoped local relay.
+set -eu
+test "$(id -u)" != 0
+test -S /run/ade-model/relay.sock
+test -d "$HOME"
+case "${BUDEUL_ADE_ACCESS:-}" in
+  read) mount=--ro-bind ;;
+  edit) mount=--bind ;;
+  *) exit 64 ;;
+esac
+exec /usr/bin/bwrap \
+  --die-with-parent --unshare-all --clearenv \
+  --ro-bind /opt/ade/cli-root / \
+  --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run \
+  --ro-bind /run/ade-model/relay.sock /run/model.sock \
+  --bind "$HOME" /home/ade "$mount" "$PWD" /workspace --chdir /workspace \
+  --setenv HOME /home/ade --setenv CLAUDE_CONFIG_DIR /home/ade/.claude \
+  --setenv PATH /usr/local/bin:/usr/bin:/bin --setenv SHELL /bin/bash \
+  --setenv CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC 1 \
+  --setenv ANTHROPIC_BASE_URL http://127.0.0.1:18181 \
+  --setenv ANTHROPIC_API_KEY relay-placeholder \
+  /usr/local/bin/ade-relay-entry "$@"

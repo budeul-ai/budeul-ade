@@ -1,0 +1,15 @@
+#!/bin/sh
+# Runs inside the CLI namespace. Probe only the private relay.
+set -eu
+/usr/bin/socat TCP-LISTEN:18181,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/run/model.sock &
+relay=$!
+attempt=0
+while [ "$attempt" -lt 5 ]; do
+  attempt=$((attempt+1))
+  kill -0 "$relay" || exit 69
+  code=$(/usr/bin/curl -q --silent --noproxy "*" --max-time 1 --output /dev/null \
+    --write-out "%{http_code}" http://127.0.0.1:18181/healthz) || code=000
+  case "$code" in 200|204) exec /usr/local/bin/claude "$@" ;; esac
+  sleep 1
+done
+exit 69
