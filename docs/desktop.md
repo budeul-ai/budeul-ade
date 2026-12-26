@@ -12,7 +12,7 @@ Open the universal DMG and drag **budeul ADE** into Applications. The package in
 
 Use **Workspace → 작업 공간 연결** or **⌘O**.
 
-Recent workspaces appear first. Select one to return to its last explicitly selected session, even when another session has more recent activity. The view opens on the latest turn. An ended conversation remains available for reading. Use the pencil to set a local alias or remove an inactive bookmark. Removing a bookmark leaves the files and history intact.
+Recent workspaces appear first. Select one to return to its last explicitly selected session, even when another session has more recent activity. The view opens on the latest turn. An ended conversation remains available for reading. Use the pencil to set a local alias, disconnect an open workspace or remove an inactive bookmark. Removing a bookmark leaves the files and history intact.
 
 | Option | What happens |
 | --- | --- |
@@ -36,7 +36,9 @@ Folder-created assignments live under `assignments/<id>/` in that directory. The
 
 The native bridge permits only the ADE control operations. A fresh connection ID prevents a late request from targeting a different workspace. For a desktop-owned listener it runs the sibling `budeul-ade` binary with `serve --config FILE --desktop-pipe`. This private, newline-delimited pipe carries operator requests. The regular loopback MCP endpoint is available concurrently. No browser listener is started. Do not expose the pipe as a network service or log its messages.
 
-Switching projects or quitting closes the owned listener. A claimed turn remains with its separate supervisor. Reopen the same configuration to recover the recorded result. An attached external console remains active after the desktop client quits. For uninterrupted remote access operate the separate headless daemon on Linux and use an authenticated gateway for MCP. The current desktop connector is local only.
+Switching projects keeps each open listener and its MCP address alive. Only the foreground view polls for output. Switching back restores in-memory drafts for that same connection. Late responses from the old view are discarded. After a lost turn response the desktop looks up the original request ID before retrying. A failed switch preserves the current connection.
+
+**연결 끊기** or quitting closes app-owned listeners. A claimed turn remains with its separate supervisor. Reopen the same configuration to recover the recorded result. A new listener can receive a different address. On launch the app reconnects only the last active bookmark. An attached external console remains active after the desktop client quits. For uninterrupted remote access operate the separate headless daemon on Linux and use an authenticated gateway for MCP. The current desktop connector is local only.
 
 ## Build locally
 

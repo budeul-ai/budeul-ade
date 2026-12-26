@@ -1,0 +1,238 @@
+//! A bookmark, an open listener and a visible view have different lifetimes.
+use crate::{
+    Result,
+    connection::Connection,
+    profile::Profile,
+    registry::{Identity, Registry},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard},
+};
+use uuid::Uuid;
+
+struct Workspace {
+    // Stable only for the life of this validated link, never written to disk.
+    instance: String,
+    profile: Profile,
+    identity: Option<Identity>,
+    endpoint: Option<String>,
+    link: Mutex<Connection>,
+}
+
+struct View {
+    id: String,
+    key: String,
+    last_selection: u64,
+}
+
+#[derive(Default)]
+struct Open {
+    links: HashMap<String, Arc<Workspace>>,
+    view: Option<View>,
+    exiting: bool,
+}
+
+impl Open {
+    fn active(&self, id: &str) -> Result<Arc<Workspace>> {
+        let view = self
+            .view
+            .as_ref()
+            .filter(|v| v.id == id)
+            .ok_or("stale_connection")?;
+        self.links.get(&view.key).cloned().ok_or("no_connection")
+    }
+}
+
+#[derive(Default)]
+pub struct Studio {
+    open: Mutex<Open>,
+    // Only one switch or disconnect at a time. Polling and MCP requests remain independent.
+    changing: Mutex<()>,
+}
+
+impl Studio {
+    fn state(&self) -> Result<MutexGuard<'_, Open>> {
+        self.open.lock().map_err(|_| "offline")
+    }
+
+    pub fn list(&self, dir: &Path) -> Result<Vec<Value>> {
+        let open = self.state()?;
+        let mut result = Registry::load(dir)?.summaries();
+        for item in &mut result {
+            if let Some(link) = item["key"].as_str().and_then(|k| open.links.get(k)) {
+                item["instance"] = json!(link.instance);
+                item["mcp"] = json!(link.endpoint);
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn edit(&self, dir: &Path, key: &str, alias: Option<&str>) -> Result<()> {
+        let _change = self.changing.try_lock().map_err(|_| "connection_busy")?;
+        let open = self.state()?;
+        let mut list = Registry::load(dir)?;
+        if let Some(name) = alias {
+            list.rename(key, name)?;
+        } else {
+            if open.links.contains_key(key) {
+                return Err("workspace_connected");
+            }
+            list.forget(key);
+        }
+        list.save(dir)
+    }
+
+    pub fn remember(&self, dir: &Path, id: &str, sid: String, sequence: u64) -> Result<()> {
+        let mut open = self.state()?;
+        let view = open
+            .view
+            .as_mut()
+            .filter(|v| v.id == id)
+            .ok_or("stale_connection")?;
+        if sequence <= view.last_selection {
+            return Ok(());
+        }
+        let mut list = Registry::load(dir)?;
+        list.select(&view.key, sid)?;
+        list.save(dir)?;
+        view.last_selection = sequence;
+        Ok(())
+    }
+
+    fn workspace(&self, program: &Path, profile: Profile) -> Result<Arc<Workspace>> {
+        profile.verify()?;
+        let tree = profile.local_tree()?;
+        {
+            let open = self.state()?;
+            for live in open.links.values() {
+                if live.profile == profile {
+                    return Ok(live.clone());
+                }
+                if (!live.profile.attached && live.profile.path == profile.path)
+                    || tree
+                        .as_ref()
+                        .is_some_and(|t| live.identity.as_ref().is_some_and(|i| &i.tree == t))
+                {
+                    return Err("workspace_connected");
+                }
+            }
+        }
+        let mut link = if profile.attached {
+            Connection::attach(&profile.path)?
+        } else {
+            Connection::start(program, &profile.path)?
+        };
+        let identity = link.identity()?;
+        if tree.is_some() && identity.as_ref().map(|i| &i.tree) != tree.as_ref() {
+            return Err("workspace_replaced");
+        }
+        let endpoint = link.endpoint().map(str::to_owned);
+        Ok(Arc::new(Workspace {
+            instance: Uuid::new_v4().to_string(),
+            profile,
+            identity,
+            endpoint,
+            link: Mutex::new(link),
+        }))
+    }
+
+    pub fn connect(
+        &self,
+        dir: &Path,
+        program: &Path,
+        choose: impl FnOnce(&Registry) -> Result<Profile>,
+    ) -> Result<Value> {
+        let _change = self.changing.try_lock().map_err(|_| "connection_busy")?;
+        let saved = Registry::load(dir)?;
+        let profile = choose(&saved)?;
+        let workspace = self.workspace(program, profile)?;
+        let selected = saved.pin(&workspace.profile, workspace.identity.as_ref());
+        let initial = workspace
+            .link
+            .lock()
+            .map_err(|_| "offline")?
+            .call("state", json!({"session_id":selected,"revision":null}))?;
+        if initial["error"] == "lease_changed" {
+            return Err("lease_changed");
+        }
+        // No global lock is held while picking a file or talking to a process.
+        // A failed connection leaves the previous selection and daemon in place.
+        let mut open = self.state()?;
+        if open.exiting {
+            return Err("offline");
+        }
+        let mut list = Registry::load(dir)?;
+        let key = list.activate(
+            workspace.profile.clone(),
+            workspace.identity.clone(),
+            &initial,
+        )?;
+        if let Some(identity) = &workspace.identity
+            && open.links.iter().any(|(k, w)| {
+                k != &key && w.identity.as_ref().is_some_and(|i| i.tree == identity.tree)
+            })
+        {
+            return Err("workspace_connected");
+        }
+        list.save(dir)?;
+        // Always rotate the view, including A -> B -> A with an unchanged listener.
+        let id = Uuid::new_v4().to_string();
+        let previous = open.links.insert(key.clone(), workspace.clone());
+        open.view = Some(View {
+            id: id.clone(),
+            key: key.clone(),
+            last_selection: 0,
+        });
+        drop(open);
+        drop(previous);
+        Ok(
+            json!({"id":id,"key":key,"instance":workspace.instance,"attached":workspace.profile.attached,
+            "mcp":workspace.endpoint,"initial":initial}),
+        )
+    }
+
+    pub fn operation(&self, id: &str, name: &str, args: Value) -> Result<Value> {
+        let workspace = self.state()?.active(id)?;
+        let mut link = workspace.link.lock().map_err(|_| "offline")?;
+        // Check once after waiting for the pipe and again before returning its result.
+        self.state()?.active(id)?;
+        let result = link.call(name, args);
+        self.state()?.active(id)?;
+        result
+    }
+
+    pub fn disconnect(&self, dir: &Path, key: &str, instance: &str) -> Result<()> {
+        let _change = self.changing.try_lock().map_err(|_| "connection_busy")?;
+        let mut open = self.state()?;
+        if !open.links.get(key).is_some_and(|w| w.instance == instance) {
+            return Err("stale_connection");
+        }
+        if open.view.as_ref().is_some_and(|v| v.key == key) {
+            let mut list = Registry::load(dir)?;
+            list.clear_active();
+            list.save(dir)?;
+            open.view = None;
+        }
+        let removed = open.links.remove(key);
+        drop(open);
+        drop(removed);
+        Ok(())
+    }
+
+    pub fn shutdown(&self) {
+        if let Ok(mut open) = self.open.lock() {
+            open.exiting = true;
+            open.view = None;
+            let links = std::mem::take(&mut open.links);
+            drop(open);
+            drop(links);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "studio_tests.rs"]
+mod tests;

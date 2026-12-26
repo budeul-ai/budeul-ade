@@ -28,6 +28,8 @@ rfd = "0.17"
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+# Only compiles the explicitly selected, ignored end-to-end test.
+live-qa = []
 
 [profile.dev]
 debug = 0

@@ -28,6 +28,7 @@ def main():
     init = sub.add_parser("init")
     init.add_argument("root", type=Path)
     init.add_argument("launcher", type=Path)
+    init.add_argument("--ephemeral-port", action="store_true", help="let the OS pick a free loopback port")
     renew = sub.add_parser("renew")
     renew.add_argument("root", type=Path)
     args = parser.parse_args()
@@ -45,7 +46,7 @@ def main():
             (root / name).mkdir()
         binding = {"workspace_id": str(uuid.uuid4()), "generation": 1}
         config = {
-            **binding, "listen": "127.0.0.1:7823", "workspace": str(root / "work"),
+            **binding, "listen": "127.0.0.1:0" if args.ephemeral_port else "127.0.0.1:7823", "workspace": str(root / "work"),
             "state_dir": str(root / "data"), "runner_home": str(root / "homes"),
             "claude_path": str(launcher), "lease_file": str(lease),
             "tools": "read", "timeout_seconds": 600,

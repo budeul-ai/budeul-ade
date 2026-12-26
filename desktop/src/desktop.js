@@ -6,6 +6,8 @@ let pollingStarted = false;
 const invoke = window.__TAURI__.core.invoke;
 const workspaceErrors = {
   no_connection: "",
+  stale_connection: "다른 작업 공간으로 전환되었습니다.",
+  connection_busy: "다른 연결 작업이 진행 중입니다.",
   registry_unavailable: "저장된 작업 공간 목록을 읽지 못했습니다.",
   registry_full: "최근 작업 공간을 정리한 뒤 다시 시도하세요.",
   multiple_assignments: "기존 설정이 여러 개입니다. 로컬 설정 열기에서 사용할 config.json을 선택하세요.",
@@ -40,11 +42,12 @@ picker.innerHTML = `
       <label for="workspaceAlias">작업 공간 별칭</label>
       <input id="workspaceAlias" maxlength="60" autocomplete="off" placeholder="비우면 원래 이름이 표시됩니다">
       <div class="dialog-actions">
+        <button id="disconnectWorkspace" type="button" class="negative">연결 끊기</button>
         <button id="forgetWorkspace" type="button" class="negative">목록에서 제거</button>
         <span class="spacer"></span><button type="button" id="backToRecent">취소</button>
         <button class="primary">저장</button>
       </div>
-      <small>목록에서 제거해도 작업 파일과 대화는 유지됩니다.</small>
+      <small id="workspaceNote"></small>
     </form>
   </section>
   <div class="add-sources"><h3>작업 공간 추가</h3>
@@ -94,7 +97,13 @@ function editRecent(item) {
   $("editWorkspace").hidden = !item;
   $("recentList").hidden = !!item;
   if (!item) return;
-  $("forgetWorkspace").hidden = item.key === connection?.key;
+  $("forgetWorkspace").hidden = !!item.instance;
+  $("disconnectWorkspace").hidden = !item.instance;
+  $("disconnectWorkspace").textContent = "연결 끊기";
+  $("workspaceNote").textContent = !item.instance
+    ? "목록에서 제거해도 작업 파일과 대화는 유지됩니다."
+    : item.attached ? "연결을 끊어도 외부 데몬은 계속 실행됩니다."
+    : "연결을 끊으면 이 작업 공간의 MCP 주소가 종료됩니다. 실행 중인 턴은 계속될 수 있습니다.";
   $("workspaceAlias").value = item.name;
   $("workspaceAlias").select();
 }
@@ -129,7 +138,9 @@ async function showRecent() {
       open.innerHTML = icon(item.attached ? "activity" : "folder", 16) +
         '<span><b class="clip"></b><small></small></span>';
       open.querySelector("b").textContent = item.name;
-      open.querySelector("small").textContent = item.attached ? "외부 연결" : "앱 관리";
+      const kind = item.attached ? "외부 연결" : "앱 관리";
+      const status = active ? (online ? "연결됨" : "연결 끊김") : item.instance ? "열어 둠" : "미연결";
+      open.querySelector("small").textContent = [kind, status, item.mcp].filter(Boolean).join(" · ");
       if (active && online) open.insertAdjacentHTML("beforeend",icon("done"));
       open.onclick = () => openConnection("recent", item.key);
       const edit = document.createElement("button");
@@ -159,14 +170,77 @@ function showError(code) {
   status.textContent=workspaceErrors[code]??workspaceErrors.offline;
   status.hidden=!status.textContent;
 }
-async function desktopRequest(name,args){
+// Drafts and uncertain operations never cross an instance or survive app exit.
+const workspaceMemory = new Map();
+window.desktopReady = () => !!connection && !connecting;
+function mountWorkspace(next) {
+  ++serial;
+  polling = false;
+  if (connection && !expired) {
+    rememberDraft();
+    workspaceMemory.set(connection.instance,{drafts, sent, retry});
+  }
+  connection = next;
+  const memory = next && workspaceMemory.get(next.instance);
+  drafts = memory?.drafts ?? new Map();
+  sent = memory?.sent ?? new Map();
+  retry = memory?.retry ?? null;
+  editorId = closing = selectedTurn = reviewedTurn = null;
+  draft.value = $("query").value = $("sessionName").value = "";
+  $("notice").hidden = true;
+  folded.clear();
+  tab = "output";
+  filter = "all";
+  panel = "changes";
+  document.body.classList.remove("expanded", "mobile-review", "menu");
+  document.body.classList.add("no-review");
+  expired = false;
+  online = !!next;
+  errorMessage = "";
+  selectionSequence = 0;
+  const initial = next?.initial ?? {sessions:[], generation:"—",access:"read",at:Date.now()/1000};
+  if (next) delete next.initial;
+  selectedId = initial.sessions[0]?.id;
+  lastPulse = Date.now()/1000;
+  receive(initial);
+  if (turn?.output?.patch && !mobile.matches) {
+    document.body.classList.remove("no-review");
+    reviewedTurn = turn.id;
+  }
+}
+
+$("disconnectWorkspace").onclick = async event => {
+  if (!editing?.instance || connecting || locked) return;
+  const button = event.currentTarget;
+  if (button.textContent !== "연결 끊기 확인") {
+    button.textContent = "연결 끊기 확인";
+    $("workspaceNote").textContent += " 저장하지 않은 입력도 지워집니다.";
+    return;
+  }
+  const {key,instance} = editing;
+  connecting = true;
   try {
-    const response=await invoke("operation",{id:connection.id,name,args});
+    await invoke("disconnect", {key,instance});
+    if (connection?.instance === instance) mountWorkspace(null);
+    workspaceMemory.delete(instance);
+    showError("no_connection");
+  } catch(error) {showError(String(error));}
+  finally {connecting = false; showConnection();}
+};
+
+async function desktopRequest(name,args){
+  const id=connection?.id;
+  if(!id) throw Error("no_connection");
+  try {
+    const response=await invoke("operation",{id,name,args});
+    if (id !== connection?.id) throw Error("stale_connection");
     if(response?.error)throw Error(response.error);
     return response;
   }catch(error){
+    if (id !== connection?.id) throw Error("stale_connection");
     const message=error.message||String(error);
     if(["lease_changed","lease_invalid_or_expired","workspace_replaced","cannot_open_private_file","profile_changed"].includes(message)){
+      workspaceMemory.delete(connection.instance);
       disableAccess();showError("lease_changed");showConnection();
       throw Error("lease_changed");
     }
@@ -177,34 +251,15 @@ async function desktopRequest(name,args){
 }
 async function openConnection(kind, key = null){
   if(connecting||locked)return;
-  if(connection && kind!=="resume" && (draft.value.trim()||retry||[...drafts.values()].some(s=>s.trim())) &&
-     !window.confirm("연결을 변경하면 전송하지 않은 입력이 사라집니다. 계속할까요?"))return;
   connecting=true;
+  ++serial;
+  polling=false;
   showError("no_connection");
   picker.querySelectorAll("button").forEach(b=>b.disabled=true);
   try {
     const next=await invoke("connect",{kind,key});
-    if(connection && connection.id!==next.id){
-      serial++;
-      sessionStorage.removeItem("ade.selected");
-      location.reload();
-      return;
-    }
-    const initial = next.initial;
-    delete next.initial;
-    connection=next;
-    expired=false;
-    errorMessage="";
+    mountWorkspace(next);
     picker.close();
-    selectedId = initial.sessions[0]?.id;
-    selectedTurn = null;
-    online = true;
-    lastPulse = Date.now()/1000;
-    receive(initial);
-    if (turn?.output?.patch && !mobile.matches) {
-      document.body.classList.remove("no-review");
-      reviewedTurn = turn.id;
-    }
     if(!pollingStarted){
       pollingStarted=true;
       beginPolling(false);

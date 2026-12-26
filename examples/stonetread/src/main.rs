@@ -1,5 +1,7 @@
 //! A StoneTread host. Run only against a disposable ADE assignment.
 //! The controller is scripted by default. Terra is opt-in and has a bounded scope.
+#[cfg(feature = "claude-planner")]
+mod planner;
 #[cfg(feature = "terra")]
 mod terra;
 use serde_json::{Value, json};
@@ -84,6 +86,11 @@ impl Host {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let use_claude = env::args().any(|arg| arg == "--claude-planner");
+    #[cfg(not(feature = "claude-planner"))]
+    if use_claude {
+        return Err("rebuild with --features claude-planner".into());
+    }
     let use_terra =
         env::args().any(|arg| matches!(arg.as_str(), "--terra" | "--responses-fixture"));
     #[cfg(not(feature = "terra"))]
@@ -108,7 +115,7 @@ async fn main() -> Result<()> {
         ])
         // Only preauthorize a disposable workspace and these two request IDs.
         .gate(move |tool, args, _| {
-            if use_terra {
+            if use_terra || use_claude {
                 let key = args["request_id"].as_str();
                 let allowed = match tool.name() {
                     "session_open" => key == Some("trial"),
@@ -127,6 +134,10 @@ async fn main() -> Result<()> {
         })
         .idempotent(["workspace_capabilities", "session_list", "turn_read"])
         .build()?;
+    #[cfg(feature = "claude-planner")]
+    if use_claude {
+        return planner::run(tools).await;
+    }
     #[cfg(feature = "terra")]
     if use_terra {
         return terra::run(tools).await;

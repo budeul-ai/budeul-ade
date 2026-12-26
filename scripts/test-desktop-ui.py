@@ -25,6 +25,10 @@ const snapshotFor = key => {
 window.__TAURI__ = {core:{invoke: async (name, args={}) => {
   fake.calls.push([name,args]);
   if(name==="workspaces") return fake.entries;
+  if(name==="disconnect"){
+    delete fake.entries.find(e=>e.key===args.key).instance;
+    return;
+  }
   if(name==="edit_workspace"){
     if (args.alias===null) fake.entries=fake.entries.filter(e=>e.key!==args.key);
     else fake.entries.find(e=>e.key===args.key).name=args.alias;
@@ -34,7 +38,9 @@ window.__TAURI__ = {core:{invoke: async (name, args={}) => {
     const key=args.key||read("active")||"demo";
     if(fake.fail===key) throw "offline";
     save("active",key);
-    return {id:crypto.randomUUID(),key,attached:key==="review",initial:snapshotFor(key)};
+    const item=fake.entries.find(e=>e.key===key);
+    item.instance ??= crypto.randomUUID();
+    return {id:crypto.randomUUID(),key,instance:item.instance,attached:key==="review",initial:snapshotFor(key)};
   }
   if(name==="remember_selection") {save(read("active"),args.sessionId);return;}
   if(name==="operation" && args.name==="state") {
@@ -42,6 +48,8 @@ window.__TAURI__ = {core:{invoke: async (name, args={}) => {
     if(args.args.revision) return null;
     return snapshotFor(read("active"));
   }
+  if(name==="operation" && args.name==="turn_start") throw "offline";
+  if(name==="operation" && args.name==="turn_read") return {status:"succeeded",turn_id:"recovered"};
   throw Error("Unexpected call: "+name);
 }}};
 """
@@ -76,6 +84,41 @@ def verify(browser, width):
     expect(page.locator(".connect-error")).to_be_visible()
     page.click("#dismissConnect")
     expect(title).to_have_text("Kanban")
+    draft = page.locator("#draft")
+    draft.fill("unsent for A")
+    page.evaluate("fake.fail=null;fake.defer=true;void refresh(true)")
+    page.wait_for_function("!!fake.release")
+
+    def switch(index):
+        page.click("#chooseWorkspace")
+        entries.nth(index).locator("button").first.click()
+
+    switch(1)
+    expect(title).to_have_text("Review")
+    expect(draft).to_have_value("")
+    page.evaluate("fake.defer=false;fake.release({error:'lease_changed'})")
+    expect(draft).to_be_enabled()
+    draft.fill("unsent for B")
+    switch(0)
+    expect(title).to_have_text("Kanban")
+    expect(draft).to_have_value("unsent for A")
+    page.click("#submitTurn")
+    expect(draft).to_have_value("")
+    commands = page.evaluate("fake.calls.filter(([n])=>n==='operation').map(([,a])=>a)")
+    starts = [c for c in commands if c["name"] == "turn_start"]
+    reads = [c for c in commands if c["name"] == "turn_read"]
+    assert len(starts) == len(reads) == 1
+    assert starts[0]["args"]["request_id"] == reads[0]["args"]["request_id"]
+    switch(1)
+    expect(draft).to_have_value("unsent for B")
+    page.click("#chooseWorkspace")
+    page.get_by_role("button", name="Playground 관리").click()
+    page.click("#disconnectWorkspace")
+    page.click("#disconnectWorkspace")
+    expect(entries.nth(0)).to_contain_text("미연결")
+    page.click("#dismissConnect")
+    expect(title).to_have_text("Review")
+    assert "unsent" not in page.evaluate("JSON.stringify(localStorage)+JSON.stringify(sessionStorage)")
     assert not errors, errors
     page.close()
     print(f"Desktop bookmarks and session restore at {width}px passed")

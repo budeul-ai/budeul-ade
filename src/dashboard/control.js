@@ -13,7 +13,7 @@ if (!snapshot.desktop) selectedId = sessionStorage.getItem("ade.selected");
 const draft = $("draft"),
   submit = $("submitTurn"),
   banner = $("controlBanner");
-const drafts = new Map(),
+let drafts = new Map(),
   sent = new Map();
 let editorId = null,
   locked = false,
@@ -237,7 +237,7 @@ function drawControls() {
   }
 }
 async function refresh(force = false) {
-  if (expired || (!force && (locked || polling))) return;
+  if (expired || (snapshot.desktop && !window.desktopReady()) || (!force && (locked || polling))) return;
   polling = true;
   const tick = ++serial;
   try {
@@ -271,6 +271,20 @@ async function refresh(force = false) {
     if (tick === serial) polling = false;
   }
 }
+async function dispatchJob(job) {
+  if (snapshot.desktop && job.uncertain) {
+    const {session_id, request_id, turn_id} = job.args;
+    try {
+      if (job.name === "turn_start")
+        return await api("turn_read", {session_id, request_id, view: "status"});
+      if (job.name === "turn_followup")
+        return await api("turn_followup", {session_id, request_id, turn_id, action: "status"});
+    } catch (e) {
+      if (!["turn_not_found", "followup_not_found"].includes(e.message)) throw e;
+    }
+  }
+  return api(job.name, job.args);
+}
 async function execute(job) {
   if (!job || locked || !online || expired) return;
   locked = true;
@@ -284,10 +298,11 @@ async function execute(job) {
       let result;
       for (let i = 0; i < 2; i++) {
         try {
-          result = await api(job.name, job.args);
+          result = await dispatchJob(job);
           break;
         } catch (e) {
           if (!["TypeError", "TimeoutError", "SyntaxError"].includes(e.name)) throw e;
+          job.uncertain = true;
           if (i === 1) {
             retry = job;
             return;

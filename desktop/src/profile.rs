@@ -72,6 +72,16 @@ impl Profile {
             fingerprint,
         })
     }
+    pub fn local_tree(&self) -> Result<Option<String>> {
+        if self.attached {
+            return Ok(None);
+        }
+        let cfg: serde_json::Value =
+            serde_json::from_slice(&private_file(&self.path)?).map_err(|_| IO)?;
+        let folder = cfg["workspace"].as_str().ok_or("invalid_workspace")?;
+        let m = fs::metadata(folder).map_err(|_| "invalid_workspace")?;
+        Ok(Some(hash(format!("tree:{}:{}", m.dev(), m.ino()))))
+    }
     pub fn verify(&self) -> Result<()> {
         if self.fingerprint != hash(private_file(&self.path)?) {
             return Err("profile_changed");

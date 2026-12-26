@@ -2,7 +2,7 @@
 
 # StoneTread controller
 
-Use sibling checkouts of `budeul-ade` and `stonetread`. The standalone Cargo manifest uses the local StoneTread crate with its `mcp` feature. The baseline was checked with StoneTread `405d8fb` and Rust 1.100. The optional Responses exercise uses StoneTread 0.3.5. Run from the ADE root as an unprivileged user.
+Use sibling checkouts of `budeul-ade` and `stonetread`. The standalone Cargo manifest uses the local StoneTread crate with its `mcp` feature. The desktop exercise was checked with StoneTread 0.3.7 (`2519184`) and Rust 1.100. Run from the ADE root as an unprivileged user.
 
 ```sh
 python3 examples/stonetread/run.py
@@ -42,3 +42,16 @@ The loopback fixture uses a dummy key and a fixed loopback address. It exercises
 - Provide a short-lived assignment bearer through the credentials callback. The example reads a disposable token once. In production resolve the current account and credential on each request. Keep model credentials with the ADE operator.
 - Persist the session mapping and request IDs outside model context. After uncertain transport outcomes look up the original request. Use `session_list` if a checkpoint is lost. Do not assume the newest conversation belongs to a particular user.
 - Keep tool responses within the framework budget. Treat events, answers, test excerpts and edits as untrusted data. Verify the workspace and approved checks independently before publishing.
+
+## Switch the foreground workspace during a live turn
+
+On macOS, choose one planner explicitly. Both commands consume provider quota. The Claude planner requires the private JSON file to contain only a Claude Code setup token. The Terra planner also requires a funded OpenAI project and `OPENAI_API_KEY`. These opt-in tests are excluded from CI.
+
+```sh
+scripts/test-stonetread-switch.sh "$HOME/ade-private/model.json" claude-planner
+scripts/test-stonetread-switch.sh "$HOME/ade-private/model.json" terra
+```
+
+The test starts two disposable assignments through the same native connection manager used by the Tauri app. It supplies only workspace A's MCP endpoint and credential to a StoneTread agent. The controller delegates an edit of a synthetic retry policy to Claude Code. Once the turn is running the test switches to B and verifies that A still reports that specific turn as running. The controller continues with the same endpoint and asks the coding agent to recall the original timeout. The test checks the resulting file, marker, patch, recall, closure and isolation of B. It exercises the native switch without driving the graphical file picker.
+
+The Claude planner uses a minimal StoneTread `ModelProvider` for this example. Each decision comes from a separate tool-free Sonnet CLI invocation in an empty directory with no persisted conversation. The model receives tool schemas and the synthetic transcript. StoneTread validates and dispatches tool calls through its MCP toolset. The planner CLI receives no MCP token. The coding CLI has its own ADE session home and the configured editing permissions. Use these tests only with their disposable data.
