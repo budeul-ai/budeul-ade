@@ -104,7 +104,7 @@ impl Studio {
 
     fn workspace(&self, program: &Path, profile: Profile) -> Result<Arc<Workspace>> {
         profile.verify()?;
-        let tree = profile.local_tree()?;
+        let tree = profile.local_tree();
         {
             let open = self.state()?;
             for live in open.links.values() {
@@ -112,21 +112,19 @@ impl Studio {
                     return Ok(live.clone());
                 }
                 if (!live.profile.attached && live.profile.path == profile.path)
-                    || tree
-                        .as_ref()
-                        .is_some_and(|t| live.identity.as_ref().is_some_and(|i| &i.tree == t))
+                    || tree.is_some_and(|t| live.identity.as_ref().is_some_and(|i| i.tree == t))
                 {
                     return Err("workspace_connected");
                 }
             }
         }
         let mut link = if profile.attached {
-            Connection::attach(&profile.path)?
+            Connection::attach(&profile)?
         } else {
-            Connection::start(program, &profile.path)?
+            Connection::start(program, &profile)?
         };
         let identity = link.identity()?;
-        if tree.is_some() && identity.as_ref().map(|i| &i.tree) != tree.as_ref() {
+        if tree.is_some() && identity.as_ref().map(|i| i.tree.as_str()) != tree {
             return Err("workspace_replaced");
         }
         let endpoint = link.endpoint().map(str::to_owned);

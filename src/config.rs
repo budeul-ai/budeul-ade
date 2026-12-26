@@ -45,6 +45,10 @@ fn private_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
 }
 
 pub fn private_json_bounded<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<T> {
+    serde_json::from_slice(&private_bytes(path, limit)?).map_err(|_| "invalid_private_json")
+}
+
+fn private_bytes(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -65,7 +69,7 @@ pub fn private_json_bounded<T: DeserializeOwned>(path: &Path, limit: u64) -> Res
     if bytes.len() as u64 > limit {
         return Err("private_file_too_large");
     }
-    serde_json::from_slice(&bytes).map_err(|_| "invalid_private_json")
+    Ok(bytes)
 }
 
 fn directory(path: &Path, private: bool) -> Result<PathBuf> {
@@ -197,7 +201,11 @@ impl Config {
     /// Evidence must remain available to the operator after capability revocation.
     /// This path has no credential, network, or launcher dependency.
     pub fn inspect(path: &Path) -> Result<Self> {
-        let mut cfg: Self = private_json(path)?;
+        Self::inspect_bytes(path, &private_bytes(path, MAX_CONFIG)?)
+    }
+
+    fn inspect_bytes(path: &Path, bytes: &[u8]) -> Result<Self> {
+        let mut cfg: Self = serde_json::from_slice(bytes).map_err(|_| "invalid_private_json")?;
         if Uid::effective().is_root() {
             return Err("run_as_an_unprivileged_user");
         }
@@ -254,7 +262,12 @@ impl Config {
     }
 
     pub fn load(path: &Path) -> Result<Self> {
-        let mut cfg = Self::inspect(path)?;
+        Self::load_approved(path, None)
+    }
+
+    pub fn load_approved(path: &Path, approval: Option<&str>) -> Result<Self> {
+        let bytes = private_bytes(path, MAX_CONFIG)?;
+        let mut cfg = Self::inspect_bytes(path, &bytes)?;
         let mut fixed = vec![&cfg.lease_file, &cfg.claude_path];
         fixed.extend(cfg.model_env_file.as_ref());
         for name in fixed {
@@ -270,7 +283,16 @@ impl Config {
             .claude_path
             .canonicalize()
             .map_err(|_| "launcher_missing")?;
-        cfg.launcher = Some(crate::launcher::Launcher::pin(&cfg.claude_path)?);
+        let launcher = crate::launcher::Launcher::pin(&cfg.claude_path)?;
+        if let Some(expected) = approval {
+            let launch =
+                crate::desktop_approval::Launch::inspect(&cfg.workspace, &cfg.claude_path)?;
+            if launch.approval(&digest(&bytes))? != expected {
+                return Err("profile_changed");
+            }
+            launcher.verified(&cfg.claude_path)?;
+        }
+        cfg.launcher = Some(launcher);
         // Only permit simple named commands without wildcard rules or arguments.
         if cfg.test_commands.len() > 8 || cfg.test_commands.iter().any(|cmd| !valid_test_name(cmd))
         {

@@ -1,5 +1,6 @@
 //! Budeul ADE. The listener can be replaced while its independent turn supervisor runs.
 mod config;
+mod desktop_approval;
 mod evidence;
 mod launcher;
 mod lease;
@@ -106,15 +107,24 @@ fn start() -> Result<()> {
         [cmd, flag, path, extra @ ..]
             if (cmd == "serve" || cmd == "check") && flag == "--config" =>
         {
+            let mut approval = None;
             let interface = match extra {
                 [] => server::Interface::Headless,
                 [flag] if cmd == "serve" && flag == "--desktop-pipe" => server::Interface::Desktop,
+                [pipe, flag, expected]
+                    if cmd == "serve"
+                        && pipe == "--desktop-pipe"
+                        && flag == "--approved-profile" =>
+                {
+                    approval = Some(expected.to_str().ok_or("profile_changed")?);
+                    server::Interface::Desktop
+                }
                 [option, dir] if cmd == "serve" && option == "--ui" => {
                     server::Interface::Browser(Path::new(dir))
                 }
                 _ => return Err("invalid_options"),
             };
-            let cfg = config::Config::load(Path::new(path))?;
+            let cfg = config::Config::load_approved(Path::new(path), approval)?;
             if cmd == "check" {
                 cfg.lease()?;
                 store::check_start(&cfg)?;

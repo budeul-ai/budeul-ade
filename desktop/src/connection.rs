@@ -1,5 +1,5 @@
 //! The webview never receives a bearer, a launch ticket, a host path or a URL to fetch.
-use crate::{Result, private_file, registry::Identity};
+use crate::{Result, profile::Profile, registry::Identity};
 use reqwest::{blocking::Client, redirect::Policy};
 use serde_json::{Value, json};
 use std::{
@@ -78,8 +78,8 @@ fn line(reader: &mut impl BufRead, max: u64) -> Result<Vec<u8>> {
 }
 
 impl Connection {
-    pub fn attach(path: &Path) -> Result<Self> {
-        let (origin, ticket) = parse_launcher(&private_file(path)?)?;
+    pub fn attach(profile: &Profile) -> Result<Self> {
+        let (origin, ticket) = parse_launcher(&profile.verified_bytes()?)?;
         let client = Client::builder()
             .no_proxy()
             .redirect(Policy::none())
@@ -93,16 +93,19 @@ impl Connection {
         })
     }
 
-    pub fn start(program: &Path, config: &Path) -> Result<Self> {
-        let _ = private_file(config)?;
+    pub fn start(program: &Path, profile: &Profile) -> Result<Self> {
+        profile.verify()?;
+        let approval = profile.approval()?;
         if !program.is_file() {
             return Err("daemon_missing");
         }
         let mut child = Command::new(program)
             .arg("serve")
             .arg("--config")
-            .arg(config)
+            .arg(&profile.path)
             .arg("--desktop-pipe")
+            .arg("--approved-profile")
+            .arg(approval)
             .current_dir("/")
             .env_clear()
             .stdin(Stdio::piped())
@@ -124,6 +127,7 @@ impl Connection {
             return Err(match error.trim().strip_prefix("budeul-ade: ") {
                 Some("listener_already_running") => "listener_already_running",
                 Some("lease_invalid_or_expired") => "lease_changed",
+                Some("profile_changed" | "launcher_changed") => "profile_changed",
                 Some("workspace_replaced") => "workspace_replaced",
                 Some("configured_file_missing") => "configured_file_missing",
                 Some("untrusted_launcher_path" | "unsafe_launcher_permissions") => {
@@ -265,7 +269,6 @@ mod tests {
 #[cfg(test)]
 mod integration {
     use super::*;
-    use crate::profile::Profile;
 
     #[test]
     #[ignore = "run scripts/check-desktop.sh with an isolated offline workspace"]
@@ -275,7 +278,7 @@ mod integration {
         let dir = config.parent().unwrap();
         let profile = Profile::new(config.clone(), false).unwrap();
         profile.verify().unwrap();
-        let start = || Connection::start(Path::new(&bin), &config).unwrap();
+        let start = || Connection::start(Path::new(&bin), &profile).unwrap();
         let mut sidecar = start();
         let scope = sidecar.identity().unwrap().unwrap();
         assert!(sidecar.call("identity", json!({})).is_err());

@@ -1,6 +1,11 @@
 //! Native operator choices. Persist paths and fingerprints only, never model credentials.
-use crate::{Result, registry::Registry};
-use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+use crate::{
+    Result,
+    desktop_approval::Launch,
+    dialogs::Dialogs,
+    registry::Registry,
+    review::{Review, display},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -21,6 +26,8 @@ pub struct Profile {
     pub path: PathBuf,
     pub fingerprint: String,
     pub attached: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
 }
 
 pub fn private_file(path: &Path) -> Result<Vec<u8>> {
@@ -65,28 +72,40 @@ pub(super) fn hash(bytes: impl AsRef<[u8]>) -> String {
 }
 impl Profile {
     pub fn new(path: PathBuf, attached: bool) -> Result<Self> {
-        let fingerprint = hash(private_file(&path)?);
+        let bytes = private_file(&path)?;
         Ok(Self {
             path,
             attached,
-            fingerprint,
+            fingerprint: hash(&bytes),
+            review: if attached {
+                None
+            } else {
+                Some(Review::parse(&bytes)?)
+            },
         })
     }
-    pub fn local_tree(&self) -> Result<Option<String>> {
-        if self.attached {
-            return Ok(None);
-        }
-        let cfg: serde_json::Value =
-            serde_json::from_slice(&private_file(&self.path)?).map_err(|_| IO)?;
-        let folder = cfg["workspace"].as_str().ok_or("invalid_workspace")?;
-        let m = fs::metadata(folder).map_err(|_| "invalid_workspace")?;
-        Ok(Some(hash(format!("tree:{}:{}", m.dev(), m.ino()))))
+    pub fn local_tree(&self) -> Option<&str> {
+        self.review.as_ref().map(|r| r.launch.tree.as_str())
     }
-    pub fn verify(&self) -> Result<()> {
-        if self.fingerprint != hash(private_file(&self.path)?) {
+    pub fn approval(&self) -> Result<String> {
+        self.review
+            .as_ref()
+            .ok_or("profile_changed")?
+            .launch
+            .approval(&self.fingerprint)
+    }
+    pub fn verified_bytes(&self) -> Result<Vec<u8>> {
+        let bytes = private_file(&self.path)?;
+        if self.fingerprint != hash(&bytes) {
             return Err("profile_changed");
         }
-        Ok(())
+        if !self.attached && self.review.as_ref() != Some(&Review::parse(&bytes)?) {
+            return Err("launcher_changed");
+        }
+        Ok(bytes)
+    }
+    pub fn verify(&self) -> Result<()> {
+        self.verified_bytes().map(drop)
     }
 }
 
@@ -106,33 +125,77 @@ pub fn ensure_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn choose(kind: &str, dir: &Path, registry: &Registry) -> Result<Profile> {
-    let (title, ext, attached) = match kind {
-        "attach" => ("실행 중인 ADE의 open.html 선택", "html", true),
-        "local" => ("신뢰하는 ADE 설정 파일 선택", "json", false),
-        "folder" => return new_project(dir, registry),
+pub fn choose(
+    dialogs: &Dialogs,
+    kind: &str,
+    key: Option<&str>,
+    dir: &Path,
+    registry: &Registry,
+) -> Result<Profile> {
+    let (path, attached) = match kind {
+        "resume" | "recent" => {
+            let entry = registry.get(if kind == "resume" {
+                None
+            } else {
+                Some(key.ok_or("no_connection")?)
+            })?;
+            (entry.profile.path.clone(), entry.profile.attached)
+        }
+        "folder" => return new_project(dialogs, dir, registry),
+        "attach" => (
+            dialogs.file("실행 중인 ADE의 open.html 선택", Some("html"))?,
+            true,
+        ),
+        "local" => (
+            dialogs.file("신뢰하는 ADE 설정 파일 선택", Some("json"))?,
+            false,
+        ),
         _ => return Err("invalid_selection"),
     };
-    let path = FileDialog::new()
-        .set_title(title)
-        .add_filter("budeul ADE", &[ext])
-        .pick_file()
-        .ok_or("dismissed")?;
-    confirm_file(path, attached)
+    confirm_file(
+        dialogs,
+        path,
+        attached,
+        registry,
+        kind == "resume" || kind == "recent",
+    )
 }
 
-fn confirm_file(path: PathBuf, attached: bool) -> Result<Profile> {
-    let profile = Profile::new(path, attached)?;
-    if !attached {
-        let ok=MessageDialog::new().set_level(MessageLevel::Warning)
-            .set_title("이 설정으로 ADE를 실행할까요?")
-            .set_description(format!("{}\n\n설정에 지정된 실행 파일과 권한을 사용합니다. 직접 준비한 신뢰할 수 있는 설정만 여세요.",profile.path.display()))
-            .set_buttons(MessageButtons::OkCancel).show();
-        if ok != MessageDialogResult::Ok {
-            return Err("dismissed");
-        }
+fn confirm_file(
+    dialogs: &Dialogs,
+    path: PathBuf,
+    attached: bool,
+    registry: &Registry,
+    from_list: bool,
+) -> Result<Profile> {
+    let previous = registry.by_path(&path);
+    let next = Profile::new(path, attached)?;
+    if previous == Some(&next) {
+        return Ok(next);
     }
-    Ok(profile)
+    if attached {
+        if from_list {
+            return Err("profile_changed");
+        }
+    } else {
+        let review = next.review.as_ref().ok_or(IO)?;
+        let detail = review.summary(previous.and_then(|p| p.review.as_ref()));
+        dialogs.confirm(
+            "이 설정으로 ADE를 실행할까요?",
+            format!(
+                "{detail}\n설정  {} · {}",
+                display(&next.path),
+                &next.fingerprint[..10]
+            ),
+            if review.edit {
+                "편집 허용 후 열기"
+            } else {
+                "읽기 전용으로 열기"
+            },
+        )?;
+        next.verify()?;
+    }
+    Ok(next)
 }
 
 // Only inspect configurations made by the folder picker, and only after the
@@ -166,35 +229,24 @@ fn existing_project(dir: &Path, workspace: &Path) -> Result<Option<PathBuf>> {
     Ok(found)
 }
 
-fn new_project(dir: &Path, registry: &Registry) -> Result<Profile> {
-    let workspace = FileDialog::new()
-        .set_title("신뢰하는 프로젝트 폴더 선택")
-        .pick_folder()
-        .ok_or("dismissed")?
-        .canonicalize()
-        .map_err(|_| IO)?;
+fn new_project(dialogs: &Dialogs, dir: &Path, registry: &Registry) -> Result<Profile> {
+    let workspace = dialogs.folder()?.canonicalize().map_err(|_| IO)?;
     if workspace.parent().is_none() || dir.starts_with(&workspace) || workspace.starts_with(dir) {
         return Err("invalid_workspace");
     }
     if let Some(profile) = registry.for_folder(&workspace)? {
-        return Ok(profile.clone());
+        return confirm_file(
+            dialogs,
+            profile.path.clone(),
+            profile.attached,
+            registry,
+            true,
+        );
     }
     if let Some(path) = existing_project(dir, &workspace)? {
-        return confirm_file(path, false);
+        return confirm_file(dialogs, path, false, registry, false);
     }
-    let access=MessageDialog::new().set_level(MessageLevel::Warning).set_title("Claude Code 접근 권한")
-        .set_description(format!("{}\n\n신뢰하는 폴더만 사용하세요. 아래 선택은 실제 파일에 적용됩니다. Bash는 허용하지 않습니다. 다음 단계에서 계정 전용 모델 환경 JSON을 선택합니다.",workspace.display()))
-        .set_buttons(MessageButtons::YesNoCancelCustom("읽기 전용".into(),"편집 허용".into(),"취소".into())).show();
-    let tools = match access {
-        MessageDialogResult::Custom(s) if s == "읽기 전용" => "read",
-        MessageDialogResult::Custom(s) if s == "편집 허용" => "edit",
-        _ => return Err("dismissed"),
-    };
-    let model = FileDialog::new()
-        .set_title("운영자 전용 모델 환경 JSON 선택 (0600)")
-        .add_filter("JSON", &["json"])
-        .pick_file()
-        .ok_or("dismissed")?;
+    let model = dialogs.file("운영자 전용 모델 환경 JSON 선택 (0600)", Some("json"))?;
     private_file(&model)?;
     if model
         .canonicalize()
@@ -204,19 +256,22 @@ fn new_project(dir: &Path, registry: &Registry) -> Result<Profile> {
         return Err("invalid_workspace");
     }
     let home = std::env::var_os("HOME").map(PathBuf::from).ok_or(IO)?;
-    let launcher = [
+    let known = [
         home.join(".local/bin/claude"),
         PathBuf::from("/usr/local/bin/claude"),
         PathBuf::from("/opt/homebrew/bin/claude"),
     ]
     .into_iter()
-    .find(|p| p.is_file())
-    .or_else(|| {
-        FileDialog::new()
-            .set_title("Claude Code 실행 파일 선택")
-            .pick_file()
-    })
-    .ok_or("launcher_missing")?;
+    .find(|p| p.is_file());
+    let launcher = match known {
+        Some(p) => p,
+        None => dialogs.file("Claude Code 실행 파일 선택", None)?,
+    };
+    let launch = Launch::inspect(&workspace, &launcher)?;
+    let tools=dialogs.access(format!("작업 폴더  {}\n실행 파일  {}\n\n편집을 허용하면 파일이 바뀔 수 있습니다. Bash는 허용하지 않습니다.",display(&workspace),display(&launch.executable)))?;
+    if launch != Launch::inspect(&workspace, &launcher)? {
+        return Err("launcher_changed");
+    }
     let id = Uuid::new_v4().to_string();
     let root = dir.join("assignments").join(&id);
     for name in ["data", "homes"] {
@@ -248,7 +303,11 @@ fn new_project(dir: &Path, registry: &Registry) -> Result<Profile> {
         "state_dir":root.join("data"),"runner_home":root.join("homes"),"lease_file":lease,
         "listen":"127.0.0.1:0","claude_path":launcher,"model_env_file":model,"tools":tools,"allow_followups":true})
         .to_string().as_bytes())?;
-    Profile::new(config, false)
+    let profile = Profile::new(config, false)?;
+    if profile.review.as_ref().is_none_or(|r| r.launch != launch) {
+        return Err("launcher_changed");
+    }
+    Ok(profile)
 }
 
 #[cfg(test)]

@@ -18,7 +18,7 @@ budeul Agent Development Environment lets an agent control Claude Code in a prep
 
 [Build and publish](docs/releases.md) · [Operator UI](DESIGN.md)
 
-On macOS, install the universal **budeul ADE.app** from the DMG. The [Tauri desktop client](docs/desktop.md) can launch its own daemon over a private pipe or attach to a running local console. Use ⌘O to connect and ⌘N to open a session. Install Claude Code separately.
+On macOS, install the universal **budeul ADE.app** from the DMG. The [Tauri desktop client](docs/desktop.md) can launch its own daemon over a private pipe or attach to a running local console. Use ⌘O to connect, review the launcher and permissions in the app, and use ⌘N to open a session. Install Claude Code separately.
 
 Use ⌘O to return to a recent workspace. The desktop remembers your session selection separately for each verified workspace and controller. Switching views keeps open MCP endpoints available to agents. Disconnecting an app-managed workspace or quitting the app closes its listener.
 
