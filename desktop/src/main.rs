@@ -65,10 +65,24 @@ async fn connect(
     tauri::async_runtime::spawn_blocking(move || {
         let dir = data_dir(&app)?;
         let dialogs = dialogs::Dialogs(window, approval);
-        app.state::<Studio>()
-            .connect(&dir, &connection::bundled_program()?, |saved| {
-                profile::choose(&dialogs, &kind, key.as_deref(), &dir, saved)
-            })
+        let reauthorize = |reason| {
+            // Bookmarks and startup cannot silently adopt a new controller.
+            if !matches!(kind.as_str(), "attach" | "local") || reason == "unverified_workspace" {
+                return Err(reason);
+            }
+            dialogs.confirm(
+                "새 작업 공간으로 연결할까요?",
+                "기존 할당 또는 제어 권한과 다릅니다. 이전 선택과 임시 입력을 가져오지 않습니다."
+                    .into(),
+                "새로 연결",
+            )
+        };
+        app.state::<Studio>().connect_checked(
+            &dir,
+            &connection::bundled_program()?,
+            |saved| profile::choose(&dialogs, &kind, key.as_deref(), &dir, saved),
+            reauthorize,
+        )
     })
     .await
     .map_err(|_| "offline")?

@@ -58,6 +58,11 @@ window.__TAURI__ = {core:{Channel:class {},invoke: async (name, args={}) => {
   }
   if(name==="remember_selection") {save(read("active"),args.sessionId);return;}
   if(name==="operation" && args.name==="state") {
+    if(fake.nextError) {
+      const error=fake.nextError;
+      fake.nextError=null;
+      throw error;
+    }
     if(fake.defer) return new Promise(resolve=>{fake.release=resolve;});
     if(args.args.revision) return null;
     return snapshotFor(read("active"));
@@ -143,6 +148,19 @@ def verify(browser, width):
     page.click("#dismissConnect")
     expect(title).to_have_text("Review")
     assert "unsent" not in page.evaluate("JSON.stringify(localStorage)+JSON.stringify(sessionStorage)")
+    page.evaluate("fake.nextError='offline';void refresh(true)")
+    expect(draft).to_be_disabled()
+    expect(draft).to_be_enabled(timeout=6000)
+    expect(draft).to_have_value("unsent for B")
+    page.evaluate("fake.nextError='profile_changed';void refresh(true)")
+    expect(page.locator("#desktopConnect")).to_be_visible()
+    expect(page.locator(".connect-error")).to_contain_text("파일이 변경")
+    expect(draft).to_have_value("")
+    expect(page.locator("#sessions .session")).to_have_count(0)
+    entries.nth(1).locator("button").first.click()
+    expect(title).to_have_text("Review")
+    expect(draft).to_have_value("")
+    assert page.evaluate("fake.calls.filter(([,a])=>a.name==='turn_start').length") == 1
     assert not errors, errors
     page.close()
     print(f"Desktop bookmarks and session restore at {width}px passed")

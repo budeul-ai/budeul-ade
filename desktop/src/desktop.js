@@ -12,16 +12,18 @@ const workspaceErrors = {
   registry_unavailable: "저장된 작업 공간 목록을 읽지 못했습니다.",
   registry_full: "최근 작업 공간을 정리한 뒤 다시 시도하세요.",
   multiple_assignments: "기존 설정이 여러 개입니다. 로컬 설정 열기에서 사용할 config.json을 선택하세요.",
-  workspace_connected: "연결을 끊은 후에 목록에서 제거할 수 있습니다.",
+  workspace_connected: "같은 작업 폴더가 열려 있습니다. 기존 연결을 사용하거나 관리 메뉴에서 먼저 연결을 끊으세요.",
+  scope_changed: "작업 할당 또는 제어권이 변경됐습니다. 연결을 끊은 뒤 새 설정이나 연결 파일을 직접 선택하세요.",
+  unverified_workspace: "데몬에서 할당을 확인할 수 없습니다. 기존 연결을 해제하고 등록 정보를 확인하세요.",
   invalid_alias: "별칭은 60자 이내로 입력하세요.",
   profile_unavailable: "이전 연결 파일을 찾을 수 없습니다. 작업 공간을 다시 선택하세요.",
   launcher_changed: "실행 파일이 변경되었습니다. 권한과 실행 파일을 다시 확인하세요.",
-  profile_changed: "설정이 변경되었습니다. 내용을 확인한 뒤 다시 선택하세요.",
+  profile_changed: "등록된 파일이 변경됐습니다. 최근 작업 공간에서 변경 내용을 확인하세요.",
   private_file_required: "현재 사용자만 읽고 쓸 수 있는 일반 파일을 선택하세요 (0600).",
   invalid_connection: "ADE에서 만든 open.html 파일이 아닙니다.",
   invalid_workspace: "앱 데이터와 분리된 프로젝트 폴더를 선택하세요.",
   offline: "ADE에 연결할 수 없습니다. 실행 중인 인스턴스나 로컬 설정을 확인하세요.",
-  lease_changed: "세션 제어 권한이 만료되었습니다. 새 연결 파일을 선택하세요.",
+  lease_changed: "세션 제어 권한이 만료되거나 교체됐습니다. 새 권한으로 다시 연결하세요.",
   listener_already_running: "이미 실행 중인 작업 공간입니다. 실행 중인 ADE의 open.html을 선택하세요.",
   workspace_replaced: "기존 작업 공간과 설정이 일치하지 않습니다.",
   daemon_missing: "앱에 포함된 ADE 실행 파일을 찾을 수 없습니다.",
@@ -92,6 +94,18 @@ window.desktopSelection = sessionId => {
   });
 };
 
+const workspaceIssues = new Map();
+const issueLabels = {
+  lease_changed: "권한 만료 또는 교체",
+  scope_changed: "제어권 변경",
+  profile_changed: "파일 변경",
+  launcher_changed: "실행 파일 변경",
+  profile_unavailable: "파일 없음",
+  private_file_required: "파일 권한 확인",
+  offline: "연결 끊김",
+  workspace_replaced: "다른 작업 공간",
+  unverified_workspace: "확인 필요",
+};
 let listVersion = 0;
 let editing = null;
 function editRecent(item) {
@@ -141,9 +155,18 @@ async function showRecent() {
         '<span><b class="clip"></b><small></small></span>';
       open.querySelector("b").textContent = item.name;
       const kind = item.attached ? "외부 연결" : "앱 관리";
-      const status = active ? (online ? "연결됨" : "연결 끊김") : item.instance ? "열어 둠" : "미연결";
-      open.querySelector("small").textContent = [kind, status, item.mcp].filter(Boolean).join(" · ");
-      if (active && online) open.insertAdjacentHTML("beforeend",icon("done"));
+      const problem = issueLabels[workspaceIssues.get(item.key)];
+      const status = problem || (active ? (online ? "연결됨" : "연결 끊김") : item.instance ? "열어 둠" : "미연결");
+      row.classList.toggle("attention", !!problem);
+      const access = item.editable == null || problem ? null : item.editable ? "편집" : "읽기 전용";
+      open.querySelector("small").textContent = [kind, access, status].filter(Boolean).join(" · ");
+      if (item.mcp) {
+        const endpoint = document.createElement("small");
+        endpoint.className = "recent-address";
+        endpoint.textContent = item.mcp;
+        open.querySelector("span").append(endpoint);
+      }
+      if (active && online && !problem) open.insertAdjacentHTML("beforeend",icon("done"));
       open.onclick = () => openConnection("recent", item.key);
       const edit = document.createElement("button");
       edit.setAttribute("aria-label",item.name + " 관리");
@@ -174,7 +197,8 @@ function showError(code) {
 }
 // Drafts and uncertain operations never cross an instance or survive app exit.
 const workspaceMemory = new Map();
-window.desktopReady = () => !!connection && !connecting;
+let offlineAttempts = 0, retryAt = 0;
+window.desktopReady = () => !!connection && !connecting && performance.now() >= retryAt;
 function mountWorkspace(next) {
   ++serial;
   polling = false;
@@ -182,7 +206,10 @@ function mountWorkspace(next) {
     rememberDraft();
     workspaceMemory.set(connection.instance,{drafts, sent, retry});
   }
+  if (next?.replaced) workspaceMemory.delete(next.replaced);
   connection = next;
+  offlineAttempts = retryAt = 0;
+  if (next) workspaceIssues.delete(next.key);
   const memory = next && workspaceMemory.get(next.instance);
   drafts = memory?.drafts ?? new Map();
   sent = memory?.sent ?? new Map();
@@ -225,6 +252,7 @@ $("disconnectWorkspace").onclick = async event => {
     await invoke("disconnect", {key,instance});
     if (connection?.instance === instance) mountWorkspace(null);
     workspaceMemory.delete(instance);
+    workspaceIssues.delete(key);
     showError("no_connection");
   } catch(error) {showError(String(error));}
   finally {connecting = false; showConnection();}
@@ -237,17 +265,30 @@ async function desktopRequest(name,args){
     const response=await invoke("operation",{id,name,args});
     if (id !== connection?.id) throw Error("stale_connection");
     if(response?.error)throw Error(response.error);
+    if (name === "state") {
+      offlineAttempts = retryAt = 0;
+      workspaceIssues.delete(connection.key);
+    }
     return response;
   }catch(error){
     if (id !== connection?.id) throw Error("stale_connection");
     const message=error.message||String(error);
-    if(["lease_changed","lease_invalid_or_expired","workspace_replaced","cannot_open_private_file","profile_changed"].includes(message)){
-      workspaceMemory.delete(connection.instance);
-      disableAccess();showError("lease_changed");showConnection();
-      throw Error("lease_changed");
+    if (Object.hasOwn(issueLabels,message)) workspaceIssues.set(connection.key,message);
+    if(message==="offline"){
+      if(name==="state"){
+        // Use the existing timer. Only status reads resume automatically.
+        retryAt = performance.now() + Math.min(15000, 900 * 2 ** Math.min(offlineAttempts++,5));
+      }
+      throw new TypeError("offline");
     }
-    // Preserve the controller's same-ID recovery on a lost pipe or HTTP reply.
-    if(message==="offline")throw new TypeError("offline");
+    if (["lease_changed","workspace_replaced","profile_changed","profile_unavailable",
+         "private_file_required","launcher_changed","configured_file_missing",
+         "invalid_workspace","invalid_connection","expected_absolute_file"].includes(message)) {
+      workspaceMemory.delete(connection.instance);
+      disableAccess(workspaceErrors[message]);
+      showError(message);
+      showConnection();
+    }
     throw Error(message);
   }
 }
@@ -267,12 +308,17 @@ async function openConnection(kind, key = null){
       beginPolling(false);
     }
   }catch(error){
-    if(String(error)!=="dismissed")showError(String(error));
+    const code=String(error);
+    if(code!=="dismissed"){
+      if(key && Object.hasOwn(issueLabels,code)) workspaceIssues.set(key,code);
+      showError(code);
+    }
   }finally{
     if (approvalSheet.open) approvalSheet.close();
     connecting=false;
     picker.querySelectorAll("button").forEach(b=>b.disabled=false);
     if(!connection)showConnection();
+    else if(picker.open)showRecent();
   }
 }
 picker.querySelectorAll("[data-source]").forEach(button=>button.onclick=()=>openConnection(button.dataset.source));

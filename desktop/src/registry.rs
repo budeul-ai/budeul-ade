@@ -42,6 +42,8 @@ pub struct Entry {
     label: String,
     alias: Option<String>,
     selected: Option<String>,
+    #[serde(default)]
+    editable: Option<bool>,
 }
 
 impl Entry {
@@ -53,10 +55,12 @@ impl Entry {
             label: "이전 작업 공간".into(),
             alias: None,
             selected: None,
+            editable: None,
         }
     }
     fn summary(&self) -> Value {
-        json!({"key":self.id,"name":self.alias.as_ref().unwrap_or(&self.label),"attached":self.profile.attached})
+        json!({"key":self.id,"name":self.alias.as_ref().unwrap_or(&self.label),
+            "attached":self.profile.attached,"editable":self.editable})
     }
 }
 
@@ -114,6 +118,24 @@ impl Registry {
             .iter()
             .find(|e| e.profile.path == path)
             .map(|e| &e.profile)
+    }
+
+    // Reject a different owner before sending a saved pin or reading content.
+    pub fn verify_scope(&self, profile: &Profile, identity: Option<&Identity>) -> Result<()> {
+        let Some(known) = self
+            .entries
+            .iter()
+            .find(|e| e.profile.path == profile.path)
+            .and_then(|e| e.identity.as_ref())
+        else {
+            return Ok(());
+        };
+        match identity {
+            Some(current) if current == known => Ok(()),
+            Some(current) if current.tree != known.tree => Err("workspace_replaced"),
+            Some(_) => Err("scope_changed"),
+            None => Err("unverified_workspace"),
+        }
     }
     pub fn get(&self, key: Option<&str>) -> Result<&Entry> {
         let id = key.or(self.active.as_deref()).ok_or("no_connection")?;
@@ -177,6 +199,11 @@ impl Registry {
             })
             .unwrap_or("이름 없는 작업 공간")
             .into();
+        entry.editable = match state["access"].as_str() {
+            Some("read") => Some(false),
+            Some("edit") => Some(true),
+            _ => None,
+        };
         entry.identity = identity;
         entry.profile = profile;
         let id = entry.id.clone();
@@ -248,11 +275,18 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         let (profile, _) = fixture(dir, "a");
-        let bytes = serde_json::to_vec(&profile).unwrap();
+        // Match the actual three-field v0.1.1 schema, before launch reviews existed.
+        let bytes = serde_json::to_vec(&json!({
+            "path":profile.path, "attached":false, "fingerprint":profile.fingerprint
+        }))
+        .unwrap();
         write(&dir.join("connection.json"), &bytes).unwrap();
         let mut list = Registry::load(dir).unwrap();
         let e = list.get(None).unwrap();
-        assert!(e.profile == profile);
+        assert_eq!(e.profile.path, profile.path);
+        assert_eq!(e.profile.fingerprint, profile.fingerprint);
+        assert!(e.profile.review.is_none());
+        assert!(e.selected.is_none());
         let key = e.id.clone();
         assert_eq!(
             fs::metadata(dir.join(FILE)).unwrap().permissions().mode() & 0o777,

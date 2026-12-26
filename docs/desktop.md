@@ -22,7 +22,7 @@ Recent workspaces appear first. Select one to return to its last explicitly sele
 
 Only use trusted projects and operator-controlled configurations. Selecting a configuration can execute its configured launcher. Choose the separate [model environment](linux.md#subscription-token) outside the project. A browser bearer, a Claude user home and a model environment JSON serve different purposes. Folder setup does not copy or persist a new model secret. It allows no Bash or independent test targets. Approve evidence files explicitly through a prepared configuration before the first turn.
 
-The app stores local bookmarks in a private `workspaces.json` under `~/Library/Application Support/ai.budeul.ade/`. It imports the v0.1.1 `connection.json` once. Each bookmark records a file reference and fingerprint, a label, and a selection scoped to the verified assignment and operator. Prompts, answers and connection tickets stay out of this file. A changed connection file must be selected again. An older daemon without operator identity support can connect without restoring a saved selection.
+The app stores local bookmarks in a private `workspaces.json` under `~/Library/Application Support/ai.budeul.ade/`. It imports the v0.1.1 `connection.json` once. Each bookmark records a file reference and fingerprint, a label, the last known read or edit access, and a selection scoped to the verified assignment and operator. Prompts, answers and connection tickets stay out of this file. An older daemon without operator identity support can connect without restoring a saved selection.
 
 Folder-created assignments live under `assignments/<id>/` in that directory. The folder picker reuses a known working tree. Reopen the original configuration if the workspace has no bookmark. The generated `client.token` is for authorized native MCP clients. Use the local MCP address displayed by **⌘O** and the [lease commands](linux.md#lease-commands) to manage its lifetime. A handoff fences the original connection. Restart the local listener or select a new valid console file to reconnect.
 
@@ -31,6 +31,19 @@ Folder-created assignments live under `assignments/<id>/` in that directory. The
 The system file picker belongs to the main window. ADE displays the workspace, launcher name, access level and test counts in that window before launching a new local configuration. Review the configuration yourself, including the full executable path. The display deliberately omits private paths and model settings. Cancelling, closing the window or letting the request expire discards the pending choice.
 
 On the first use of a v0.1.1 local bookmark, confirm the executable once. Unchanged approvals are reused. Changes to the selected configuration, resolved working tree or executable require a new review. The bundled daemon checks the reviewed configuration and executable identity before opening a listener. A changed policy cannot override the existing assignment binding.
+
+## Reconnect
+
+The foreground view retries status reads after a temporary interruption, with increasing delays up to 15 seconds. Use **다시 연결** to retry immediately. If an app-owned listener has exited, an explicit reconnect can start it again. Check its new MCP address before reconnecting external clients.
+
+| Change | What to do |
+| --- | --- |
+| A private `open.html` was replaced at its registered location | Choose the recent workspace. Review the new console port and confirm. ADE checks the file again and compares the operator scope before sending the saved session ID. |
+| The operator generated a new console directory | Pick the new `open.html` with **실행 중인 ADE 연결**. ADE never scans for connection files. The `--ui` command still requires a fresh output directory. |
+| The lease expired, a controller changed, or the worktree was replaced | The old view loses access. Disconnect the old link, obtain a valid grant, then explicitly select and review the new configuration or launcher. A different scope starts without the old pin or drafts. |
+| A previously identified listener no longer provides identity metadata | Verify the listener version. Remove the disconnected bookmark before explicitly registering a legacy connection. |
+
+Refusing an update never approves the new file. Reconnection does not resubmit a prompt. A running turn can be found with `session_list` and `turn_read` using its original identifiers.
 
 ## Operate sessions
 

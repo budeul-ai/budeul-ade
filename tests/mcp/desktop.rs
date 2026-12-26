@@ -88,6 +88,32 @@ async fn desktop_pipe_and_headless_mcp_can_trade_control_without_replaying() {
 }
 
 #[test]
+fn operator_identity_survives_a_restart_but_not_a_handoff() {
+    let mut host = Host::new();
+    let mut first = Pipe::start(&mut host);
+    let identity = first.call("identity", json!({}));
+    assert_eq!(identity.as_object().unwrap().len(), 2);
+    for field in ["tree", "scope"] {
+        let opaque = identity[field].as_str().unwrap();
+        assert_eq!(opaque.len(), 64);
+        assert!(opaque.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+    for private in [&host.token, host.root.path().to_str().unwrap()] {
+        assert!(!identity.to_string().contains(private));
+    }
+    drop(first);
+    let mut second = Pipe::start(&mut host);
+    assert_eq!(second.call("identity", json!({})), identity);
+    host.token = Uuid::new_v4().to_string();
+    host.issue(2, now() + 120);
+    assert_eq!(second.call("identity", json!({}))["error"], "lease_changed");
+    drop(second);
+    let new = Pipe::start(&mut host).call("identity", json!({}));
+    assert_eq!(identity["tree"], new["tree"]);
+    assert_ne!(identity["scope"], new["scope"]);
+}
+
+#[test]
 fn desktop_pipe_rejects_partial_or_oversized_input_before_dispatch() {
     for frame in [
         b"{\"name\":\"session_open\",\"arguments\":{\"request_id\":\"cut\"}}".to_vec(),
