@@ -1,0 +1,12 @@
+#!/bin/sh
+# Installed in the CLI rootfs. This second mount and PID namespace hides the
+# CLI home, model socket and environment from the code being tested.
+set -eu
+test "$#" -eq 0
+exec /usr/bin/bwrap \
+  --die-with-parent --unshare-all --clearenv \
+  --ro-bind /opt/ade/test-root / \
+  --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run \
+  --ro-bind /workspace /workspace --chdir /workspace \
+  --setenv HOME /tmp --setenv PATH /usr/local/bin:/usr/bin:/bin \
+  /usr/local/bin/test-project

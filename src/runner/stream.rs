@@ -1,0 +1,140 @@
+//! Consume Claude Code stream-json. Tool arguments, tool outputs, thinking,
+//! environment, and stderr are deliberately excluded from the public record.
+use crate::{Result, store::Outcome};
+use serde_json::Value;
+use std::{
+    io::{BufRead, BufReader, Read},
+    process::ExitStatus,
+    sync::mpsc::SyncSender,
+};
+use uuid::Uuid;
+
+const LINE: u64 = 2 * 1024 * 1024;
+const TOTAL: u64 = 16 * 1024 * 1024;
+const ANSWER: usize = 128 * 1024;
+const PROGRESS: usize = 4096;
+
+pub fn read(reader: impl Read, send: SyncSender<Result<Value>>) {
+    let mut reader = BufReader::new(reader);
+    let mut total = 0;
+    loop {
+        let mut line = Vec::new();
+        let length = match reader.by_ref().take(LINE + 1).read_until(b'\n', &mut line) {
+            Ok(0) => return,
+            Ok(len) => len as u64,
+            Err(_) => {
+                let _ = send.send(Err("output_interrupted"));
+                return;
+            }
+        };
+        total += length;
+        if length > LINE || total > TOTAL {
+            let _ = send.send(Err("output_limit"));
+            return;
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let parsed = serde_json::from_slice(&line).map_err(|_| "invalid_cli_output");
+        if send.send(parsed).is_err() {
+            return;
+        }
+    }
+}
+
+pub struct Transcript {
+    expected: Option<String>,
+    result: Option<Value>,
+    emitted: usize,
+}
+
+impl Transcript {
+    pub fn new(resume: Option<&str>) -> Self {
+        Self {
+            expected: resume.map(str::to_owned),
+            result: None,
+            emitted: 0,
+        }
+    }
+
+    pub fn accept(&mut self, record: Value) -> Result<Option<(&'static str, String)>> {
+        let kind = record["type"].as_str().ok_or("invalid_cli_output")?;
+        if kind == "result" || (kind == "system" && record["subtype"] == "init") {
+            let id = record["session_id"].as_str().ok_or("session_unconfirmed")?;
+            if Uuid::parse_str(id).is_err() || self.expected.as_deref().is_some_and(|old| old != id)
+            {
+                return Err("session_mismatch");
+            }
+            self.expected = Some(id.to_owned());
+        }
+        match kind {
+            "result" => {
+                if self.result.is_some() {
+                    return Err("ambiguous_result");
+                }
+                self.result = Some(record);
+            }
+            "assistant" if self.emitted < 128 && self.result.is_none() => {
+                if let Some(parts) = record["message"]["content"].as_array() {
+                    let mut text = String::new();
+                    for part in parts.iter().filter(|p| p["type"] == "text") {
+                        let Some(piece) = part["text"].as_str() else {
+                            continue;
+                        };
+                        text.push_str(piece);
+                        if text.len() > PROGRESS {
+                            text.truncate(text.floor_char_boundary(PROGRESS));
+                            break;
+                        }
+                    }
+                    if !text.is_empty() {
+                        self.emitted += 1;
+                        return Ok(Some(("assistant", text)));
+                    }
+                }
+            }
+            _ => (),
+        }
+        Ok(None)
+    }
+
+    pub fn finish(self, status: ExitStatus) -> Outcome {
+        let Some(result) = self.result else {
+            return Outcome::error("unknown", "result_missing");
+        };
+        let denied = result["permission_denials"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty());
+        let mut outcome = if denied {
+            Outcome::error("failed", "permission_denied")
+        } else if result["is_error"] == true
+            || result["subtype"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("error"))
+        {
+            Outcome::error("failed", "cli_error")
+        } else if !status.success() || result["subtype"] != "success" || result["is_error"] != false
+        {
+            Outcome::error("unknown", "inconsistent_exit")
+        } else if let Some(text) = result["result"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty() && s.len() <= ANSWER)
+        {
+            Outcome {
+                status: "succeeded",
+                error: None,
+                answer: Some(text.to_owned()),
+                claude_id: self.expected,
+                exit_code: None,
+                cost_usd: None,
+            }
+        } else {
+            Outcome::error("unknown", "invalid_answer")
+        };
+        outcome.exit_code = status.code();
+        outcome.cost_usd = result["total_cost_usd"]
+            .as_f64()
+            .filter(|v| v.is_finite() && *v >= 0.0);
+        outcome
+    }
+}
