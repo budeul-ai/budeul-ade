@@ -21,3 +21,7 @@ python3 scripts/smoke.py
 - 패치와 테스트 기록의 원문은 로컬 관리 명령으로만 꺼냅니다. 변경을 반영하기 전에 별도 작업 공간에서 다시 검증합니다.
 
 [설치와 설정](README.md) · [입출력과 복구](docs/protocol.md) · [Linux 격리 예시](docs/linux.md)
+
+## 라이선스
+
+Budeul ADE에는 [Apache License 2.0](LICENSE)을 적용합니다. Claude Code는 자체 이용 조건에 따라 별도로 설치합니다.

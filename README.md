@@ -63,3 +63,7 @@ scripts/build-linux.sh
 ```
 
 The check runs formatting, Clippy, unit and loopback integration tests, and the two-turn demonstration. The Linux build requires Zig and cargo-zigbuild. It emits a static x86-64 executable and SHA-256 checksum under `target/x86_64-unknown-linux-musl/release/`. No model or VM is provisioned by these commands.
+
+## License
+
+Budeul ADE is licensed under the [Apache License, Version 2.0](LICENSE). Install Claude Code separately under its own terms.
