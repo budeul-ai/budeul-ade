@@ -48,11 +48,23 @@ Each listener serves **one preassigned working tree**. Sessions have separate CL
 
 ## Use Claude Code
 
-Configure `claude_path` as an absolute trusted launcher. The launcher receives the Claude Code argument list and the prompt on stdin. The first turn uses print mode with verbose stream JSON. Later turns use the recorded session ID with `--resume`. The [Claude Code CLI](https://code.claude.com/docs/en/cli-reference) must support bare and restricted mode, strict MCP configuration and disabled slash commands.
+Configure `claude_path` as an absolute trusted launcher. The launcher receives the Claude Code argument list and the prompt on stdin. The first turn uses print mode with verbose stream JSON. Later turns use the recorded session ID with `--resume`. ADE uses the [Claude Code CLI](https://code.claude.com/docs/en/cli-reference) with `--restricted`, `--strict-mcp-config`, `--disable-slash-commands` and noninteractive `dontAsk` permissions on every turn.
 
 The default profile allows file reads. Select `"tools": "edit"` for file changes. Named test entry points require a separate OS sandbox. The daemon enforces access and records outcomes. The launcher, VM, and operator enforce process isolation, network policy, resource quotas and cleanup. Do not attach a personal home, source-control credentials or deployment keys.
 
 An interrupted CLI can leave changes on disk. An `unknown` outcome blocks further execution in that assignment. Inspect the workspace, recover evidence and retire the assignment. Never use a new request ID to guess whether a previous operation ran.
+
+### Authenticate with a Claude subscription
+
+For your own isolated workspace, run [`claude setup-token`](https://code.claude.com/docs/en/authentication#generate-a-long-lived-token) in a trusted terminal. Complete the browser authorization yourself. Save the generated value in a JSON file owned by the ADE service account with mode `0600`, outside the working tree and session homes. Use your secret manager to provision the file. Its only entry must be the token.
+
+```json
+{"CLAUDE_CODE_OAUTH_TOKEN":"<generated-token>"}
+```
+
+In the operator configuration, point `claude_path` at the trusted CLI, set `model_env_file` to the absolute file path and leave `test_commands` empty. Run `budeul-ade check --config <config-file>` before serving. This checks local settings without contacting the provider. Keep the subscription credential separate from the MCP client token. Never send it through a prompt, an MCP argument or a command line.
+
+Claude Code [ignores the token in bare mode](https://code.claude.com/docs/en/headless#start-faster-with-bare-mode). ADE selects `--safe-mode` for this file and uses `--bare` for existing API and isolated relay setups. A client cannot select authentication. The token cannot be combined with endpoint overrides, other credentials, custom headers, any other model environment setting or named test commands. See [Linux deployment](docs/linux.md#subscription-token) for the isolation requirements.
 
 ## Verify and build
 

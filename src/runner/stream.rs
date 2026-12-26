@@ -1,6 +1,6 @@
 //! Consume Claude Code stream-json. Tool arguments, tool outputs, thinking,
 //! environment, and stderr are deliberately excluded from the public record.
-use crate::{Result, store::Outcome};
+use crate::{Result, evidence::Filter, store::Outcome};
 use serde_json::Value;
 use std::{
     io::{BufRead, BufReader, Read},
@@ -57,7 +57,11 @@ impl Transcript {
         }
     }
 
-    pub fn accept(&mut self, record: Value) -> Result<Option<(&'static str, String)>> {
+    pub fn accept(
+        &mut self,
+        record: Value,
+        filter: &Filter,
+    ) -> Result<Option<(&'static str, String)>> {
         let kind = record["type"].as_str().ok_or("invalid_cli_output")?;
         if kind == "result" || (kind == "system" && record["subtype"] == "init") {
             let id = record["session_id"].as_str().ok_or("session_unconfirmed")?;
@@ -82,12 +86,11 @@ impl Transcript {
                             continue;
                         };
                         text.push_str(piece);
-                        if text.len() > PROGRESS {
-                            text.truncate(text.floor_char_boundary(PROGRESS));
-                            break;
-                        }
                     }
-                    if !text.is_empty() {
+                    // Scan the complete bounded frame before clipping. A value
+                    // crossing the display limit must not leak its prefix.
+                    if !text.is_empty() && filter.safe(&text) {
+                        text.truncate(text.floor_char_boundary(PROGRESS.min(text.len())));
                         self.emitted += 1;
                         return Ok(Some(("assistant", text)));
                     }

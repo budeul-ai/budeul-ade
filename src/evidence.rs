@@ -91,6 +91,9 @@ impl Filter {
         .into_iter()
         .map(|s| s.to_string_lossy().to_string())
         .collect::<Vec<_>>();
+        if let Some(path) = &cfg.model_env_file {
+            hidden.push(path.to_string_lossy().into_owned());
+        }
         for (key, value) in model_env {
             if key == "ANTHROPIC_MODEL" {
                 continue;
@@ -124,6 +127,7 @@ impl Filter {
             "x-api-key:",
             "api_key=",
             "access_token=",
+            "claude_code_oauth_token",
             "password=",
             "ghp_",
             "ghs_",
@@ -417,6 +421,7 @@ mod tests {
             "-----BEGIN PRIVATE KEY-----",
             "/home/test/project",
             ".env API_KEY=hidden",
+            "CLAUDE_CODE_OAUTH_TOKEN=hidden",
         ] {
             assert!(!filter.safe(value));
         }
