@@ -87,6 +87,23 @@ impl Transcript {
                         };
                         text.push_str(piece);
                     }
+                    // A fixed label indicates a request, never approval or successful execution.
+                    // Never persist an arbitrary provider name, target, argument or tool result.
+                    if text.is_empty()
+                        && let Some(name) = parts
+                            .iter()
+                            .filter(|p| p["type"] == "tool_use")
+                            .filter_map(|p| p["name"].as_str())
+                            .find(|name| {
+                                matches!(
+                                    *name,
+                                    "Read" | "Glob" | "Grep" | "Edit" | "Write" | "Bash"
+                                )
+                            })
+                    {
+                        self.emitted += 1;
+                        return Ok(Some(("tool", name.into())));
+                    }
                     // Scan the complete bounded frame before clipping. A value
                     // crossing the display limit must not leak its prefix.
                     if !text.is_empty() && filter.safe(&text) {
@@ -124,12 +141,9 @@ impl Transcript {
             .filter(|s| !s.trim().is_empty() && s.len() <= ANSWER)
         {
             Outcome {
-                status: "succeeded",
-                error: None,
                 answer: Some(text.to_owned()),
                 claude_id: self.expected,
-                exit_code: None,
-                cost_usd: None,
+                ..Outcome::success()
             }
         } else {
             Outcome::error("unknown", "invalid_answer")

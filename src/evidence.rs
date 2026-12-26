@@ -27,6 +27,11 @@ const UNSAFE: &str = "evidence_withheld";
 const OUTPUT: &str = "cannot_create_private_export";
 
 pub fn validate(cfg: &Config) -> Result<()> {
+    if let Some(expected) = &cfg.expected_snapshot_sha256
+        && (cfg.evidence_files.is_empty() || !valid_digest(expected))
+    {
+        return Err("invalid_snapshot_config");
+    }
     if cfg.evidence_files.len() > 32
         || cfg.evidence_files.iter().collect::<BTreeSet<_>>().len() != cfg.evidence_files.len()
         || cfg.evidence_files.iter().any(|p| !allowed_path(p))
@@ -189,7 +194,41 @@ fn read_one(root: &Path, path: &str, filter: &Filter) -> Result<Option<String>> 
     Ok(Some(text))
 }
 
-type Snapshot = BTreeMap<String, Option<String>>;
+pub type Snapshot = BTreeMap<String, Option<String>>;
+
+pub fn valid_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+// Name, presence and content only. A partial inventory cannot attest to a repository.
+fn manifest(files: &Snapshot) -> Value {
+    let entries: BTreeMap<_, _> = files
+        .iter()
+        .map(|(name, text)| (name, text.as_ref().map(digest)))
+        .collect();
+    let hash = digest(serde_json::to_vec(&entries).expect("string map"));
+    json!({"scope":"approved_text_files_v1","files":entries,"sha256":hash})
+}
+
+pub fn inspect_snapshot(cfg: &Config) -> Result<Value> {
+    if cfg.evidence_files.is_empty() {
+        return Err("snapshot_unconfigured");
+    }
+    Ok(manifest(&snapshot(
+        cfg,
+        &Filter::new(cfg, &cfg.model_env()?),
+    )?))
+}
+
+fn identity(files: &Snapshot) -> Option<String> {
+    if files.is_empty() {
+        return None;
+    }
+    manifest(files)["sha256"].as_str().map(str::to_owned)
+}
 fn snapshot(cfg: &Config, filter: &Filter) -> Result<Snapshot> {
     let mut files = Snapshot::new();
     let mut bytes = 0;
@@ -247,6 +286,8 @@ pub struct Capture {
     calls: BTreeMap<String, String>,
     tests: String,
     blocked: bool,
+    observed_model: Option<String>,
+    ambiguous_model: bool,
 }
 
 #[derive(Default)]
@@ -254,6 +295,10 @@ pub struct Evidence {
     pub patch: String,
     pub tests: String,
     pub withheld: bool,
+    pub requested_model: Option<String>,
+    pub observed_model: Option<String>,
+    pub before: Option<String>,
+    pub after: Option<String>,
 }
 
 impl Capture {
@@ -268,10 +313,51 @@ impl Capture {
             calls: BTreeMap::new(),
             tests: String::new(),
             blocked: false,
+            observed_model: None,
+            ambiguous_model: false,
         })
     }
 
+    pub fn before(&self) -> Option<String> {
+        self.baseline.as_ref().ok().and_then(identity)
+    }
+
+    pub fn files(&self) -> Result<&Snapshot> {
+        self.baseline
+            .as_ref()
+            .map_err(|_| "check_snapshot_unavailable")
+    }
+
+    pub fn check_log(&mut self, target: &str, bytes: &[u8]) {
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            self.blocked = true;
+            return;
+        };
+        if bytes.len() > LOG_LIMIT || !self.filter.safe(text) {
+            self.blocked = true;
+            return;
+        }
+        let line = json!({"target":target,"text":text});
+        self.tests = format!("{line}\n");
+        if self.tests.len() > LOG_LIMIT {
+            self.blocked = true;
+        }
+    }
+
     pub fn observe(&mut self, cfg: &Config, frame: &Value) {
+        // An init frame can echo an alias before the provider has replied.
+        if frame["type"] == "assistant"
+            && let Some(model) = frame["message"]["model"].as_str()
+        {
+            if let Some(label) = cfg.public_models.get(model)
+                && self.observed_model.as_ref().is_none_or(|m| m == label)
+                && self.filter.safe(label)
+            {
+                self.observed_model = Some(label.clone());
+            } else {
+                self.ambiguous_model = true;
+            }
+        }
         if self.blocked || cfg.test_commands.is_empty() {
             return;
         }
@@ -321,25 +407,36 @@ impl Capture {
         if !confirmed || self.blocked || cfg.binding().as_ref() != Ok(&self.binding) {
             return withheld();
         }
-        let changes = self
-            .baseline
-            .and_then(|old| patch(&old, &snapshot(cfg, &self.filter)?));
-        if changes.is_err() || cfg.binding().as_ref() != Ok(&self.binding) {
+        let Ok(before) = self.baseline else {
+            return withheld();
+        };
+        let Ok(after) = snapshot(cfg, &self.filter) else {
+            return withheld();
+        };
+        let Ok(patch) = patch(&before, &after) else {
+            return withheld();
+        };
+        if cfg.binding().as_ref() != Ok(&self.binding) {
             return withheld();
         }
         Evidence {
-            patch: changes.unwrap_or_default(),
+            before: identity(&before),
+            after: identity(&after),
+            patch,
             tests: self.tests,
             withheld: false,
+            requested_model: self
+                .model_env
+                .get("ANTHROPIC_MODEL")
+                .and_then(|alias| cfg.public_models.get(alias))
+                .filter(|label| self.filter.safe(label))
+                .cloned(),
+            observed_model: self.observed_model.filter(|_| !self.ambiguous_model),
         }
     }
 }
 
-pub fn write_export(
-    cfg: &Config,
-    destination: &Path,
-    files: &[(String, String, String)],
-) -> Result<()> {
+pub fn export_directory(cfg: &Config, destination: &Path) -> Result<std::path::PathBuf> {
     let parent = destination
         .parent()
         .ok_or(OUTPUT)?
@@ -357,25 +454,35 @@ pub fn write_export(
         .mode(0o700)
         .create(&directory)
         .map_err(|_| OUTPUT)?;
-    for (kind, data, expected) in files {
+    Ok(directory)
+}
+
+pub fn write_file(path: &Path, data: &str) -> Result<()> {
+    let mut out = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|_| OUTPUT)?;
+    out.write_all(data.as_bytes())
+        .and_then(|()| out.sync_all())
+        .map_err(|_| OUTPUT)
+}
+
+pub fn write_export(
+    cfg: &Config,
+    destination: &Path,
+    files: &[(String, String, String)],
+) -> Result<()> {
+    let directory = export_directory(cfg, destination)?;
+    for (kind, data, _) in files {
         let name = match kind.as_str() {
             "turn_receipt" => "receipt.json",
             "patch" => "changes.patch",
             "tests" => "tests.jsonl",
             _ => return Err("invalid_artifact"),
         };
-        if &digest(data) != expected {
-            return Err("artifact_mismatch");
-        }
-        let mut out = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(directory.join(name))
-            .map_err(|_| OUTPUT)?;
-        out.write_all(data.as_bytes())
-            .and_then(|()| out.sync_all())
-            .map_err(|_| OUTPUT)?;
+        write_file(&directory.join(name), data)?;
     }
     Ok(())
 }

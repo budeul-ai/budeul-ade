@@ -1,4 +1,7 @@
 //! Stateless MCP transport. Session ownership lives in the workspace, not HTTP.
+mod operator;
+mod ui;
+
 use crate::{
     Result,
     config::{Config, Grant},
@@ -41,6 +44,59 @@ struct Ade {
     cfg: Arc<Config>,
     db: Arc<Mutex<Store>>,
     slots: Arc<Semaphore>,
+    readers: Arc<Semaphore>,
+}
+
+impl Ade {
+    async fn dispatch(
+        &self,
+        request: CallToolRequestParams,
+        grant: Option<Grant>,
+    ) -> Result<Value> {
+        let grant = grant.ok_or("lease_changed")?;
+        let args = Value::Object(request.arguments.unwrap_or_default());
+        let mut action = Action::parse(request.name.as_ref(), args)?;
+        // Only turn_read can wait. Never put a mutation in a retry loop.
+        let wait = match &action {
+            Action::Read(a) if a.wait_ms > 0 => Some((
+                a.clone(),
+                tokio::time::Instant::now() + Duration::from_millis(u64::from(a.wait_ms)),
+            )),
+            _ => None,
+        };
+        // Reserve room for cancellations. Excess readers get a normal immediate page.
+        let permit = wait.as_ref().and_then(|_| self.readers.try_acquire().ok());
+        loop {
+            let ade = self.clone();
+            let current = grant.clone();
+            let page = tokio::task::spawn_blocking(move || {
+                ade.db
+                    .lock()
+                    .map_err(|_| "storage_unavailable")?
+                    .call(&ade.cfg, current, action)
+            })
+            .await
+            .map_err(|_| "internal_error")??;
+            let Some((read, deadline)) = &wait else {
+                return Ok(page);
+            };
+            let now = tokio::time::Instant::now();
+            if permit.is_none()
+                || now >= *deadline
+                || !matches!(
+                    page["status"].as_str(),
+                    Some("running" | "queued" | "cancelling")
+                )
+                || page["events"]
+                    .as_array()
+                    .is_some_and(|events| !events.is_empty())
+            {
+                return Ok(page);
+            }
+            tokio::time::sleep_until((*deadline).min(now + Duration::from_millis(200))).await;
+            action = Action::Read(read.clone());
+        }
+    }
 }
 
 impl ServerHandler for Ade {
@@ -50,7 +106,10 @@ impl ServerHandler for Ade {
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        protocol::tools().into_iter().find(|tool| tool.name == name)
+        protocol::tools()
+            .iter()
+            .find(|tool| tool.name == name)
+            .cloned()
     }
 
     async fn list_tools(
@@ -58,7 +117,7 @@ impl ServerHandler for Ade {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> std::result::Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(protocol::tools()))
+        Ok(ListToolsResult::with_all_items(protocol::tools().to_vec()))
     }
 
     async fn call_tool(
@@ -71,18 +130,7 @@ impl ServerHandler for Ade {
             .get::<Parts>()
             .and_then(|p| p.extensions.get::<Grant>())
             .cloned();
-        let ade = self.clone();
-        let outcome = tokio::task::spawn_blocking(move || {
-            let grant = grant.ok_or("lease_changed")?;
-            let args = Value::Object(request.arguments.unwrap_or_default());
-            let action = Action::parse(request.name.as_ref(), args)?;
-            ade.db
-                .lock()
-                .map_err(|_| "storage_unavailable")?
-                .call(&ade.cfg, grant, action)
-        })
-        .await
-        .unwrap_or(Err("internal_error"));
+        let outcome = self.dispatch(request, grant).await;
         Ok(CallToolResponse::Complete(match outcome {
             Ok(value) => CallToolResult::structured(value),
             Err(code) => CallToolResult::structured_error(json!({"error":code})),
@@ -119,26 +167,35 @@ async fn guard(State(ade): State<Ade>, mut request: Request, next: Next) -> Resp
         return denied();
     }
     let raw = request.headers_mut().remove(header::AUTHORIZATION);
-    let cfg = ade.cfg;
-    let db = ade.db;
+    let cfg = ade.cfg.clone();
     let grant = tokio::task::spawn_blocking(move || {
         let raw = raw?;
         let bearer = raw.to_str().ok()?.strip_prefix("Bearer ")?;
-        let grant = cfg.lease().ok()?.authenticate(bearer)?;
-        db.lock().ok()?.admit(&cfg, &grant).ok()?;
-        Some(grant)
+        cfg.lease().ok()?.authenticate(bearer)
     })
     .await;
     let Ok(Some(grant)) = grant else {
         return denied();
     };
-    request.extensions_mut().insert(grant);
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let bytes = match timeout(Duration::from_secs(10), to_bytes(body, 512 * 1024)).await {
         Ok(Ok(bytes)) => bytes,
         Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
     };
+    // A slow body can straddle a controller handoff, even on tools/list.
+    let admitted = tokio::task::spawn_blocking(move || {
+        if !ade.cfg.lease().ok()?.permits(&grant) {
+            return None;
+        }
+        ade.db.lock().ok()?.admit(&ade.cfg, &grant).ok()?;
+        Some(grant)
+    })
+    .await;
+    let Ok(Some(grant)) = admitted else {
+        return denied();
+    };
+    parts.extensions.insert(grant);
     let mut response = next
         .run(Request::from_parts(parts, Body::from(bytes)))
         .await;
@@ -148,7 +205,12 @@ async fn guard(State(ade): State<Ade>, mut request: Request, next: Next) -> Resp
     response
 }
 
-pub async fn serve(cfg: Config) -> Result<()> {
+pub enum Interface<'a> {
+    Headless,
+    Browser(&'a std::path::Path),
+    Desktop,
+}
+pub async fn serve(cfg: Config, interface: Interface<'_>) -> Result<()> {
     let _exclusive = store::lock(&cfg, "listener.lock")?.ok_or("listener_already_running")?;
     let db = Store::initialize(&cfg)?;
     let listener = TcpListener::bind(cfg.listen)
@@ -159,6 +221,20 @@ pub async fn serve(cfg: Config) -> Result<()> {
         cfg: Arc::new(cfg),
         db: Arc::new(Mutex::new(db)),
         slots: Arc::new(Semaphore::new(16)),
+        readers: Arc::new(Semaphore::new(6)),
+    };
+    let (ui, grant) = match interface {
+        Interface::Headless => (None, None),
+        Interface::Browser(dir) => (Some(ui::prepare(service.clone(), dir).await?), None),
+        Interface::Desktop => {
+            let grant = service.cfg.lease()?.operator_grant();
+            service
+                .db
+                .lock()
+                .map_err(|_| "storage_unavailable")?
+                .admit(&service.cfg, &grant)?;
+            (None, Some(grant))
+        }
     };
     let factory = service.clone();
     let mcp: StreamableHttpService<Ade, LocalSessionManager> = StreamableHttpService::new(
@@ -171,16 +247,23 @@ pub async fn serve(cfg: Config) -> Result<()> {
     );
     let router = Router::new()
         .route_service("/mcp", mcp)
-        .layer(middleware::from_fn_with_state(service, guard));
+        .layer(middleware::from_fn_with_state(service.clone(), guard));
     let mut stop = signal(SignalKind::terminate()).map_err(|_| "signal_init_failed")?;
     println!("listening on http://{address}/mcp");
-    axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => (),
-                _ = stop.recv() => (),
-            }
-        })
-        .await
-        .map_err(|_| "serve_failed")
+    let mcp = async {
+        axum::serve(listener, router)
+            .with_graceful_shutdown(async move {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => (),
+                    _ = stop.recv() => (),
+                }
+            })
+            .await
+            .map_err(|_| "serve_failed")
+    };
+    tokio::select! {
+        result=mcp=>result,
+        result=ui::serve(ui)=>result,
+        result=operator::serve(service,grant)=>result,
+    }
 }

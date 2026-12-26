@@ -28,11 +28,23 @@ pub fn digest(input: impl AsRef<[u8]>) -> String {
     hex::encode(Sha256::digest(input.as_ref()))
 }
 
+pub fn valid_label(label: &str) -> bool {
+    !label.trim().is_empty()
+        && label.chars().count() <= 80
+        && label
+            .chars()
+            .all(|c| c.is_alphanumeric() || " ._()-".contains(c))
+}
+
 pub fn valid_id(id: &str) -> bool {
     (1..=128).contains(&id.len()) && id.bytes().all(|v| v.is_ascii_graphic())
 }
 
 fn private_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    private_json_bounded(path, MAX_CONFIG)
+}
+
+pub fn private_json_bounded<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<T> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -47,10 +59,10 @@ fn private_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
         return Err("private_file_needs_owner_only_access");
     }
     let mut bytes = Vec::new();
-    file.take(MAX_CONFIG + 1)
+    file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "private_file_read_failed")?;
-    if bytes.len() as u64 > MAX_CONFIG {
+    if bytes.len() as u64 > limit {
         return Err("private_file_too_large");
     }
     serde_json::from_slice(&bytes).map_err(|_| "invalid_private_json")
@@ -71,6 +83,13 @@ fn directory(path: &Path, private: bool) -> Result<PathBuf> {
     Ok(real)
 }
 
+pub fn valid_test_name(name: &str) -> bool {
+    name.starts_with("ade-test-")
+        && name.len() > "ade-test-".len()
+        && name.len() <= 64
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 fn timeout() -> u64 {
     900
 }
@@ -88,6 +107,7 @@ pub enum Tools {
 pub struct Config {
     pub listen: SocketAddr,
     pub workspace_id: String,
+    pub workspace_label: Option<String>,
     pub generation: i64,
     pub workspace: PathBuf,
     pub state_dir: PathBuf,
@@ -109,16 +129,23 @@ pub struct Config {
     #[serde(default)]
     pub evidence_files: Vec<String>,
     pub base_revision: Option<String>,
+    pub expected_snapshot_sha256: Option<String>,
+    /// Exact operator-approved mappings. Only labels can appear on receipts.
+    #[serde(default)]
+    pub public_models: BTreeMap<String, String>,
+    #[serde(default)]
+    pub allow_followups: bool,
+    pub checks: Option<crate::runner::check::Checks>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Lease {
     workspace_id: String,
     generation: i64,
     pub worker_epoch: i64,
-    expires_at: i64,
-    token_sha256: String,
+    pub expires_at: i64,
+    pub token_sha256: String,
 }
 
 // A request keeps only the verified fingerprint. The bearer is discarded at entry.
@@ -129,6 +156,14 @@ pub struct Grant {
 }
 
 impl Lease {
+    /// Only an explicit local operator launch can create the separate browser capability.
+    pub fn operator_grant(&self) -> Grant {
+        Grant {
+            epoch: self.worker_epoch,
+            proof: self.token_sha256.clone(),
+        }
+    }
+
     pub fn authenticate(&self, bearer: &str) -> Option<Grant> {
         if !(32..=512).contains(&bearer.len()) || !bearer.bytes().all(|c| c.is_ascii_graphic()) {
             return None;
@@ -182,6 +217,26 @@ impl Config {
         {
             return Err("untrusted_configuration_location");
         }
+        if let Some(name) = &cfg.workspace_label
+            && (!valid_label(name)
+                || !crate::evidence::Filter::new(&cfg, &BTreeMap::new()).safe(name))
+        {
+            return Err("invalid_workspace_label");
+        }
+        if cfg.public_models.len() > 32
+            || cfg.public_models.iter().any(|(key, label)| {
+                key.is_empty()
+                    || key.len() > 256
+                    || label.is_empty()
+                    || label.len() > 64
+                    || !label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                    || !crate::evidence::Filter::new(&cfg, &BTreeMap::new()).safe(label)
+            })
+        {
+            return Err("invalid_model_label");
+        }
         crate::evidence::validate(&cfg)?;
         Ok(cfg)
     }
@@ -205,15 +260,12 @@ impl Config {
             .map_err(|_| "launcher_missing")?;
         cfg.launcher = Some(crate::launcher::Launcher::pin(&cfg.claude_path)?);
         // Only permit simple named commands without wildcard rules or arguments.
-        if cfg.test_commands.len() > 8
-            || cfg.test_commands.iter().any(|cmd| {
-                !cmd.starts_with("ade-test-")
-                    || cmd.len() <= "ade-test-".len()
-                    || cmd.len() > 64
-                    || !cmd.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            })
+        if cfg.test_commands.len() > 8 || cfg.test_commands.iter().any(|cmd| !valid_test_name(cmd))
         {
             return Err("invalid_test_command");
+        }
+        if let Some(checks) = &cfg.checks {
+            checks.validate(&cfg, path)?;
         }
         cfg.model_env()?;
         Ok(cfg)
@@ -254,11 +306,19 @@ impl Config {
     }
 
     pub fn lease(&self) -> Result<Lease> {
+        let lease = self.inspect_lease()?;
+        if lease.expires_at <= now() {
+            return Err("lease_invalid_or_expired");
+        }
+        Ok(lease)
+    }
+
+    pub fn inspect_lease(&self) -> Result<Lease> {
         let lease: Lease = private_json(&self.lease_file)?;
         if lease.workspace_id != self.workspace_id
             || lease.generation != self.generation
             || lease.worker_epoch < 1
-            || lease.expires_at <= now()
+            || lease.expires_at < 0
             || lease.token_sha256.len() != 64
             || !lease
                 .token_sha256
@@ -289,6 +349,33 @@ impl Config {
             ))
             .map_err(|_| "invalid_binding")?,
         );
+        // Preserve the original binding for assignments without optional features.
+        if self.allow_followups {
+            key.push_str(":followups");
+        }
+        if let Some(expected) = &self.expected_snapshot_sha256 {
+            key.push_str(":snapshot:");
+            key.push_str(expected);
+        }
+        if let Some(checks) = &self.checks {
+            key.push_str(&serde_json::to_string(checks).map_err(|_| "invalid_binding")?);
+        }
         Ok(digest(key))
+    }
+
+    pub fn capabilities(&self, quarantined: bool) -> serde_json::Value {
+        serde_json::json!({
+            "access":self.tools,
+            "check_targets":self.checks.as_ref().map_or(&[][..], |c| c.targets.as_slice()),
+            "check_timeout_seconds":self.checks.as_ref().map(|c|c.timeout_seconds),
+            "named_test_commands": !self.test_commands.is_empty(),
+            "input_modes": if self.allow_followups {vec!["turn_start","queue"]} else {vec!["turn_start"]},
+            "live_input":false,
+            "evidence": {"patch":!self.evidence_files.is_empty(), "test_excerpts":!self.test_commands.is_empty()},
+            "limits":{"active_turns":1,"timeout_seconds":self.timeout_seconds,
+                "prompt_bytes":MAX_PROMPT,"compact_result_bytes":65536},
+            "strict_snapshot":self.expected_snapshot_sha256.is_some(),
+            "quarantined":quarantined,
+        })
     }
 }

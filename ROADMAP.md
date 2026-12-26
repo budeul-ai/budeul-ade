@@ -14,13 +14,17 @@ Their order reflects current priorities and can change with user feedback.
 
 An MCP client can open a conversation, submit an instruction, disconnect,
 look up the original turn, and send a follow-up in the same session. The
-[protocol guide](docs/protocol.md) covers all five tools.
+[protocol guide](docs/protocol.md) covers all nine tools.
 
 | Tool | Current behavior |
 | --- | --- |
+| `workspace_capabilities` | Inspect policy and supported operations without a model call. |
+| `session_list` | Discover sessions and their latest turns within an assignment. |
 | `session_open` | Open a conversation or recover its ID after a lost response. |
 | `turn_start` | Queue one instruction and recognize retries by request ID. |
-| `turn_read` | Page through progress and retrieve the outcome and artifact references. |
+| `turn_read` | Poll or wait for progress and page through results within a byte limit. |
+| `turn_followup` | Queue a next turn, check delivery or withdraw a pending instruction. |
+| `check_start` | Run a named Linux check against approved files without invoking a model. |
 | `turn_cancel` | Request termination and check the final state with `turn_read`. |
 | `session_close` | Close an idle conversation and retain its recorded results. |
 
@@ -34,12 +38,9 @@ Try the [two-turn demo](README.md#try-two-turns-offline) without a model account
 
 **Next**
 
-- List sessions and inspect their status within the caller's assignment.
-- Stream progress from a saved cursor while keeping polling available.
-- Test long turns through repeated disconnects, controller handoffs, and
-  listener restarts.
-- Explore follow-up instructions during execution. Let the client distinguish
-  immediate delivery, queued delivery, and unsupported input.
+- Evaluate native event streaming alongside cursor reads and bounded waits.
+- Evaluate immediate input only with provider confirmation of delivery.
+- Extend handoff and disconnect tests to longer, resource-limited deployments.
 
 **Milestone check** — A replacement client can discover its active session,
 recover missed progress, and continue or cancel the original turn. Tests
@@ -47,13 +48,13 @@ verify that the instruction ran once and that a stale client lost access.
 
 ## 2. Development workspaces
 
-Give clients direct tools to inspect and verify work in an authorized workspace.
+Operators can pin an initial snapshot of approved text files, enable isolated Linux checks and export up to 32 consecutive turns for one session. Broader workspace operations remain proposed.
 
 - Prepare Git checkouts, branches, and worktrees from operator-approved sources.
 - Browse files, search code, inspect diffs, and apply scoped edits.
 - Run builds and tests with explicit limits. Add opt-in shell sessions and
   background process controls with bounded output and cancellation.
-- Track changes across turns and export a reviewable patch with test results.
+- Extend reviewable changes beyond the current allowlist and per-turn patch series.
 - Support cleanup after the host has collected the evidence it needs.
 
 **Milestone check** — With general shell access disabled, an agent can run an
@@ -95,11 +96,10 @@ conflict, and stop one job without interrupting the other.
 
 Make it easier to integrate ADE and inspect work in progress.
 
-- Publish examples for independent MCP clients and agent frameworks.
+- Extend the existing Python, Codex CLI and StoneTread examples to more frameworks.
 - Explore Rust, Python, and TypeScript libraries for reconnecting, following
   progress, and handling uncertain outcomes.
-- Offer an optional web interface for session timelines, diffs, test results,
-  and authorized intervention.
+- Extend the local operator console and read-only exports with independent review workflows.
 
 **Milestone check** — An operator can inspect and stop a task through the UI.
 A headless client can observe the same result and finish its workflow with

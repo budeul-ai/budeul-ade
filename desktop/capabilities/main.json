@@ -1,0 +1,6 @@
+{
+  "identifier": "main-window",
+  "description": "Window movement for the bundled local UI only.",
+  "windows": ["main"],
+  "permissions": ["core:window:allow-start-dragging", "core:window:allow-toggle-maximize"]
+}

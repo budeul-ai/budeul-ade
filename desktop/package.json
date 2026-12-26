@@ -1,0 +1,7 @@
+{
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  },
+  "name": "budeul-ade-desktop",
+  "private": true
+}

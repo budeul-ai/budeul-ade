@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Initialize one local test workspace or rotate its short-lived tool capability."""
 import argparse
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import secrets
+import shutil
+import subprocess
 import time
 import uuid
 
@@ -52,9 +55,21 @@ def main():
     else:
         if root.stat().st_uid != os.geteuid() or root.stat().st_mode & 0o077:
             parser.error("workspace root needs owner-only permissions")
-        current = json.loads(lease.read_text(encoding="utf-8"))
-        binding = {key: current[key] for key in ("workspace_id", "generation")}
-        epoch = current["worker_epoch"] + 1
+        # Keep the demo's final rename in order across concurrent helper invocations.
+        with (root / ".demo-rotate.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            current = json.loads(lease.read_text(encoding="utf-8"))
+            # Preserve the demo helper's rotating-token behavior. All writers share
+            # the operator command's stale checks, revocation handling and lock.
+            binary = shutil.which("budeul-ade") or Path(__file__).resolve().parents[1] / "target/debug/budeul-ade"
+            pending = root / f"client.{current['worker_epoch'] + 1}.token"
+            expected = [str(current[k]) for k in ("workspace_id", "generation", "worker_epoch", "expires_at")]
+            subprocess.run([binary, "lease", "handoff", "--config", root / "config.json",
+                            "--expect", *expected, "--until", str(int(time.time()) + 900),
+                            "--token-out", pending], check=True, stdout=subprocess.DEVNULL)
+            os.replace(pending, root / "client.token")
+        print("Rotated the 15-minute capability in client.token.")
+        return
     token = secrets.token_urlsafe(32)
     grant = {**binding, "worker_epoch": epoch, "expires_at": int(time.time()) + 900,
              "token_sha256": hashlib.sha256(token.encode()).hexdigest()}

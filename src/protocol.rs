@@ -3,7 +3,7 @@ use crate::{
     Result,
     config::{MAX_PROMPT, valid_id},
 };
-use rmcp::model::Tool;
+use rmcp::model::{Tool, ToolAnnotations};
 use schemars::JsonSchema;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -11,6 +11,9 @@ use serde_json::Value;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Open {
+    /// Optional public title for the operator view. Never put an instruction or credential here.
+    #[schemars(length(min = 1, max = 80))]
+    pub label: Option<String>,
     #[schemars(length(min = 1, max = 128))]
     pub request_id: String,
 }
@@ -28,6 +31,36 @@ pub struct Start {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct Check {
+    pub session_id: String,
+    pub request_id: String,
+    /// Exact ID from workspace_capabilities.check_targets.
+    pub target: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct List {
+    /// Pass next_cursor from a previous session_list response.
+    pub cursor: Option<String>,
+    #[schemars(range(min = 1, max = 64))]
+    pub limit: Option<u8>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Empty {}
+
+#[derive(Clone, Copy, PartialEq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum View {
+    Status,
+    Events,
+    Answer,
+}
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Read {
     pub session_id: String,
     pub turn_id: Option<String>,
@@ -35,6 +68,17 @@ pub struct Read {
     /// Last sequence received. Omit on the first page.
     #[serde(default)]
     pub cursor: u64,
+    /// Omit for legacy results. Select status, events or answer for compact reads.
+    pub view: Option<View>,
+    /// Opaque continuation from next_page_token. Use with the same turn and view.
+    pub page_token: Option<String>,
+    /// Serialized MCP tool result budget for compact reads. Defaults to 61440.
+    #[schemars(range(max = 65536))]
+    pub max_bytes: Option<u32>,
+    /// Wait for completion (status) or new records (events), at most 5000 ms.
+    #[serde(default)]
+    #[schemars(range(max = 5000))]
+    pub wait_ms: u16,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -50,9 +94,38 @@ pub struct Close {
     pub session_id: String,
 }
 
+#[derive(Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Delivery {
+    Immediate,
+    Queue,
+    Status,
+    Withdraw,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Followup {
+    pub session_id: String,
+    /// Original running turn. Never redirected to a later turn.
+    pub turn_id: String,
+    pub request_id: String,
+    pub action: Delivery,
+    /// Required only for queue or immediate.
+    pub prompt: Option<String>,
+}
+
+fn valid_prompt(prompt: &str) -> bool {
+    !prompt.trim().is_empty() && !prompt.contains('\0') && prompt.len() <= MAX_PROMPT
+}
+
 pub enum Action {
+    Followup(Followup),
+    List(List),
+    Capabilities(Empty),
     Open(Open),
     Start(Start),
+    Check(Check),
     Read(Read),
     Cancel(Cancel),
     Close(Close),
@@ -67,7 +140,11 @@ fn parse<T: DeserializeOwned>(args: Value) -> Result<T> {
 impl Action {
     pub fn parse(name: &str, args: Value) -> Result<Self> {
         let action = match name {
+            "turn_followup" => Self::Followup(parse(args)?),
+            "session_list" => Self::List(parse(args)?),
+            "workspace_capabilities" => Self::Capabilities(parse(args)?),
             "session_open" => Self::Open(parse(args)?),
+            "check_start" => Self::Check(parse(args)?),
             "turn_start" => Self::Start(parse(args)?),
             "turn_read" => Self::Read(parse(args)?),
             "turn_cancel" => Self::Cancel(parse(args)?),
@@ -75,17 +152,42 @@ impl Action {
             _ => return Err("unknown_tool"),
         };
         let valid = match &action {
-            Self::Open(a) => valid_id(&a.request_id),
-            Self::Start(a) => {
+            Self::Capabilities(_) => true,
+            Self::Followup(a) => {
                 valid_id(&a.session_id)
+                    && valid_id(&a.turn_id)
                     && valid_id(&a.request_id)
-                    && !a.prompt.trim().is_empty()
-                    && !a.prompt.contains('\0')
-                    && a.prompt.len() <= MAX_PROMPT
+                    && match a.action {
+                        Delivery::Queue | Delivery::Immediate => {
+                            a.prompt.as_deref().is_some_and(valid_prompt)
+                        }
+                        _ => a.prompt.is_none(),
+                    }
+            }
+            Self::List(a) => {
+                (1..=64).contains(&a.limit.unwrap_or(32))
+                    && a.cursor.as_deref().is_none_or(valid_id)
+            }
+            Self::Open(a) => {
+                valid_id(&a.request_id) && a.label.as_deref().is_none_or(crate::config::valid_label)
+            }
+            Self::Check(a) => {
+                valid_id(&a.session_id) && valid_id(&a.request_id) && valid_id(&a.target)
+            }
+            Self::Start(a) => {
+                valid_id(&a.session_id) && valid_id(&a.request_id) && valid_prompt(&a.prompt)
             }
             Self::Read(a) => {
                 valid_id(&a.session_id)
                     && a.cursor <= i64::MAX as u64
+                    && (a.wait_ms == 0
+                        || (a.wait_ms <= 5000
+                            && matches!(a.view, Some(View::Status | View::Events))))
+                    && a.max_bytes.is_none_or(|b| a.view.is_some() && b <= 65536)
+                    && (a.view.is_none() || a.cursor == 0)
+                    && a.page_token.as_deref().is_none_or(|p| {
+                        valid_id(p) && matches!(a.view, Some(View::Events | View::Answer))
+                    })
                     && a.turn_id.is_some() != a.request_id.is_some()
                     && a.turn_id
                         .as_deref()
@@ -99,7 +201,12 @@ impl Action {
     }
 }
 
-pub fn tools() -> Vec<Tool> {
+pub fn tools() -> &'static [Tool] {
+    static TOOLS: std::sync::OnceLock<Vec<Tool>> = std::sync::OnceLock::new();
+    TOOLS.get_or_init(build_tools)
+}
+
+fn build_tools() -> Vec<Tool> {
     fn spec<T: JsonSchema>(name: &'static str, description: &'static str) -> Tool {
         let mut schema = schemars::schema_for!(T).to_value();
         let mut schema = schema
@@ -107,20 +214,46 @@ pub fn tools() -> Vec<Tool> {
             .map(std::mem::take)
             .expect("object schema");
         schema.remove("$schema");
-        Tool::new(name, description, schema)
+        let reads = matches!(
+            name,
+            "workspace_capabilities" | "session_list" | "turn_read"
+        );
+        let coding = matches!(name, "turn_start" | "turn_followup");
+        let hints = ToolAnnotations::default()
+            .read_only(reads)
+            .idempotent(true)
+            .destructive(coding || matches!(name, "turn_cancel" | "session_close"))
+            .open_world(coding);
+        Tool::new(name, description, schema).with_annotations(hints)
     }
     vec![
+        spec::<Empty>(
+            "workspace_capabilities",
+            "Inspect access, input modes, limits and evidence before starting a turn.",
+        ),
+        spec::<List>(
+            "session_list",
+            "Discover conversations and their latest turns. Pass next_cursor as cursor to continue.",
+        ),
         spec::<Open>(
             "session_open",
             "Open a conversation in this workspace. Reuse its request_id on retry.",
         ),
         spec::<Start>(
             "turn_start",
-            "Queue one prompt. Reuse its request_id for the same prompt. Only one turn can run here.",
+            "Start one instruction. On a lost reply use turn_read with the same session_id and request_id. Retries must keep the exact prompt. Never replay an unknown outcome.",
+        ),
+        spec::<Check>(
+            "check_start",
+            "Run one approved isolated check without calling a model. Read or cancel by turn ID. Check workspace_capabilities first.",
         ),
         spec::<Read>(
             "turn_read",
-            "Read progress and result by session_id and exactly one of turn_id or request_id. Continue with next_cursor.",
+            "Supply session_id and exactly one of turn_id or request_id. Use view=status with wait_ms=4000 while active. On success read view=answer and join answer_chunk pages. Continue events or answer with page_token=next_page_token while has_more.",
+        ),
+        spec::<Followup>(
+            "turn_followup",
+            "While a coding turn is running, use action=queue with a prompt, original turn_id and a fresh request_id. The next turn runs only after success. Use status or withdraw without a prompt. Immediate delivery is unsupported.",
         ),
         spec::<Cancel>(
             "turn_cancel",

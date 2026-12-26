@@ -4,6 +4,21 @@ Budeul ADE serves stateless Streamable HTTP on `/mcp` through `rmcp`. The implem
 
 The service requires exactly one `Authorization: Bearer <credential>` header, a loopback Host, and no Origin or query string. It caps request bodies at 512 KiB, body reads at ten seconds, and simultaneous HTTP requests at sixteen. A native client may poll with backoff. Model and build execution run outside HTTP requests.
 
+## Discover the assignment
+
+Start with these authenticated calls. Neither operation launches the CLI.
+
+```json
+{"name":"workspace_capabilities","arguments":{}}
+{"name":"session_list","arguments":{"limit":16}}
+```
+
+`workspace_capabilities` reports `access` (`read` or `edit`), `named_test_commands` for CLI-mediated checks, independent `check_targets`, `check_timeout_seconds` (null when disabled), `input_modes`, `live_input`, `limits`, `strict_snapshot`, `evidence` and `quarantined`. Discovery describes local policy. It cannot establish provider availability, account quota, model identity or permission to execute later.
+
+`session_list` returns `sessions`, `next_cursor` and `quarantined`. Each session provides `session_id`, `status` and, after the first start, `latest_turn` with `turn_id`, `status` and `last_seq`. An idle conversation may have a terminal latest turn. An empty assignment has an empty array. Pages follow creation order. New sessions append and live statuses can change. Pass the returned cursor as `cursor` until it is null. The default page has 32 sessions, with valid limits from 1 to 64. A foreign cursor returns `invalid_cursor`. A cursor never authorizes a request.
+
+A replacement worker should match the returned session with its own assignment records before reading or cancelling it. The list omits prompts, request IDs, answers, private paths and provider session identifiers. A quarantined assignment still supports inspection.
+
 ## One conversation
 
 The host should generate and persist unique opaque request IDs before dispatch. IDs are case-sensitive printable ASCII without spaces, 1–128 bytes. Do not embed a prompt, private path or credential in one. Do not replace the ID on a timeout.
@@ -13,6 +28,8 @@ The following are `tools/call` parameters. Replace the angle-bracketed values wi
 ```json
 {"name":"session_open","arguments":{"request_id":"request-93"}}
 ```
+
+An optional `label` names the session in the local operator view. Use up to 80 letters, digits, spaces, dots, underscores, parentheses or hyphens. Omit instructions and private data. An existing session keeps its first label on retry. Inventory stays independent of labels.
 
 The result contains `session_id` and `status`, either `open` or `closed`. Repeating an open returns the original conversation, even if closed. Closing a session never deletes its history.
 
@@ -30,13 +47,15 @@ Use exactly one of `request_id` or `turn_id`. The request-based lookup resolves 
 
 | Field | Meaning |
 | --- | --- |
-| `events` | Up to 32 records, each containing `seq`, `kind` and `text`. State transitions and bounded assistant text only. |
+| `events` | Up to 32 records, each containing `seq`, `kind` and `text`. State transitions, bounded assistant text and fixed `tool` request names. |
 | `next_cursor` | Last sequence returned. Supply this value on the next read. Cursor zero starts at the beginning. |
 | `has_more` | More events are available immediately. False on a running turn means check again later. |
 | `answer` | Final response on success, up to 128 KiB. An assistant progress event is never a final response. |
 | `error` | Stable reason code on an unsuccessful turn when available. |
 | `exit_code`, `cost_usd` | CLI exit code and CLI-reported cost estimate when available. |
 | `artifacts` | References with `kind`, `id` and `sha256`. Export uses the local operator command. |
+
+A `tool` event reports a request from a tool-only assistant frame. It names one of Read, Glob, Grep, Edit, Write or Bash. It contains no arguments or raw results. Treat it as progress only. Clients should tolerate additional event kinds.
 
 Submit the next instruction with a new request ID and the **same** session. An active CLI receives no extra input. A new turn launches a fresh CLI process with the validated prior Claude session ID. Successful answers require a successful process exit, one complete result, a matching session and no permission denials.
 
@@ -51,6 +70,47 @@ Cancellation asks the supervisor to stop the process group. Read again for the f
 ```
 
 Closing an active session returns `session_busy`. Closing an idle one is idempotent. After a successful close, the host can export the evidence and retire the workspace.
+
+## Compact reads and bounded waits
+
+Without a `view`, the original response and numeric event `cursor` are unchanged. For clients with small buffers, choose one view and use exactly one lookup key. These examples use the same turn.
+
+```json
+{"name":"turn_read","arguments":{"session_id":"<session>","request_id":"turn-1","view":"status","wait_ms":3000}}
+{"name":"turn_read","arguments":{"session_id":"<session>","request_id":"turn-1","view":"events","max_bytes":61440}}
+{"name":"turn_read","arguments":{"session_id":"<session>","request_id":"turn-1","view":"answer","max_bytes":61440}}
+```
+
+- All compact views include identity, state, available error, exit and cost fields, and artifact references. `status` omits events and answers.
+- `events` returns complete events in sequence, up to 32. Save `next_page_token` even when the array is empty. While a turn is active, poll from that token once `has_more` is false.
+- `answer` returns `answer_chunk` only when a successful answer exists. Concatenate chunks in order through `has_more: false`. Never interpret a single intermediate chunk as a complete answer. An unsuccessful or pending turn has no answer chunk. Reading at the end of a successful answer gives an empty chunk.
+- Pass `next_page_token` as `page_token` with the same turn and view. Omit it for the first page. Tokens encode positions, survive listener restarts and are validated against the selected turn. Keep the budget unchanged when replaying a page. Terminal answers are immutable. State and available progress may change during execution. Do not mix a nonzero legacy cursor with compact views.
+- `max_bytes` bounds the UTF-8 JSON serialization of the **MCP tool result**, including metadata, `structuredContent`, the duplicate JSON text block and its escaping. It defaults to 61,440 and cannot exceed 65,536. The surrounding JSON-RPC envelope, request ID and HTTP framing are extra. Leave room for them when limiting a whole HTTP body. `budget_too_small` means the metadata or the next intact event or character cannot fit. Increase the budget and retry from the same position. Error responses are outside the successful-page budget.
+- `wait_ms` from 0 to 5000 requests a bounded wait for a terminal state in `status`, or for events or a terminal state in `events`. A page can arrive early under load. Waiting releases storage between probes, rechecks authorization and leaves capacity for cancellation. A timeout or disconnect never starts another turn.
+
+## Target a running turn
+
+```json
+{"name":"turn_followup","arguments":{"session_id":"<session>","turn_id":"<parent>","request_id":"correction-1","action":"queue","prompt":"Limit the change to the parser."}}
+{"name":"turn_followup","arguments":{"session_id":"<session>","turn_id":"<parent>","request_id":"correction-1","action":"status"}}
+{"name":"turn_followup","arguments":{"session_id":"<session>","turn_id":"<parent>","request_id":"correction-1","action":"withdraw"}}
+```
+
+The integration uses one print-mode CLI invocation per instruction. `immediate` with a prompt returns `live_input_unsupported` and never queues work. An operator must set `allow_followups: true` to enable `queue`. Otherwise the queue returns `queue_disabled`. Only one follow-up can be pending on a running Claude turn. `pending` confirms reservation only.
+
+The reply identifies the parent and request, plus `delivery` and a nullable `next_turn_id`. Retry the original queue request or request its status after losing a reply. A conflicting parent or prompt returns `request_conflict`. The request ID remains reserved even after withdrawal. A second pending item returns `followup_pending`. A new item after the parent leaves running state returns `turn_not_running`. Unknown records return `followup_not_found`.
+
+A successful parent and valid original grant schedule the next turn in the same transaction. The same supervisor claims it under the execution lock, rechecking the lease before launch. The `scheduled` state links to a normal turn. Use `turn_read` or `turn_cancel` on that ID. Withdrawal before promotion returns `withdrawn`. A later withdrawal reports the committed state. Failure, cancellation, uncertainty, missing private input or a replaced grant lead to `discarded`. An active session cannot close between parent and child. No operation changes the workspace permissions.
+
+## Run an independent check
+
+```json
+{"name":"check_start","arguments":{"session_id":"<session>","request_id":"baseline-test","target":"ade-test-unit"}}
+```
+
+Select an exact name from `check_targets`. The default is disabled. See [Linux setup](linux.md#independent-linux-checks). The session groups the record with related work. No model or conversation history is used. The same execution slot, idempotency rules, `turn_read`, `turn_cancel`, lease and quarantine rules apply. Reusing an ID across a check and a coding turn returns `request_conflict`. Checks accept no follow-ups. A failed or cancelled check leaves the conversation available.
+
+`turn_read.check` gives the target and `snapshot_sha256` once staged. On success use the exit code and local test evidence. There is no model answer. A reported failing target returns `test_failed`. A missing runner or bootstrap failure returns `check_runner_failed` or `check_isolation_unavailable`. Other reasons include `check_snapshot_unavailable`, `check_log_limit` and `time_limit`. Invalid starts return `checks_disabled`, `unknown_target` or `invalid_arguments`.
 
 ## Failure handling
 
@@ -79,6 +139,23 @@ budeul-ade export --config "$HOME/ade-demo/config.json" --turn "$TURN_ID" --out 
 
 Use an absolute path to a new directory outside the workspace, state and session homes. The operator gets a private directory with `receipt.json` and, when present, `changes.patch` and `tests.jsonl`. The receipt contains the CLI status, timestamp range, response digest and artifact digests. The receipt's own hash is in the MCP response. These digests support comparison with the captured bytes and do not establish trust in a guest.
 
-The file reader walks each component from a directory descriptor and refuses symlinks, hardlinks, executables, hidden paths, non-text files and common credential filenames. The cap is 32 files, 64 KiB each and 512 KiB total. Paths use ASCII letters, digits, hyphen, dot and underscore within components. Test excerpts come only from Claude tool results matching an operator-approved named command. Each excerpt is bounded to 4 KiB, with 24 KiB total. They are untrusted observations. Re-run tests in a clean, independently managed environment.
+The file reader walks each component from a directory descriptor and refuses symlinks, hardlinks, executables, hidden paths, non-text files and common credential filenames. The cap is 32 files, 64 KiB each and 512 KiB total. Paths use ASCII letters, digits, hyphen, dot and underscore within components. For coding turns, test excerpts come only from Claude tool results matching an operator-approved named command. Each excerpt is bounded to 4 KiB, with 24 KiB total. They are untrusted observations. Re-run tests in a clean, independently managed environment.
 
 An unsafe input can withhold the entire patch and log. Check `evidence_withheld` on the receipt. Empty artifacts make no claim about unlisted paths or file modes. Screening catches common credential markers and configured private values. A caller must never assume arbitrary text is free from secrets. Keep real credentials out of the workspace. Capture only files explicitly cleared for review.
+
+## Multi-turn export
+
+```sh
+budeul-ade export-range --config "$CONFIG" --from "$FIRST" --through "$LAST" \
+  --base-sha256 "$EXPECTED_APPROVED_FILES_HASH" --out "$HOME/ade-review-series"
+```
+
+Supply the [approved snapshot](linux.md#approved-snapshots) of the clean starting files for this range. Both endpoints are inclusive. SQLite insertion order disambiguates same-second turns. The maximum is 32 consecutive turns from a single session. Interleaving, wrong starting bytes, inverted ranges, missing receipts, missing referenced data and digest mismatches fail the export. A directory without a final `manifest.json` is incomplete.
+
+Each turn has a subdirectory named by its ID with the usual receipt, patch and test log when present. The manifest records the host's optional base revision, expected and final approved-file digests, ordered receipts and artifact hashes. Compare receipt hashes with separately retained MCP references. A receipt labels capture as `patch`, `empty`, `disabled`, `withheld` or `unavailable`. Older receipts without snapshot information cannot establish completeness. `partial` flags unsuccessful turns, including cancellations with edits. Gaps between one after-digest and the next before-digest set `continuous` to false. Any gap, partial turn or missing capture makes `complete` false. Export never clears quarantine.
+
+For independent review, verify the upstream revision outside ADE, prepare a clean tree, compare its approved-file hash and verify each receipt and artifact digest. Apply each recorded patch in manifest order from the root of that checkout using `git apply --check` followed by `git apply`. Compare the approved files after each step with the receipt. Rerun the same checks in a separate trusted environment. Completeness covers only the selected text bytes, with no claim about other files, executable modes, attribution outside ADE or provider statements. Approval and publication stay with the host.
+
+## Upgrades
+
+The listener upgrades schema version 1 to 2 with additive tables and indexes. Existing default bindings, sessions, request IDs, single-turn evidence and legacy reads remain usable. The old binary refuses schema 2. Drain work and back up state, including SQLite WAL data and session homes, before changing binaries. Use fresh assignments when enabling strict snapshots, independent checks or follow-up queueing. Changes to these policies affect assignment binding. Do not reset the database to bypass a binding error.

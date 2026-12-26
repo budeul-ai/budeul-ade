@@ -2,7 +2,15 @@
 
 Budeul Agent Development Environment gives an MCP client a small set of tools to drive Claude Code in a prepared workspace. Start a turn, disconnect, reconnect with the same request ID, and continue the conversation. The listener can restart while a separate process supervises the CLI.
 
-[한국어 안내](README.ko.md) · [MCP operations](docs/protocol.md) · [Linux isolation](docs/linux.md)
+[한국어 안내](README.ko.md) · [MCP operations](docs/protocol.md) · [Linux isolation](docs/linux.md) · [Operator UI](DESIGN.md)
+
+## Desktop or headless
+
+[Download releases](https://github.com/budeul-ai/budeul-ade/releases) · [Build and publish](docs/releases.md)
+
+On macOS, install the universal **budeul ADE.app** from the DMG. The [Tauri desktop client](docs/desktop.md) can launch its own daemon over a private pipe or attach to a running local console. Use ⌘O to connect and ⌘N to open a session. Install Claude Code separately.
+
+On Linux, use the standalone binary and `budeul-ade serve --config FILE`. The default daemon only exposes MCP. No window system, desktop dependencies or browser listener are required.
 
 ## Try two turns offline
 
@@ -13,13 +21,41 @@ cargo build --locked
 python3 scripts/smoke.py
 ```
 
-The script starts the actual server on a random loopback port. It negotiates MCP, lists all five tools, opens one conversation and asks a deterministic CLI to remember its previous input. It removes the disposable workspace on exit.
+The script starts the actual server on a random loopback port. It negotiates MCP, lists the available tools, opens one conversation and asks a deterministic CLI to remember its previous input. It removes the disposable workspace on exit.
 
 ```text
-Connected: session_open, turn_start, turn_read, turn_cancel, session_close
+Connected: workspace_capabilities, session_list, session_open, turn_start, check_start, turn_read, turn_followup, turn_cancel, session_close
 Turn a: first
 Turn b: first -> second
 ```
+
+### Control Claude Code in the browser
+
+Start the listener with the optional local operator console. Use the [workspace setup](#set-up-a-workspace) below first. Select a new output directory on each launch.
+
+```sh
+budeul-ade serve --config "$HOME/ade-demo/config.json" --ui "$HOME/ade-console"
+```
+
+Open `$HOME/ade-console/open.html` locally. The page launches the authenticated console on a separate loopback port. Use **새 세션** to name a conversation, or type directly to start one. Enter sends, Shift+Enter inserts a newline. Enable `"allow_followups": true` in a new assignment to queue and withdraw a next instruction during execution. The console and MCP clients share the same durable execution slot, permissions, history and cancellation outcomes.
+
+Keep the launch file private. It grants control for the current lease. For details see [interactive console](docs/linux.md#interactive-console). The ordinary `serve` command opens only MCP.
+
+### Inspect a run locally
+
+```sh
+python3 scripts/smoke.py --dashboard "$PWD/target/ade-demo"
+```
+
+Open `target/ade-demo/index.html` in a browser. Use a new directory on each run. Select a session, read Claude's progress and final response, compare line-by-line changes, and inspect test output. The offline demo uses synthetic replies and test excerpts. The operator page needs no web server or bearer. Protect the generated files as private exports. Pass `--metadata-only` to the `dashboard` command for a view without the text or file contents. For read-only monitoring see [the operator dashboard](docs/linux.md#local-dashboard).
+
+### Drive ADE from Codex
+
+An optional [Codex CLI exercise](docs/codex.md) uses an authenticated Codex agent as the MCP client. It can check replay and recall or decide how to delegate a small file edit to Claude Code. The test creates a disposable assignment and leaves user-wide Codex settings alone.
+
+### Drive ADE from StoneTread
+
+With a sibling [StoneTread](https://github.com/budeul-ai/stonetread) checkout and Rust 1.100+, run `python3 examples/stonetread/run.py`. A scripted controller uses StoneTread's Runtime and MCP toolset to retry two starts, discover the session, check the answer and close it. See [the example](examples/stonetread/README.md) for the optional live trial, including a GPT-6.1 Terra planner using the OpenAI Responses API and a separate loopback protocol fixture. The ADE server has no framework dependency.
 
 ## Set up a workspace
 
@@ -32,15 +68,19 @@ budeul-ade check --config "$HOME/ade-demo/config.json"
 budeul-ade serve --config "$HOME/ade-demo/config.json"
 ```
 
-The helper creates an empty `work/`, a private `data/` for SQLite, a `homes/` directory for separate CLI histories, a configuration file, a lease and a short-lived `client.token`. Keep the token outside the repository and model context. Provision the client through its secret store. Renew the local test lease with `python3 scripts/workspace.py renew "$HOME/ade-demo"` and update the client's credential. The running listener reads the lease on each request.
+The helper creates an empty `work/`, a private `data/` for SQLite, a `homes/` directory for separate CLI histories, a configuration file, a lease and a short-lived `client.token`. Keep the token outside the repository and model context. Provision the client through its secret store. Rotate the demo lease with `python3 scripts/workspace.py renew "$HOME/ade-demo"` and update the client's credential. For same-worker renewal, handoff or revocation, use the [operator commands](docs/linux.md#lease-commands).
 
 Point a native Streamable HTTP MCP client at `http://127.0.0.1:7823/mcp`. Supply the trimmed token as a Bearer credential. The server rejects requests with an Origin header and accepts loopback listeners only. For a remote client, place the listener behind an authenticated private TLS gateway.
 
 | Tool | What it does |
 | --- | --- |
+| `workspace_capabilities` | Reports access, input modes, limits, check targets and evidence settings. |
+| `session_list` | Finds active and idle sessions after a lost checkpoint. |
 | `session_open` | Returns an opaque conversation ID. |
 | `turn_start` | Records one prompt by request ID and queues the CLI. |
-| `turn_read` | Returns bounded progress, a final answer and local artifact references. |
+| `turn_read` | Retrieves status, progress, answers or references. Use a compact view for a 64 KiB client. |
+| `turn_followup` | Queues, inspects or withdraws an explicit next instruction when enabled. |
+| `check_start` | Runs an approved Linux check on a private snapshot without a model call. |
 | `turn_cancel` | Requests process group termination. Confirm the result with `turn_read`. |
 | `session_close` | Seals an idle conversation while retaining its results. |
 
@@ -66,15 +106,22 @@ In the operator configuration, point `claude_path` at the trusted CLI, set `mode
 
 Claude Code [ignores the token in bare mode](https://code.claude.com/docs/en/headless#start-faster-with-bare-mode). ADE selects `--safe-mode` for this file and uses `--bare` for existing API and isolated relay setups. A client cannot select authentication. The token cannot be combined with endpoint overrides, other credentials, custom headers, any other model environment setting or named test commands. See [Linux deployment](docs/linux.md#subscription-token) for the isolation requirements.
 
+## Review a change
+
+The operator can [verify approved starting files](docs/linux.md#approved-snapshots), enable [isolated checks](docs/linux.md#independent-linux-checks) and [export a sequence of turns](docs/protocol.md#multi-turn-export). The default configuration leaves these features off. Before upgrading an existing installation, review [database compatibility](docs/protocol.md#upgrades).
+
 ## Verify and build
 
 ```sh
 scripts/check.sh
 rustup target add x86_64-unknown-linux-musl
 scripts/build-linux.sh
+# Optional ARM64 build
+rustup target add aarch64-unknown-linux-musl
+scripts/build-linux.sh aarch64
 ```
 
-The check runs formatting, Clippy, unit and loopback integration tests, and the two-turn demonstration. The Linux build requires Zig and cargo-zigbuild. It emits a static x86-64 executable and SHA-256 checksum under `target/x86_64-unknown-linux-musl/release/`. No model or VM is provisioned by these commands.
+The check runs formatting, Clippy, unit and loopback integration tests, and the two-turn demonstration. With Chrome and Python Playwright installed, `python3 scripts/test-dashboard.py` also tests navigation, filtering and review across phone, tablet and desktop widths. The Linux build requires Zig and cargo-zigbuild. It emits a static executable and SHA-256 checksum under `target/<architecture>-unknown-linux-musl/release/`. The default architecture is `x86_64`. No model or VM is provisioned by these commands.
 
 ## License
 

@@ -59,3 +59,93 @@ Use this option only with a dedicated, trusted workspace for the subscription ow
 ## What to monitor
 
 Observe pending and expired leases, supervisor exits, unknown results, disk consumption and request latency. Avoid logging protocol payloads, model prompts, headers and raw CLI streams. The service stores response text and approved evidence in a private SQLite database. Claude also stores its own history in the per-session home for explicit resume. Treat both locations as sensitive and set a retention window. A 24-step CLI limit and the configurable 1–86400 second deadline supplement the external resource limits.
+
+## Lease commands
+
+Only the local operator can update a lease. Use an absolute lease path under a trusted parent. Do not mix the commands with writers that ignore the lock in the assignment state directory.
+
+```sh
+budeul-ade lease status --config "$CONFIG"
+budeul-ade lease renew --config "$CONFIG" --expect "$WORKSPACE" "$GEN" "$EPOCH" "$EXPIRY" --until "$END"
+budeul-ade lease handoff --config "$CONFIG" --expect "$WORKSPACE" "$GEN" "$EPOCH" "$EXPIRY" \
+  --until "$END" --token-out "$HOME/private/worker-next.token"
+budeul-ade lease revoke --config "$CONFIG" --expect "$WORKSPACE" "$GEN" "$EPOCH" "$EXPIRY"
+```
+
+These are separate examples. Read status before each change and compare it with the host's assignment records. Use `workspace_id`, `generation`, `worker_epoch` and `expires_at` for the four expected values. Times are absolute Unix seconds. When another update wins, `stale_lease` or `lease_update_busy` requires a fresh inspection. Never retry a stale write blindly.
+
+- **Renew** extends a valid lease without changing the credential or epoch. The demo helper's historical `renew` action still **rotates** the credential using the handoff command.
+- **Handoff** creates a new owner-only file in a private directory before publishing a new epoch and token hash. The destination must not already exist. Read the credential from the protected file only after confirming the new epoch. A live CLI can continue. A follow-up queued by the old controller loses authorization.
+- **Recovery** starts with status. If the previous epoch is still active after a write failure, the new file is unused. Remove it securely and retry with a new destination. If the epoch advanced, use its delivered credential or perform another authorized handoff. Never restore an old lease file. The demo helper stages its replacement in `client.<epoch>.token` before renaming it to `client.token`.
+- **Revoke** records a tombstone with expiry zero. Renew and handoff reject that assignment. `state: revoked` confirms loss of access. Inspect `last_turn` separately for the latest committed supervisor outcome. It can still be running. An absent terminal record or an unknown outcome requires external inspection. Status never signals a stored PID.
+
+## Local dashboard
+
+```sh
+budeul-ade dashboard --config "$CONFIG" --out "$HOME/ade-view" --watch
+```
+
+Open `index.html` directly in a browser. Choose a new directory under a trusted parent. With `--watch`, keep the writer running and leave the companion `state.js` and `watch.js` beside the page. The writer checks for database commits every second. The live indicator shows when updates stop. Without `--watch` you get a standalone snapshot.
+
+**The default view includes potentially sensitive output.** Keep it private. Use `--metadata-only` to exclude assistant text, answers, file contents and test logs. Retire the entire directory with the assignment. A revoked lease does not delete local exports. The operator view has no HTTP server, bearer or write controls. Use the authorized MCP client to cancel a turn.
+
+- **Sessions** shows the 50 most recently active conversations, then idle ones if space remains. Search by public label, session ID or turn ID with Cmd+K or Ctrl+K. The status filters apply to the latest turn. Set an optional public `workspace_label` for the breadcrumb. The host can name a conversation with `session_open.label`. Neither label should contain private data.
+- **Output** separates filtered assistant progress and named tool requests from a successful final response. It renders text, basic Markdown and code blocks. It excludes raw prompts, request IDs, provider IDs, reasoning, tool arguments and stderr. A response can still repeat sensitive input. A tool request alone does not establish execution. Live updates follow committed events, not every terminal keystroke.
+- **History** selects one of the latest 20 turns in that conversation. Switch using the turn picker or its arrows. **Changes** shows approved per-turn patches with line numbers, counts and foldable files. Copy the patch for a complete file beyond the 1,500-line display limit. **Tests** shows only captured check logs or approved command excerpts. **Details** includes the state sequence and artifact digests. Drag the separator to resize, or focus it and press the arrow keys.
+- The operator output budget is 8 MiB of serialized payload across sessions, with priority given to recent sessions and recent turns inside them. When a whole turn no longer fits, the remaining turns keep their metadata. A missing receipt or a digest mismatch suppresses the affected terminal output. The view never fetches assets, sends model requests or grants additional access.
+
+## Approved snapshots
+
+Set `evidence_files` to an explicit list of non-sensitive, relative text paths. On a trusted clean copy of the expected source run the following.
+
+```sh
+budeul-ade snapshot --config "$CLEAN_CONFIG"
+```
+
+The JSON includes a `files` map and `sha256`. The digest covers the compact UTF-8 JSON map of sorted paths to lowercase SHA-256 content hashes. Absence is encoded as null, distinct from an empty file. Use the returned digest as `expected_snapshot_sha256` in the new assignment configuration. Keep the independently verified source revision in `base_revision` if available. Do not compute a trusted expectation from the unchecked job itself.
+
+`check` compares the initial files before preparation. The supervisor repeats the comparison before the first execution, under the assignment lock. A mismatch produces `snapshot_mismatch` without starting the CLI. The verification record survives handoffs, edits and listener restarts in that generation. Changes to the expected digest or approved scope require fresh state.
+
+The scope is `approved_text_files_v1`. Unlisted files and directories are outside the claim. Listed deletions and creations change the digest. Symlinks, hardlinks, non-text files, executable files and unsafe paths are rejected under the same limits as [evidence capture](protocol.md#collecting-evidence). Ordinary permission bits, ownership and timestamps are outside the digest. Protect the prepared tree from concurrent external writers. Use an immutable source and separate OS isolation for complete repository integrity.
+
+## Independent Linux checks
+
+This opt-in path uses `check_start`. It runs independently of Claude Code and does not grant Bash access to the agent. Example configuration fields follow.
+
+```json
+{
+  "evidence_files": ["src/demo.rs", "tests/demo.rs"],
+  "checks": {
+    "root": "/opt/ade/check-root",
+    "targets": ["ade-test-unit"],
+    "timeout_seconds": 60
+  }
+}
+```
+
+Provide a trusted, dedicated, immutable minimal Linux root with `/bin/sh`, runtime libraries, the offline toolchain and fixed executable targets under `/usr/local/bin`. Include empty `/dev`, `/proc`, `/tmp` and `/workspace` mount points. Use up to eight simple `ade-test-*` names. Each operator-installed entry point fixes the arguments and environment, reads source under `/workspace` and writes temporary products under `/tmp`. Never put host homes, credentials, sockets, administrative files, deployment keys or nested host mounts in the image. Use dedicated VM or cgroup limits for memory, processes, CPU and disk.
+
+The listener probes `/usr/bin/bwrap`, user namespaces and the image shell on startup. A configured check failure at startup rejects the configuration. Remove `checks` for a fresh assignment on unsupported machines. Every check runs inside Bubblewrap with private namespaces, no external network, cleared environment, dropped capabilities, a read-only image, a read-only copy of the approved text files and a 64 MiB temporary filesystem. The runner never falls back to host execution. The snapshot hash in the check record identifies the tested copy. This approach is intended for small approved inputs, under the existing evidence limits.
+
+Exit zero indicates success. Codes 1–125 indicate test failure. Reserve 126–255 for runner errors or signal termination. Keep combined output within 24 KiB. Excessive output stops the check. Unsafe text, invalid UTF-8 or excessive serialized evidence withholds the log. Use local export to inspect `tests.jsonl`. The test target and logs remain untrusted observations. Run `scripts/test-linux-checks.sh` on an unprivileged Linux host with Bubblewrap to exercise an offline failure, edit, success, cancellation and timeout.
+
+## Optional conversation settings
+
+- `allow_followups` defaults to false. When enabled, the next prompt and authorization fingerprint are temporarily stored in an owner-only `pending-*.json` file in the state directory. The supervisor removes it at resolution. Include orphaned files in private-state cleanup after crashes. See [delivery states](protocol.md#target-a-running-turn).
+- `public_models` maps exact operator-known model strings to public labels. An example is `{"team-alias":"requested-small","canonical-model-name":"observed-small"}`. Only local receipts include these labels. `model.requested` reflects a mapped `ANTHROPIC_MODEL`. `model.observed` requires an unambiguous mapped assistant message model. Missing or conflicting observations and unsupported effort fields are null. A failed provider call triggers no ADE model substitution or automatic retry.
+
+## Interactive console
+
+```sh
+budeul-ade serve --config "$CONFIG" --ui "$HOME/ade-console"
+```
+
+Use a new absolute directory under a trusted parent outside administrative, work and runner directories. Open its owner-only `open.html` on the same computer. This file is a private launch capability. The server binds a second ephemeral port on IPv4 loopback. The main MCP route continues to reject browser origins. Plain `serve` has no browser listener.
+
+The launcher passes a separate random UI ticket in the fragment and the page immediately removes it from the address bar. The tab keeps that ticket in session storage for reloads. Each command uses a custom header, an exact browser origin and a server-side check of the lease bound at startup. There is no permissive CORS or cookie-based login. The operator must trust the local browser profile and its extensions. Keep launch files out of sync folders, screenshots and chat. Use a separate profile for sensitive jobs.
+
+A valid console can see approved local evidence and control conversations across this assignment. It can open and close sessions, send an instruction, queue or withdraw a follow-up, and request cancellation. All execution shares the MCP store, authorization, slot and supervisor. Closing the tab does not cancel a turn. The UI never receives the model credential or MCP bearer. Browser-submitted prompts are held in page memory for display. ADE retains hashes, answers and evidence as described in the [protocol](protocol.md). Claude's own session history may also retain inputs. Do not enter secrets.
+
+The composer sends on Enter and inserts a newline on Shift+Enter. During a running coding turn it offers a single explicit queue when enabled. It never treats a queued item as immediate input. Withdrawal targets the specific pending item. Once scheduled, use the new turn's cancel control. Cancellation can leave edits on disk. Wait for a terminal status. An uncertain outcome quarantines the assignment.
+
+Same-controller renewal keeps a connected page usable. A rotated or revoked lease denies the prior UI ticket. A replacement controller can use MCP immediately. To issue a fresh browser ticket, restart only the listener with a valid lease and a new UI directory. Delete old launch files when retiring them. Never forward the UI port through an unauthenticated reverse proxy.

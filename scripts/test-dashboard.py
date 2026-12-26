@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Optional local Chrome/Playwright test. Run after cargo build --locked."""
+
+import json
+import os
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+from smoke import connect, finish
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def check(browser, url, width):
+    page = browser.new_page(viewport={"width": width, "height": 840}, reduced_motion="reduce")
+    page.set_default_timeout(3500)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on(
+        "request", lambda request: errors.append("unexpected request") if request.url != url else None
+    )
+    page.goto(url)
+    mobile = width <= 820
+    nav = "#mobileTabs" if mobile else "#reviewTabs"
+    assert page.locator(".agent").is_visible()
+    assert page.locator(".answer-heading").count() == 1
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert page.locator(".session").count() == 7
+    assert "Retries now return" in page.locator("#transcript").inner_text()
+    page.click('[data-action="prev"]')
+    assert "The listener can lose" in page.locator("#transcript").inner_text()
+    page.click('[data-tab="history"]')
+    page.click('[data-turn="2"]')
+    page.click(nav + ' [data-panel="changes"]')
+    assert page.locator(".diff-line.add").count() == 11
+    assert page.locator(".diff-line.rem").count() == 2
+    page.locator(".file-title").first.click()
+    assert not page.locator(".diff").first.is_visible()
+    page.locator(".file-title").first.click()
+    page.click(".test-row")
+    assert "3 passed" in page.locator(".test-panel").inner_text()
+    page.click(nav + ' [data-panel="details"]')
+    assert "turn_receipt" in page.locator(".details").inner_text()
+    if mobile:
+        page.click('#mobileTabs [data-action="output"]')
+    else:
+        page.click('[data-action="expand"]')
+        assert not page.locator("#console").is_visible()
+        page.keyboard.press("Escape")
+        assert page.locator("#console").is_visible()
+        splitter = page.locator("#split")
+        splitter.focus()
+        before = splitter.bounding_box()["x"]
+        page.keyboard.press("ArrowLeft")
+        assert splitter.bounding_box()["x"] < before
+    page.click('[data-action="theme"]')
+    assert page.locator("html").get_attribute("data-theme") == "light"
+    page.keyboard.press("Control+k")
+    page.fill("#query", "SQLite")
+    assert page.locator(".session").count() == 1
+    page.locator(".session").first.click()
+    assert "WAL snapshot" in page.locator("#transcript").inner_text()
+    page.keyboard.press("Control+k")
+    page.fill("#query", "")
+    page.click('[data-filter="review"]')
+    assert page.locator(".session").count() == 2
+    page.click('[data-filter="active"]')
+    assert page.locator(".session").count() == 0
+    assert not errors, errors
+    page.close()
+    print(f"{width}px passed")
+
+
+def check_updates(browser, root):
+    """The same document should show progress before the answer and keep focus."""
+    binary = Path(os.getenv("CARGO_TARGET_DIR", ROOT / "target")) / "debug/budeul-ade"
+    subprocess.run(
+        ["python3", ROOT / "scripts/workspace.py", "init", root, ROOT / "fixtures/claude.py"], check=True
+    )
+    config = root / "config.json"
+    config.write_text(json.dumps({**json.loads(config.read_text()), "listen": "127.0.0.1:0"}))
+    listener = subprocess.Popen([binary, "serve", "--config", config], stdout=subprocess.PIPE, text=True)
+    try:
+        url = listener.stdout.readline().strip().removeprefix("listening on ")
+        assert url.startswith("http://127.0.0.1:")
+        call = connect(url, (root / "client.token").read_text().strip())
+        sid = call("session_open", request_id="dashboard")["session_id"]
+        directory = root / "view"
+        writer = subprocess.Popen(
+            [binary, "dashboard", "--config", config, "--out", directory, "--watch"]
+        )
+        try:
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page.set_default_timeout(7500)
+            for _ in range(100):
+                if (directory / "watch.js").exists():
+                    break
+                time.sleep(0.025)
+            page.goto((directory / "index.html").as_uri())
+            page.locator("#transcript .empty").wait_for()
+            mounted = page.evaluate("performance.timeOrigin")
+            call("turn_start", session_id=sid, request_id="first", prompt="dashboard-live")
+            page.get_by_text("Checking the execution lock.").wait_for()
+            page.locator(".tool-event", has_text="Read").wait_for()
+            assert not page.locator(".answer-heading").count()
+            page.click('[data-action="theme"]')
+            page.click('#reviewTabs [data-panel="details"]')
+            (root / "work/release").touch()
+            assert finish(call, sid, "first")["status"] == "succeeded"
+            page.get_by_text("The execution lock is held by the supervisor.").wait_for()
+            assert page.locator(".details").is_visible()
+            assert page.locator("html").get_attribute("data-theme") == "light"
+            assert page.evaluate("performance.timeOrigin") == mounted
+            page.close()
+            print("Live progress, final answer and view continuity passed")
+        finally:
+            writer.terminate()
+            writer.wait(timeout=5)
+    finally:
+        (root / "work/release").touch()
+        listener.terminate()
+        listener.wait(timeout=5)
+
+
+def check_operator(browser, root):
+    """Use a separate workspace so a UI test never touches a real operator's session."""
+    binary = Path(os.getenv("CARGO_TARGET_DIR", ROOT / "target")) / "debug/budeul-ade"
+    subprocess.run(
+        ["python3", ROOT / "scripts/workspace.py", "init", root, ROOT / "fixtures/claude.py"], check=True
+    )
+    config = root / "config.json"
+    options = dict(json.loads(config.read_text()), listen="127.0.0.1:0", allow_followups=True)
+    config.write_text(json.dumps(options))
+    ui = root / "console"
+    listener = subprocess.Popen(
+        [binary, "serve", "--config", config, "--ui", ui], stdout=subprocess.PIPE, text=True
+    )
+    page = browser.new_page(viewport={"width": 1300, "height": 820})
+    page.set_default_timeout(8000)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    lost = []
+
+    def drop_first_reply(route):
+        if not lost and route.request.post_data_json["name"] == "turn_start":
+            # Drop the response only after the server has committed the request.
+            assert route.fetch().status == 200
+            lost.append(True)
+            route.abort()
+        else:
+            route.continue_()
+
+    def send(text):
+        page.fill("#draft", text)
+        page.click("#submitTurn")
+
+    try:
+        assert listener.stdout.readline().startswith("listening on http://127.0.0.1:")
+        page.goto((ui / "open.html").as_uri())
+        page.locator(".starting").wait_for()
+        assert "#" not in page.url
+        page.route("**/api", drop_first_reply)
+        page.click("#newSession")
+        page.fill("#sessionName", "콘솔 검증")
+        page.click("#createSession")
+        page.locator("#title", has_text="콘솔 검증").wait_for()
+        send("wait")
+        page.locator(".agent .status", has_text="Running").wait_for()
+        # running means the supervisor claimed the request. The fixture may
+        # still be starting when the first browser status response arrives.
+        for _ in range(150):
+            if (root / "work/pids").exists():
+                break
+            time.sleep(0.025)
+        assert lost and (root / "work/launches").read_text().splitlines() == ["launch"]
+        send("withdraw me")
+        page.locator("#withdraw").wait_for()
+        page.reload()
+        page.click("#withdraw")
+        page.locator("#withdraw").wait_for(state="hidden")
+        send("follow")
+        page.locator("#withdraw").wait_for()
+        (root / "work/release").touch()
+        page.locator("#transcript", has_text="wait -> follow").wait_for()
+        assert (root / "work/launches").read_text().splitlines() == ["launch", "launch"]
+        page.click("#closeSession")
+        page.click("#confirmClose")
+        page.locator("#closeSession").wait_for(state="hidden")
+        (root / "work/release").unlink()
+        page.set_viewport_size({"width": 390, "height": 820})
+        # Sending from a closed conversation explicitly starts a fresh session.
+        send("wait")
+        page.locator(".agent .status", has_text="Running").wait_for()
+        send("never run")
+        page.locator("#withdraw").wait_for()
+        page.click("#cancelTurn")
+        page.locator(".agent .status", has_text="Cancelled").wait_for()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert (root / "work/launches").read_text().splitlines() == ["launch"] * 3
+        (root / "lease.json").unlink()
+        page.locator("#controlBanner", has_text="접근 권한").wait_for()
+        assert page.locator("#draft").is_disabled()
+        assert not errors, errors
+        print("Operator console replay, follow-up, withdrawal, close, cancel and revocation passed")
+    finally:
+        page.close()
+        (root / "work/release").touch()
+        listener.terminate()
+        listener.wait(timeout=8)
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp, sync_playwright() as driver:
+        demo = Path(tmp) / "view"
+        subprocess.run(["python3", ROOT / "scripts/smoke.py", "--dashboard", demo], check=True)
+        browser = driver.chromium.launch(channel="chrome", headless=True)
+        try:
+            for width in (1440, 1280, 1130, 1024, 834, 768, 390, 320):
+                check(browser, (demo / "index.html").as_uri(), width)
+            check_updates(browser, Path(tmp) / "live")
+            check_operator(browser, Path(tmp) / "operator")
+        finally:
+            browser.close()
+
+
+if __name__ == "__main__":
+    main()

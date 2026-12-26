@@ -2,6 +2,7 @@
 mod config;
 mod evidence;
 mod launcher;
+mod lease;
 mod protocol;
 mod runner;
 mod server;
@@ -27,37 +28,96 @@ fn main() -> ExitCode {
 fn start() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
+        [cmd, rest @ ..] if cmd == "lease" => lease::command(rest),
         [cmd] if cmd == "__supervise" => runner::supervise(),
         [cmd] if cmd == "--version" => {
             println!("budeul-ade {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         [cmd] if cmd == "--help" => {
-            println!(
-                "budeul-ade serve --config FILE\nbudeul-ade check --config FILE\nbudeul-ade receipt --config FILE --turn UUID\nbudeul-ade export --config FILE --turn UUID --out NEW_DIRECTORY"
-            );
+            print!("{}", include_str!("usage.txt"));
             Ok(())
+        }
+        [cmd, flag, path, out, dir, options @ ..]
+            if cmd == "dashboard"
+                && flag == "--config"
+                && out == "--out"
+                && options
+                    .iter()
+                    .all(|v| v == "--watch" || v == "--metadata-only") =>
+        {
+            let cfg = config::Config::inspect(Path::new(path))?;
+            store::dashboard::write(
+                &cfg,
+                Path::new(dir),
+                options.iter().any(|v| v == "--watch"),
+                options.iter().any(|v| v == "--metadata-only"),
+            )
+        }
+        [cmd, flag, path] if cmd == "snapshot" && flag == "--config" => {
+            let cfg = config::Config::load(Path::new(path))?;
+            println!("{}", evidence::inspect_snapshot(&cfg)?);
+            Ok(())
+        }
+        [
+            cmd,
+            flag,
+            path,
+            from,
+            first,
+            through,
+            last,
+            base,
+            digest,
+            out,
+            dir,
+        ] if cmd == "export-range"
+            && flag == "--config"
+            && from == "--from"
+            && through == "--through"
+            && base == "--base-sha256"
+            && out == "--out" =>
+        {
+            let cfg = config::Config::inspect(Path::new(path))?;
+            store::export::range(
+                &cfg,
+                first.to_str().ok_or("invalid_turn")?,
+                last.to_str().ok_or("invalid_turn")?,
+                digest.to_str().ok_or("invalid_digest")?,
+                Path::new(dir),
+            )
         }
         [cmd, flag, path, turn, id]
             if cmd == "receipt" && flag == "--config" && turn == "--turn" =>
         {
             let cfg = config::Config::inspect(Path::new(path))?;
-            store::export(&cfg, id.to_str().ok_or("invalid_turn")?, None)
+            store::export::single(&cfg, id.to_str().ok_or("invalid_turn")?, None)
         }
         [cmd, flag, path, turn, id, out, dir]
             if cmd == "export" && flag == "--config" && turn == "--turn" && out == "--out" =>
         {
             let cfg = config::Config::inspect(Path::new(path))?;
-            store::export(
+            store::export::single(
                 &cfg,
                 id.to_str().ok_or("invalid_turn")?,
                 Some(Path::new(dir)),
             )
         }
-        [cmd, flag, path] if (cmd == "serve" || cmd == "check") && flag == "--config" => {
+        [cmd, flag, path, extra @ ..]
+            if (cmd == "serve" || cmd == "check") && flag == "--config" =>
+        {
+            let interface = match extra {
+                [] => server::Interface::Headless,
+                [flag] if cmd == "serve" && flag == "--desktop-pipe" => server::Interface::Desktop,
+                [option, dir] if cmd == "serve" && option == "--ui" => {
+                    server::Interface::Browser(Path::new(dir))
+                }
+                _ => return Err("invalid_options"),
+            };
             let cfg = config::Config::load(Path::new(path))?;
             if cmd == "check" {
                 cfg.lease()?;
+                store::check_start(&cfg)?;
                 println!("Configuration and lease are valid.");
                 return Ok(());
             }
@@ -67,7 +127,7 @@ fn start() -> Result<()> {
                 .enable_all()
                 .build()
                 .map_err(|_| "runtime_init_failed")?
-                .block_on(server::serve(cfg))
+                .block_on(server::serve(cfg, interface))
         }
         _ => Err("use budeul-ade --help for commands"),
     }

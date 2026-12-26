@@ -1,5 +1,6 @@
 //! A supervisor is a short-lived, independent process. It owns a process group,
 //! monitors a cancellation record, and stores the result even if HTTP disappears.
+pub mod check;
 mod stream;
 
 use crate::{
@@ -72,7 +73,7 @@ pub fn launch(cfg: &Config, grant: Grant, id: &str, prompt: String) -> Result<()
 
 pub fn supervise() -> Result<()> {
     let input = io::stdin().lock().take(1024 * 1024);
-    let job: Job = serde_json::from_reader(input).map_err(|_| "invalid_job")?;
+    let mut job: Job = serde_json::from_reader(input).map_err(|_| "invalid_job")?;
     // A previous supervisor can retain the lock briefly after its last commit.
     let start = Instant::now();
     let _exclusive = loop {
@@ -85,30 +86,53 @@ pub fn supervise() -> Result<()> {
         thread::sleep(Duration::from_millis(10));
     };
     let mut db = Store::connect(&job.cfg)?;
-    let (session, resume) = db.claim(&job.cfg, &job.grant, &job.id, &job.prompt)?;
-    let id = job.id.clone();
-    let cfg = job.cfg.clone();
-    let mut capture = match Capture::begin(&cfg) {
-        Ok(capture) => capture,
-        Err(code) => {
-            return db.finish(
-                &cfg,
-                &id,
-                Outcome::error("failed", code),
-                Evidence::default(),
-            );
+    loop {
+        let (session, resume) = db.claim(&job.cfg, &job.grant, &job.id, &job.prompt)?;
+        let id = &job.id;
+        let cfg = &job.cfg;
+        let mut capture = match Capture::begin(cfg) {
+            Ok(capture) => capture,
+            Err(code) => {
+                return db
+                    .finish(cfg, id, Outcome::error("failed", code), Evidence::default())
+                    .map(|_| ());
+            }
+        };
+        if let Err(code) = db.verify_start(cfg, &capture) {
+            return db
+                .finish(cfg, id, Outcome::error("failed", code), Evidence::default())
+                .map(|_| ());
         }
-    };
-    let mut outcome = run(job, &db, &session, resume.as_deref(), &mut capture);
-    if outcome
-        .answer
-        .as_deref()
-        .is_some_and(|a| !capture.filter.safe(a))
-    {
-        outcome = Outcome::error("failed", "sensitive_output_withheld");
+        let prompt = std::mem::take(&mut job.prompt);
+        let check = db.prepare_check(id, &capture)?;
+        let mut outcome = if let Some(target) = check.as_deref() {
+            check::run(&job, target, &db, &mut capture)
+        } else {
+            run(&job, prompt, &db, &session, resume.as_deref(), &mut capture)
+        };
+        if outcome
+            .answer
+            .as_deref()
+            .is_some_and(|a| !capture.filter.safe(a))
+        {
+            outcome = Outcome::error("failed", "sensitive_output_withheld");
+        }
+        let mut evidence = capture.finish(cfg, outcome.status != "unknown");
+        // Isolated checks cannot edit the source. A concurrent outside edit
+        // must never be exported as a change made by the test runner.
+        if check.is_some() && evidence.before != evidence.after {
+            evidence = Evidence {
+                withheld: true,
+                ..Evidence::default()
+            };
+        }
+        let Some((grant, next)) = db.finish(cfg, id, outcome, evidence)? else {
+            return Ok(());
+        };
+        job.grant = grant;
+        job.id = next.id;
+        job.prompt = next.prompt;
     }
-    let evidence = capture.finish(&cfg, outcome.status != "unknown");
-    db.finish(&cfg, &id, outcome, evidence)
 }
 
 fn home(cfg: &Config, session: &str, resume: bool) -> Result<PathBuf> {
@@ -198,7 +222,8 @@ fn spawn_cli(job: &Job, session: &str, resume: Option<&str>, capture: &Capture) 
 }
 
 fn run(
-    job: Job,
+    job: &Job,
+    prompt: String,
     db: &Store,
     session: &str,
     resume: Option<&str>,
@@ -209,7 +234,7 @@ fn run(
     {
         return Outcome::error("failed", "lease_changed");
     }
-    let child = match spawn_cli(&job, session, resume, capture) {
+    let child = match spawn_cli(job, session, resume, capture) {
         Ok(child) => child,
         Err(code) => return Outcome::error("failed", code),
     };
@@ -218,7 +243,7 @@ fn run(
     let stdout = group.child.stdout.take().expect("piped stdout");
     let (send, recv) = mpsc::sync_channel(8);
     thread::spawn(move || stream::read(stdout, send));
-    let submitted = thread::spawn(move || stdin.write_all(job.prompt.as_bytes()));
+    let submitted = thread::spawn(move || stdin.write_all(prompt.as_bytes()));
     let deadline = Instant::now() + Duration::from_secs(job.cfg.timeout_seconds);
     let mut next_check = Instant::now();
     let mut output = stream::Transcript::new(resume);
