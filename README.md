@@ -22,6 +22,8 @@ On macOS, install the universal **budeul ADE.app** from the DMG. The [Tauri desk
 
 Use ⌘O to return to a recent workspace. The desktop remembers your session selection separately for each verified workspace and controller. Switching views keeps open MCP endpoints available to agents. Disconnecting an app-managed workspace or quitting the app closes its listener.
 
+If the operator replaces a console file at the same location, select the recent workspace and [review the new connection](docs/desktop.md#reconnect). For a new console directory, choose its new private `open.html`.
+
 On Linux, use the standalone binary and `budeul-ade serve --config FILE`. The default daemon only exposes MCP. No window system, desktop dependencies or browser listener are required.
 
 ## Try two turns offline

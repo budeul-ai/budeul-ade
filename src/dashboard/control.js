@@ -50,7 +50,7 @@ const errors = {
   request_conflict: "같은 요청 ID의 내용이 다릅니다. 원래 요청 상태를 확인하세요.",
 };
 const explain = (code) => errors[code] || `요청을 처리하지 못했습니다 (${code})`;
-function disableAccess() {
+function disableAccess(reason) {
   expired = true;
   online = false;
   sessionStorage.removeItem("ade.console");
@@ -58,7 +58,7 @@ function disableAccess() {
   sent.clear();
   draft.value = "";
   retry = null;
-  errorMessage = access || snapshot.desktop ? errors.lease_changed : "비공개 실행 파일 open.html을 열어 연결하세요.";
+  errorMessage = reason || (access || snapshot.desktop ? errors.lease_changed : "비공개 실행 파일 open.html을 열어 연결하세요.");
   $("createDialog").close();
   $("closeDialog").close();
   document.body.classList.remove("mobile-review", "expanded");
@@ -243,7 +243,7 @@ async function refresh(force = false) {
   try {
     const next = await api("state", {
       session_id: selectedId || null,
-      revision: force ? null : data?.revision,
+      revision: force || !online ? null : data?.revision,
     });
     if (tick !== serial || expired) return;
     const restored = !online;
@@ -323,6 +323,7 @@ async function execute(job) {
     if (retry) $("createDialog").close();
     if (!expired) await refresh(true);
     locked = false;
+    if (expired && snapshot.desktop) showConnection();
     if (!expired) {
       drawControls();
       if (!draft.disabled && !$("createDialog").open && !mobile.matches)

@@ -53,7 +53,15 @@ fn address(value: &str) -> Result<String> {
 fn parse_launcher(bytes: &[u8]) -> Result<(String, String)> {
     // This is data, not a file to execute or navigate to.
     let input = std::str::from_utf8(bytes).map_err(|_| INVALID)?;
-    let (_, link) = input.split_once("location.replace(\"").ok_or(INVALID)?;
+    const HEADER: &str = concat!(
+        r#"<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">"#,
+        "\n<title>Open budeul ADE</title>"
+    );
+    let link = input
+        .strip_prefix(HEADER)
+        .unwrap_or(input)
+        .strip_prefix("<script>location.replace(\"")
+        .ok_or(INVALID)?;
     let (host, ticket) = link.split_once("/#").ok_or(INVALID)?;
     let ticket = ticket
         .trim_end()
@@ -62,7 +70,22 @@ fn parse_launcher(bytes: &[u8]) -> Result<(String, String)> {
     if ticket.len() != 64 || !ticket.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(INVALID);
     }
-    Ok((address(host)?, ticket.into()))
+    let origin = address(host)?;
+    if origin != host {
+        return Err(INVALID);
+    }
+    Ok((origin, ticket.into()))
+}
+
+/// Validate the entire launcher before showing a changed-port prompt.
+pub fn console_port(profile: &Profile) -> Result<u16> {
+    let (origin, _) = parse_launcher(&profile.verified_bytes()?)?;
+    Ok(origin
+        .strip_prefix("http://")
+        .ok_or(INVALID)?
+        .parse::<SocketAddrV4>()
+        .map_err(|_| INVALID)?
+        .port())
 }
 
 fn line(reader: &mut impl BufRead, max: u64) -> Result<Vec<u8>> {
@@ -78,6 +101,28 @@ fn line(reader: &mut impl BufRead, max: u64) -> Result<Vec<u8>> {
 }
 
 impl Connection {
+    #[cfg(test)]
+    pub fn stop_test_child(&mut self) {
+        let Self::Child(local) = self else {
+            panic!("expected a local test daemon")
+        };
+        local.child.kill().unwrap();
+        local.child.wait().unwrap();
+    }
+
+    // Only a positively reaped child may be restarted. Transport errors alone
+    // do not justify starting another listener against the same state.
+    pub fn child_exited(&mut self) -> Result<bool> {
+        match self {
+            Self::Child(local) => local
+                .child
+                .try_wait()
+                .map(|s| s.is_some())
+                .map_err(|_| OFFLINE),
+            Self::Attached { .. } => Ok(false),
+        }
+    }
+
     pub fn attach(profile: &Profile) -> Result<Self> {
         let (origin, ticket) = parse_launcher(&profile.verified_bytes()?)?;
         let client = Client::builder()
@@ -159,6 +204,9 @@ impl Connection {
         if value["error"] == "unknown_tool" {
             return Ok(None);
         }
+        if value.get("error").is_some() {
+            return Err("lease_changed");
+        }
         let identity: Identity = serde_json::from_value(value).map_err(|_| INVALID)?;
         identity.validate()?;
         Ok(Some(identity))
@@ -229,7 +277,14 @@ impl Connection {
                 bytes
             }
         };
-        serde_json::from_slice(&bytes).map_err(|_| OFFLINE)
+        let response: Value = serde_json::from_slice(&bytes).map_err(|_| OFFLINE)?;
+        match response["error"].as_str() {
+            Some("lease_changed" | "lease_invalid_or_expired" | "cannot_open_private_file") => {
+                Err("lease_changed")
+            }
+            Some("workspace_replaced") => Err("workspace_replaced"),
+            _ => Ok(response),
+        }
     }
 }
 
@@ -253,6 +308,9 @@ mod tests {
             "a".repeat(64)
         );
         assert!(parse_launcher(valid.as_bytes()).is_ok());
+        assert!(parse_launcher(format!("arbitrary prefix{valid}").as_bytes()).is_err());
+        assert!(parse_launcher(valid.replace("12345", "0").as_bytes()).is_err());
+        assert!(parse_launcher(valid.replace("12345", "012345").as_bytes()).is_err());
         for address in [
             "localhost",
             "127.0.0.2",

@@ -46,3 +46,5 @@ body.hide-sidebar header .toolbar{padding-left:88px}
 #approvalSheet button{padding:8px 13px}
 #approvalSheet [data-reply=edit]{color:var(--warn)}
 #approvalSheet #approvalNote{font-size:12px}
+.recent-entry.attention small{color:var(--warn)}
+.recent-entry .recent-address{font:11px/1.4 var(--mono);overflow-wrap:anywhere}

@@ -105,17 +105,18 @@ impl Studio {
     fn workspace(&self, program: &Path, profile: Profile) -> Result<Arc<Workspace>> {
         profile.verify()?;
         let tree = profile.local_tree();
-        {
-            let open = self.state()?;
-            for live in open.links.values() {
-                if live.profile == profile {
-                    return Ok(live.clone());
+        let links: Vec<_> = self.state()?.links.values().cloned().collect();
+        for live in links {
+            if live.profile == profile {
+                if !live.link.lock().map_err(|_| "offline")?.child_exited()? {
+                    return Ok(live);
                 }
-                if (!live.profile.attached && live.profile.path == profile.path)
-                    || tree.is_some_and(|t| live.identity.as_ref().is_some_and(|i| i.tree == t))
-                {
-                    return Err("workspace_connected");
-                }
+                continue;
+            }
+            if (!live.profile.attached && live.profile.path == profile.path)
+                || tree.is_some_and(|t| live.identity.as_ref().is_some_and(|i| i.tree == t))
+            {
+                return Err("workspace_connected");
             }
         }
         let mut link = if profile.attached {
@@ -137,25 +138,40 @@ impl Studio {
         }))
     }
 
-    pub fn connect(
+    #[cfg(test)]
+    fn connect(
         &self,
         dir: &Path,
         program: &Path,
         choose: impl FnOnce(&Registry) -> Result<Profile>,
     ) -> Result<Value> {
+        self.connect_checked(dir, program, choose, Err)
+    }
+
+    pub fn connect_checked(
+        &self,
+        dir: &Path,
+        program: &Path,
+        choose: impl FnOnce(&Registry) -> Result<Profile>,
+        reauthorize: impl FnOnce(&'static str) -> Result<()>,
+    ) -> Result<Value> {
         let _change = self.changing.try_lock().map_err(|_| "connection_busy")?;
         let saved = Registry::load(dir)?;
         let profile = choose(&saved)?;
         let workspace = self.workspace(program, profile)?;
+        // The operator identity call returns no session data. Require a new
+        // decision before reading anything from an unexpected scope.
+        if let Err(reason) = saved.verify_scope(&workspace.profile, workspace.identity.as_ref()) {
+            reauthorize(reason)?;
+        }
+        workspace.profile.verify()?;
         let selected = saved.pin(&workspace.profile, workspace.identity.as_ref());
         let initial = workspace
             .link
             .lock()
             .map_err(|_| "offline")?
             .call("state", json!({"session_id":selected,"revision":null}))?;
-        if initial["error"] == "lease_changed" {
-            return Err("lease_changed");
-        }
+        workspace.profile.verify()?;
         // No global lock is held while picking a file or talking to a process.
         // A failed connection leaves the previous selection and daemon in place.
         let mut open = self.state()?;
@@ -185,10 +201,14 @@ impl Studio {
             last_selection: 0,
         });
         drop(open);
+        let replaced = previous
+            .as_ref()
+            .filter(|p| p.instance != workspace.instance)
+            .map(|p| p.instance.clone());
         drop(previous);
         Ok(
             json!({"id":id,"key":key,"instance":workspace.instance,"attached":workspace.profile.attached,
-            "mcp":workspace.endpoint,"initial":initial}),
+            "mcp":workspace.endpoint,"initial":initial,"replaced":replaced}),
         )
     }
 
@@ -197,6 +217,8 @@ impl Studio {
         let mut link = workspace.link.lock().map_err(|_| "offline")?;
         // Check once after waiting for the pipe and again before returning its result.
         self.state()?.active(id)?;
+        // A changed file is never followed by polling, a queued mutation or a retry.
+        workspace.profile.verify()?;
         let result = link.call(name, args);
         self.state()?.active(id)?;
         result

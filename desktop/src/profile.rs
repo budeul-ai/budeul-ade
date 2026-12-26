@@ -174,8 +174,14 @@ fn confirm_file(
         return Ok(next);
     }
     if attached {
-        if from_list {
-            return Err("profile_changed");
+        let port = crate::connection::console_port(&next)?;
+        if from_list || previous.is_some() {
+            dialogs.confirm(
+                "외부 ADE 연결이 변경되었습니다",
+                format!("연결 파일  {}\n새 로컬 포트  {port}\n접속 정보를 다시 검증합니다. 이전 지시는 재전송하지 않습니다.",display(&next.path)),
+                "확인 후 다시 연결",
+            )?;
+            next.verify()?;
         }
     } else {
         let review = next.review.as_ref().ok_or(IO)?;

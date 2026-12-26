@@ -196,6 +196,38 @@ fn failed_switch_preserves_active_view_and_rejects_duplicate_tree() {
 
 #[test]
 #[ignore = "requires the offline daemon binary"]
+fn explicit_reconnect_replaces_a_dead_owned_listener_without_replaying() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let studio = Studio::default();
+    let profile = setup(dir, "owned");
+    let previous = studio
+        .connect(dir, &binary(), |_| Ok(profile.clone()))
+        .unwrap();
+    let id = text(&previous, "id");
+    let original = studio
+        .operation(id, "session_open", json!({"request_id":"once"}))
+        .unwrap();
+    let link = studio.state().unwrap().active(id).unwrap();
+    link.link.lock().unwrap().stop_test_child();
+    let current = studio.connect(dir, &binary(), |_| Ok(profile)).unwrap();
+    assert_eq!(previous["key"], current["key"]);
+    assert_eq!(previous["instance"], current["replaced"]);
+    assert_ne!(previous["instance"], current["instance"]);
+    assert_eq!(
+        current["initial"]["sessions"][0]["id"],
+        original["session_id"]
+    );
+    assert!(!dir.join("owned/work/launches").exists());
+    assert_eq!(
+        studio.operation(id, "state", json!({})),
+        Err("stale_connection")
+    );
+    studio.shutdown();
+}
+
+#[test]
+#[ignore = "requires the offline daemon binary"]
 fn cancelling_a_hidden_workspace_does_not_touch_the_visible_one() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -431,4 +463,137 @@ fn replacing_a_launcher_invalidates_the_review_even_with_the_same_config() {
         original.approval().unwrap(),
         Profile::new(path, false).unwrap().approval().unwrap()
     );
+}
+
+struct Console(std::process::Child);
+
+impl Console {
+    fn start(config: &Profile, dir: &Path, out: &str) -> (Self, Profile) {
+        use std::io::{BufRead, BufReader};
+        let folder = dir.join(out);
+        let mut server = Self(
+            Command::new(binary())
+                .args(["serve", "--config"])
+                .arg(&config.path)
+                .arg("--ui")
+                .arg(&folder)
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut hello = String::new();
+        BufReader::new(server.0.stdout.take().unwrap())
+            .read_line(&mut hello)
+            .unwrap();
+        assert!(hello.starts_with("listening on http://127.0.0.1:"));
+        // The operator publishes one known file, even with fresh export directories.
+        let launcher = dir.join("public-link.html");
+        fs::rename(folder.join("open.html"), &launcher).unwrap();
+        let profile = Profile::new(launcher, true).unwrap();
+        assert_ne!(crate::connection::console_port(&profile).unwrap(), 0);
+        (server, profile)
+    }
+}
+impl Drop for Console {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+#[ignore = "requires the offline daemon binary"]
+fn external_restart_keeps_the_pin_only_for_the_same_scope() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let studio = Studio::default();
+    let a = setup(dir, "a");
+    let b = setup(dir, "b");
+    let (server, profile) = Console::start(&a, dir, "first");
+    let first = studio
+        .connect(dir, &binary(), |_| Ok(profile.clone()))
+        .unwrap();
+    let id = text(&first, "id");
+    let one = studio
+        .operation(id, "session_open", json!({"request_id":"one"}))
+        .unwrap()["session_id"]
+        .clone();
+    studio
+        .remember(dir, id, one.as_str().unwrap().to_string(), 1)
+        .unwrap();
+    studio
+        .operation(id, "session_open", json!({"request_id":"two"}))
+        .unwrap();
+    drop(server);
+    assert_eq!(studio.operation(id, "state", json!({})), Err("offline"));
+    let (server, second) = Console::start(&a, dir, "second");
+    assert_ne!(second.fingerprint, profile.fingerprint);
+    assert_eq!(
+        studio.operation(id, "session_open", json!({"request_id":"stale"})),
+        Err("profile_changed")
+    );
+    assert_eq!(
+        studio.connect(dir, &binary(), |_| Ok(profile)),
+        Err("profile_changed")
+    );
+    let restored = studio
+        .connect(dir, &binary(), |_| Ok(second.clone()))
+        .unwrap();
+    assert_eq!(first["key"], restored["key"]);
+    assert_eq!(first["instance"], restored["replaced"]);
+    assert_ne!(first["instance"], restored["instance"]);
+    assert_eq!(restored["initial"]["sessions"].as_array().unwrap().len(), 2);
+    assert_eq!(restored["initial"]["sessions"][0]["id"], one);
+    assert_eq!(
+        studio.operation(id, "state", json!({})),
+        Err("stale_connection")
+    );
+    let mut saved = Registry::load(dir).unwrap();
+    let known = saved.get(None).unwrap();
+    assert_eq!(
+        saved.verify_scope(&second, None),
+        Err("unverified_workspace")
+    );
+    assert_eq!(saved.pin(&second, known.identity.as_ref()), one.as_str());
+    saved.rename(text(&first, "key"), "Original").unwrap();
+    saved.save(dir).unwrap();
+
+    let leasefile = dir.join("a/lease.json");
+    let mut lease: Value = serde_json::from_slice(&fs::read(&leasefile).unwrap()).unwrap();
+    lease["worker_epoch"] = json!(2);
+    lease["token_sha256"] = json!(crate::profile::hash("replacement controller"));
+    fs::write(leasefile, serde_json::to_vec(&lease).unwrap()).unwrap();
+    assert_eq!(
+        studio.operation(text(&restored, "id"), "state", json!({})),
+        Err("lease_changed")
+    );
+    drop(server);
+    let (server, third) = Console::start(&a, dir, "third");
+    assert_eq!(
+        studio.connect(dir, &binary(), |_| Ok(third.clone())),
+        Err("scope_changed")
+    );
+    assert_eq!(studio.list(dir).unwrap()[0]["name"], "Original");
+    let fresh = studio
+        .connect_checked(
+            dir,
+            &binary(),
+            |_| Ok(third),
+            |reason| {
+                assert_eq!(reason, "scope_changed");
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_ne!(fresh["initial"]["sessions"][0]["id"], one);
+    assert_ne!(studio.list(dir).unwrap()[0]["name"], "Original");
+    drop(server);
+    let (_other, foreign) = Console::start(&b, dir, "fourth");
+    assert_eq!(
+        studio.connect(dir, &binary(), |_| Ok(foreign)),
+        Err("workspace_replaced")
+    );
+    assert_eq!(studio.list(dir).unwrap().len(), 1);
+    assert_eq!(studio.list(dir).unwrap()[0]["instance"], fresh["instance"]);
+    studio.shutdown();
 }
