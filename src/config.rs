@@ -15,6 +15,7 @@ use std::{
 use subtle::ConstantTimeEq;
 
 pub const MAX_PROMPT: usize = 64 * 1024;
+pub const SETUP_TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 const MAX_CONFIG: u64 = 32 * 1024;
 
 pub fn now() -> i64 {
@@ -232,11 +233,19 @@ impl Config {
                     | "ANTHROPIC_MODEL"
                     | "ANTHROPIC_CUSTOM_HEADERS"
                     | "NODE_EXTRA_CA_CERTS"
+                    | SETUP_TOKEN
             ) || value.is_empty()
                 || value.contains('\0')
             {
                 return Err("invalid_model_environment");
             }
+        }
+        // Never mix subscription auth with provider routing, credentials or custom trust.
+        // Revalidate on every turn so a file replacement cannot bypass the startup check.
+        if let Some(token) = vars.get(SETUP_TOKEN)
+            && (vars.len() != 1 || !token.bytes().all(|b| b.is_ascii_graphic()))
+        {
+            return Err("invalid_setup_token_environment");
         }
         if !self.test_commands.is_empty() && !vars.is_empty() {
             return Err("test_commands_require_an_isolated_launcher_with_out_of_band_auth");

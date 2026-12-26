@@ -28,6 +28,7 @@ use uuid::Uuid;
 
 type Client = RunningService<RoleClient, ClientConfig>;
 const BIN: &str = env!("CARGO_BIN_EXE_budeul-ade");
+const SETUP_TOKEN: &str = "CANARY_offline_subscription_fixture";
 
 fn now() -> u64 {
     SystemTime::now()
@@ -56,6 +57,16 @@ impl Host {
 
     fn with_timeout(seconds: u64) -> Self {
         Self::configured(|config| config["timeout_seconds"] = json!(seconds))
+    }
+
+    fn subscription() -> Self {
+        Self::configured(|cfg| {
+            let file = Path::new(cfg["state_dir"].as_str().unwrap()).with_file_name("model.json");
+            private(&file, &json!({"CLAUDE_CODE_OAUTH_TOKEN": SETUP_TOKEN}));
+            cfg["model_env_file"] = json!(&file);
+            cfg["tools"] = json!("edit");
+            cfg["evidence_files"] = json!(["demo.txt"]);
+        })
     }
 
     fn with_evidence() -> Self {
@@ -127,6 +138,9 @@ impl Host {
             .args(["serve", "--config"])
             .arg(self.config())
             .env("HOST_CANARY", "private")
+            .env("CLAUDE_CODE_OAUTH_TOKEN", "INHERITED_CANARY")
+            .env("ANTHROPIC_AUTH_TOKEN", "INHERITED_CANARY")
+            .env("ANTHROPIC_BASE_URL", "https://untrusted.invalid")
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
@@ -752,6 +766,122 @@ async fn suspicious_logs_and_link_targets_withhold_evidence() {
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         assert_eq!(fs::read_to_string(protected).unwrap(), "PROTECTED_CANARY");
     }
+}
+
+#[tokio::test]
+async fn setup_token_uses_safe_mode_for_new_and_resumed_turns_and_withholds_sensitive_outputs() {
+    let host = Host::subscription();
+    let client = host.client(false).await;
+    let sid = open(&client, "subscription").await;
+    for (id, prompt, answer) in [
+        ("a", "subscription-first", "subscription-first"),
+        (
+            "b",
+            "subscription-next",
+            "subscription-first -> subscription-next",
+        ),
+    ] {
+        start(&client, &sid, id, prompt).await;
+        let turn = finish(&client, &sid, id).await;
+        assert_eq!(turn["status"], "succeeded", "{turn}");
+        assert_eq!(turn["answer"], answer);
+    }
+    rejected(
+        &client, "turn_start",
+        json!({"session_id":sid,"request_id":"untrusted","prompt":"ignored","model_env_file":"/other"}),
+        "invalid_arguments",
+    ).await;
+    assert_eq!(host.launches(), 2);
+    start(&client, &sid, "leak", "subscription-leak").await;
+    let turn = finish(&client, &sid, "leak").await;
+    assert_eq!(turn["status"], "failed");
+    assert_eq!(turn["error"], "sensitive_output_withheld");
+    assert!(turn.get("answer").is_none());
+    assert_eq!(turn["artifacts"].as_array().unwrap().len(), 1);
+    let directory = host.root.path().join("export");
+    assert!(
+        export(&host, turn["turn_id"].as_str().unwrap(), &directory)
+            .status
+            .success()
+    );
+    let receipt = fs::read_to_string(directory.join("receipt.json")).unwrap();
+    assert!(!receipt.contains("CANARY"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&receipt).unwrap()["evidence_withheld"],
+        true
+    );
+    // Include the SQLite WAL. The operator environment file is outside the state directory.
+    for entry in fs::read_dir(host.root.path().join("data")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            assert!(!fs::read(path).unwrap().windows(6).any(|w| w == b"CANARY"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn setup_token_configuration_is_rechecked_before_each_launch() {
+    let host = Host::subscription();
+    let client = host.client(true).await;
+    let sid = open(&client, "s").await;
+    start(&client, &sid, "first", "subscription-first").await;
+    assert_eq!(finish(&client, &sid, "first").await["status"], "succeeded");
+    private(
+        &host.root.path().join("model.json"),
+        &json!({
+            "CLAUDE_CODE_OAUTH_TOKEN":SETUP_TOKEN, "ANTHROPIC_BASE_URL":"https://other.invalid"
+        }),
+    );
+    start(&client, &sid, "next", "subscription-next").await;
+    let turn = finish(&client, &sid, "next").await;
+    assert_eq!(turn["status"], "failed");
+    assert_eq!(turn["error"], "invalid_setup_token_environment");
+    assert_eq!(host.launches(), 1);
+}
+
+#[test]
+fn setup_token_must_be_a_single_nonempty_owner_only_value_without_test_commands() {
+    let mut host = Host::subscription();
+    host.stop();
+    let key = host.root.path().join("model.json");
+    let check = || {
+        let out = Command::new(BIN)
+            .args(["check", "--config"])
+            .arg(host.config())
+            .output()
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("CANARY"));
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("CANARY"));
+        out.status.success()
+    };
+    assert!(check());
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!check());
+    for value in ["", " ", "two tokens", "bad\nvalue", "bad\u{0}value", "é"] {
+        private(&key, &json!({"CLAUDE_CODE_OAUTH_TOKEN":value}));
+        assert!(!check());
+    }
+    for variable in [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_MODEL",
+        "ANTHROPIC_CUSTOM_HEADERS",
+        "NODE_EXTRA_CA_CERTS",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+    ] {
+        private(
+            &key,
+            &json!({"CLAUDE_CODE_OAUTH_TOKEN":SETUP_TOKEN,variable:"CANARY"}),
+        );
+        assert!(!check(), "{variable}");
+    }
+    private(&key, &json!({"CLAUDE_CODE_OAUTH_TOKEN":SETUP_TOKEN}));
+    let mut config: Value = serde_json::from_slice(&fs::read(host.config()).unwrap()).unwrap();
+    config["test_commands"] = json!(["ade-test-unit"]);
+    private(&host.config(), &config);
+    assert!(!check());
 }
 
 #[test]

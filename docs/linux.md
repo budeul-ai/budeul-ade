@@ -36,7 +36,7 @@ The connector should reach ADE through a private HTTPS gateway with verified cli
 
 ## Isolate the actual subprocess
 
-The built-in runner clears the parent environment, gives each session a private HOME and config directory, and starts a separate process group. It supplies a fixed Claude Code argument list. The default read profile allows Read, Glob and Grep. The edit profile adds Write and Edit. Bash is absent unless the operator configures up to eight exact entry points named `ade-test-*`. Bare mode requires noninteractive provider authentication. A personal subscription login or keychain entry is unavailable in this mode. Use an approved API key, an isolated relay, or a provider supported by your launcher.
+The built-in runner clears the parent environment, gives each session a private HOME and config directory, and starts a separate process group. It supplies a fixed Claude Code argument list. The default read profile allows Read, Glob and Grep. The edit profile adds Write and Edit. Bash is absent unless the operator configures up to eight exact entry points named `ade-test-*`. The API and relay paths run in bare mode. A dedicated subscription workspace can use the separate [setup token](#subscription-token) path.
 
 **A process group and CLI permission settings cannot isolate hostile code.** For an untrusted checkout, install a separately controlled launcher. The Linux examples require unprivileged user namespaces, Bubblewrap and a dedicated image layout. Validate the examples against your distribution before enabling them.
 
@@ -46,7 +46,15 @@ The built-in runner clears the parent environment, gives each session a private 
 4. Apply CPU, process, memory, wall-clock and disk limits at the VM or cgroup boundary. Provide a lifecycle manager that can stop all descendants, including detached processes. A listener restart that also kills the supervisor results in `unknown`. Keep the supervisor alive for a listener-only handoff, or drain running turns first.
 5. Before onboarding code, test that the CLI cannot read the ADE database or lease and that a test process cannot read model credentials, session files, sockets, parent processes or any external network. Test cancellation and expiration with a real child process. If nested namespaces are unavailable, leave `test_commands` empty and use a separate verification environment.
 
-For a trusted read-only trial, the administrator may instead point `claude_path` directly at Claude Code and provide a private `model_env_file`. This JSON object accepts only `ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL`, `ANTHROPIC_CUSTOM_HEADERS` and `NODE_EXTRA_CA_CERTS`. Supplying model environment values together with named test commands is rejected. Prefer an isolated relay for any shared deployment. Do not copy personal CLI credentials or enable permission bypass.
+For a trusted read-only trial, the administrator may instead point `claude_path` directly at Claude Code and provide a private `model_env_file`. For API authentication the JSON object accepts only `ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL`, `ANTHROPIC_CUSTOM_HEADERS` and `NODE_EXTRA_CA_CERTS`. Supplying model environment values together with named test commands is rejected. Prefer an isolated relay for any shared deployment. Do not copy personal CLI credentials or enable permission bypass.
+
+## Subscription token
+
+Use this option only with a dedicated, trusted workspace for the subscription owner. Configure an operator-controlled Claude Code binary that supports the [required CLI flags](https://code.claude.com/docs/en/cli-reference). Use a separate service account with no other saved login or provider overrides. The [example relay launcher](../examples/linux/launch-claude) rejects a subscription token because it sets its own endpoint and credentials.
+
+1. Generate a token using [`claude setup-token`](https://code.claude.com/docs/en/authentication#generate-a-long-lived-token) on a trusted device. Provision a new owner-only `0600` file outside the workspace and session homes. The only JSON member is `CLAUDE_CODE_OAUTH_TOKEN`, a nonempty string without spaces or control characters.
+2. Set `model_env_file` to its absolute path and remove named test commands. The daemon validates the file at startup and before each launch. The CLI receives the value in its process environment. Keep the service account and process table isolated from other jobs. Rotate credentials by replacing the private file atomically between turns. Use a new assignment and fresh directories when changing accounts.
+3. Check the configuration with `budeul-ade check --config <config-file>`. This does not verify a subscription, its expiration or network access. For this path the CLI receives `--safe-mode --restricted` with the same fixed tools, MCP restrictions, disabled slash commands, isolated HOME and noninteractive permission mode on new and resumed turns.
 
 ## What to monitor
 

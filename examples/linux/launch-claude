@@ -2,6 +2,9 @@
 # Example for a dedicated, unprivileged Linux service account. See docs/linux.md.
 # Requires a minimal read-only CLI rootfs and a narrowly scoped local relay.
 set -eu
+# This launcher replaces the provider environment with a relay. Never
+# override an explicitly configured subscription credential.
+test -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" || exit 64
 test "$(id -u)" != 0
 test -S /run/ade-model/relay.sock
 test -d "$HOME"

@@ -158,8 +158,20 @@ mod tests {
             "runner",
             "cwd",
             "token",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "model_env_file",
+            "auth_mode",
         ] {
             assert!(Action::parse("session_open", json!({"request_id":"r",key:true})).is_err());
+            assert!(
+                Action::parse(
+                    "turn_start",
+                    json!({
+                        "session_id":"s", "request_id":"r", "prompt":"test", key:true
+                    })
+                )
+                .is_err()
+            );
         }
         assert!(Action::parse("run_shell", json!({})).is_err());
     }

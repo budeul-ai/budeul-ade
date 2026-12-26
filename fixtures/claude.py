@@ -16,8 +16,17 @@ def emit(kind, **fields):
 
 def main():
     argv = sys.argv[1:]
+    token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
+    assert argv.count("--safe-mode") == int(token is not None)
+    assert argv.count("--bare") == int(token is None)
+    if token is not None:
+        assert token == "CANARY_offline_subscription_fixture"
+        assert all(token not in arg for arg in argv)
+        assert not any(key.startswith("ANTHROPIC_") for key in os.environ)
+        assert "NODE_EXTRA_CA_CERTS" not in os.environ
+        assert "Bash" not in argv[argv.index("--tools") + 1]
     for option in (
-        "-p", "--verbose", "--bare", "--restricted", "--strict-mcp-config",
+        "-p", "--verbose", "--restricted", "--strict-mcp-config",
         "--disable-slash-commands",
     ):
         assert option in argv
@@ -28,6 +37,8 @@ def main():
     assert access in ("read", "edit")
     assert ("Edit" in argv[argv.index("--tools") + 1]) == (access == "edit")
     prompt = sys.stdin.read()
+    if prompt.startswith("subscription-"):
+        assert token is not None
     if prompt.startswith("patch"):
         assert "Bash(ade-test-unit)" in argv
     else:
@@ -89,6 +100,17 @@ def main():
             {"type": "tool_result", "tool_use_id": "test1", "is_error": False, "content": line},
             {"type": "tool_result", "tool_use_id": "test2", "content": "OTHER_CANARY"},
         ]})
+    if prompt == "subscription-leak":
+        # Never write a real environment value, even if used outside the test.
+        fake = "CANARY_offline_subscription_fixture"
+        assert token == fake
+        emit("assistant", message={"content": [
+            {"type": "text", "text": "x" * 4088 + fake[:10]},
+            {"type": "text", "text": fake[10:]},
+        ]})
+        print(fake, file=sys.stderr)
+        (workspace / "demo.txt").write_text(fake)
+        answer = fake
     if prompt == "private":
         answer = "Authorization: Bearer SENSITIVE_CANARY"
     if prompt == "no-result":

@@ -13,6 +13,18 @@ python3 scripts/smoke.py
 
 실제 MCP 서버와 모의 CLI가 한 대화에서 두 번 응답합니다. 두 번째 결과가 `first -> second`이면 첫 번째 내용을 이어받은 것입니다.
 
+## Claude 구독으로 인증하기
+
+본인 전용 작업 환경에서 [`claude setup-token`](https://code.claude.com/docs/en/authentication#generate-a-long-lived-token)을 신뢰하는 터미널에서 실행하고 브라우저 인증을 직접 완료합니다. 비밀 관리 도구로 발급값을 작업 폴더와 세션 홈 밖의 전용 JSON 파일에 저장합니다. 파일은 ADE 실행 계정만 읽고 쓸 수 있게 `0600`으로 설정합니다.
+
+```json
+{"CLAUDE_CODE_OAUTH_TOKEN":"<generated-token>"}
+```
+
+`<generated-token>` 부분은 실제 발급값으로 교체합니다. 운영 설정의 `claude_path`에는 신뢰하는 Claude Code 실행 파일을, `model_env_file`에는 위 JSON 파일의 절대 경로를 지정합니다. `test_commands`는 비워 둡니다. `budeul-ade check --config <설정파일>`은 파일과 설정만 검사합니다. 토큰은 MCP 클라이언트용 인증 정보와 분리하고 대화·명령 인자·로그에 남기지 않습니다.
+
+[Claude Code의 `--bare` 모드](https://code.claude.com/docs/en/headless#start-faster-with-bare-mode)는 구독 토큰을 읽지 않습니다. 이 토큰 하나만 설정한 경우 ADE는 `--safe-mode`를 사용합니다. 다른 인증값·서버 주소·사용자 지정 헤더·모델 환경 변수와 함께 설정할 수 없습니다. 기존 API·중계 경로에서는 `--bare`를 유지합니다. 모든 방식에 `--restricted`, 엄격한 MCP 설정, 슬래시 명령 비활성화, 비대화식 권한 검사와 세션별 홈을 적용합니다.
+
 ## 운영할 때
 
 - 한 할당에는 한 작업 폴더만 둡니다. 세션마다 대화 기록은 분리되고, 같은 할당의 파일은 공유됩니다.

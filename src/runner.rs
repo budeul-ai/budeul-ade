@@ -4,7 +4,7 @@ mod stream;
 
 use crate::{
     Result,
-    config::{Config, Grant, Tools},
+    config::{Config, Grant, SETUP_TOKEN, Tools},
     evidence::{Capture, Evidence},
     launcher::Launcher,
     store::{self, Outcome, Store},
@@ -142,6 +142,13 @@ fn spawn_cli(job: &Job, session: &str, resume: Option<&str>, capture: &Capture) 
         allowed.extend(cfg.test_commands.iter().map(|name| format!("Bash({name})")));
     }
     let (file, program) = job.launcher.verified(&cfg.claude_path)?;
+    // Bare mode ignores setup tokens. Only the private operator file selects
+    // subscription auth. All tool, session and permission controls stay fixed.
+    let mode = if capture.model_env.contains_key(SETUP_TOKEN) {
+        "--safe-mode"
+    } else {
+        "--bare"
+    };
     let mut cmd = Command::new(program);
     cmd.current_dir(&cfg.workspace)
         .env_clear()
@@ -165,7 +172,7 @@ fn spawn_cli(job: &Job, session: &str, resume: Option<&str>, capture: &Capture) 
             "--output-format",
             "stream-json",
             "--verbose",
-            "--bare",
+            mode,
             "--restricted",
             "--strict-mcp-config",
             "--disable-slash-commands",
@@ -239,11 +246,9 @@ fn run(
                 Ok(Ok(frame)) => {
                     quiet_after_exit = None;
                     capture.observe(&job.cfg, &frame);
-                    match output.accept(frame) {
+                    match output.accept(frame, &capture.filter) {
                         Ok(Some((kind, text))) => {
-                            if capture.filter.safe(&text)
-                                && db.progress(&job.id, kind, &text).is_err()
-                            {
+                            if db.progress(&job.id, kind, &text).is_err() {
                                 return group.stop("unknown", "progress_storage_failed");
                             }
                         }
