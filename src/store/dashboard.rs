@@ -175,6 +175,8 @@ fn snapshot(
 
 pub fn page(state: &str) -> String {
     include_str!("../dashboard/index.html")
+        .replace("<!--ADE-ICON-->", include_str!("../dashboard/ade-32.uri"))
+        .replace("<!--ADE-MARK-->", include_str!("../dashboard/ade.svg"))
         .replace("/*STYLE*/", include_str!("../dashboard/style.css"))
         .replace("/*APP*/", include_str!("../dashboard/app.js"))
         .replace("<!--STATE-->", state)

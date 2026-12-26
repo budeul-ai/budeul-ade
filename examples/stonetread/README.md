@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../src/dashboard/ade.svg" alt="budeul ADE home" width="36" height="36"></a>
+
 # StoneTread controller
 
 Use sibling checkouts of `budeul-ade` and `stonetread`. The standalone Cargo manifest uses the local StoneTread crate with its `mcp` feature. The baseline was checked with StoneTread `405d8fb` and Rust 1.100. The optional Responses exercise uses StoneTread 0.3.5. Run from the ADE root as an unprivileged user.

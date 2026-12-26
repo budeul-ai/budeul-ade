@@ -276,6 +276,25 @@ async fn finish(c: &Client, session: &Value, key: &str) -> Value {
 }
 
 #[tokio::test]
+async fn both_mcp_revisions_advertise_the_same_offline_icon() {
+    let host = Host::new();
+    for legacy in [true, false] {
+        let client = host.client(legacy).await;
+        let peer = client.peer_info().unwrap();
+        let info = peer.server_info.as_ref().unwrap();
+        assert_eq!(info.name, "budeul-ade");
+        assert_eq!(info.title.as_deref(), Some("budeul ADE"));
+        let icons = info.icons.as_ref().unwrap();
+        assert_eq!(icons.len(), 1);
+        let icon = &icons[0];
+        assert_eq!(icon.mime_type.as_deref(), Some("image/png"));
+        assert_eq!(icon.sizes.as_ref().unwrap(), &["32x32"]);
+        assert!(icon.src.starts_with("data:image/png;base64,iVBORw0KGgo"));
+        assert_eq!(icon.src, include_str!("../src/dashboard/ade-32.uri"));
+    }
+}
+
+#[tokio::test]
 async fn two_conversations_resume_by_exact_id_across_both_mcp_revisions() {
     let host = Host::new();
     let a = host.client(true).await;

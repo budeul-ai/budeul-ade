@@ -1,6 +1,10 @@
+<a href="../README.md"><img src="../src/dashboard/ade.svg" alt="budeul ADE home" width="36" height="36"></a>
+
 # Driving a session
 
-Budeul ADE serves stateless Streamable HTTP on `/mcp` through `rmcp`. The implementation tests the 2025-11-25 initialize flow and 2026-07-28 discovery. A reconnect can select a different HTTP connection for every call. The conversation survives because the caller supplies its ADE identifier on each operation.
+budeul ADE serves stateless Streamable HTTP on `/mcp` through `rmcp`. The implementation tests the 2025-11-25 initialize flow and 2026-07-28 discovery. A reconnect can select a different HTTP connection for every call. The conversation survives because the caller supplies its ADE identifier on each operation.
+
+Both flows report the stable name `budeul-ade` in `serverInfo.name`. Clients can display `serverInfo.title` (budeul ADE) and the 32×32 PNG in `serverInfo.icons`. The icon is a self-contained data URI. Clients can ignore both display fields.
 
 The service requires exactly one `Authorization: Bearer <credential>` header, a loopback Host, and no Origin or query string. It caps request bodies at 512 KiB, body reads at ten seconds, and simultaneous HTTP requests at sixteen. A native client may poll with backoff. Model and build execution run outside HTTP requests.
 

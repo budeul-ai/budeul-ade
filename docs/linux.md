@@ -1,3 +1,5 @@
+<a href="../README.md"><img src="../src/dashboard/ade.svg" alt="budeul ADE home" width="36" height="36"></a>
+
 # Operating one Linux workspace
 
 One ADE assignment covers one owner, one permitted job and one prepared working tree. Separate unrelated jobs at the OS boundary. A session ID separates conversation histories. Sessions in one assignment can read the same files.

@@ -1,4 +1,6 @@
-# Budeul ADE roadmap
+<a href="README.md"><img src="src/dashboard/ade.svg" alt="budeul ADE home" width="36" height="36"></a>
+
+# budeul ADE roadmap
 
 Our goal is to let an AI agent work through a development task from the first
 question about a codebase to a change that someone else can reproduce and

@@ -26,12 +26,15 @@ fi
 
 cd desktop
 npm ci --ignore-scripts --no-fund --no-audit
+../scripts/build-icons.sh --check
 identity=${APPLE_SIGNING_IDENTITY:--}
 overrides=$(node -e 'const c=require("./tauri.bundle.json"); c.bundle.macOS={signingIdentity:process.argv[1]}; console.log(JSON.stringify(c))' "$identity")
 node_modules/.bin/tauri build --ci --target "$target" --bundles app --config "$overrides" -- --locked
 cd "$root"
 app="desktop/target/$target/release/bundle/macos/budeul ADE.app"
 codesign --verify --deep --strict --verbose=2 "$app"
+icon=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$app/Contents/Info.plist")
+cmp desktop/icons/icon.icns "$app/Contents/Resources/$icon"
 for binary in budeul-ade budeul-ade-desktop; do
   exe="$app/Contents/MacOS/$binary"
   test -x "$exe"

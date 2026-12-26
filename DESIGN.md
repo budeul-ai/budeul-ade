@@ -1,10 +1,18 @@
+<a href="README.md"><img src="src/dashboard/ade.svg" alt="budeul ADE home" width="36" height="36"></a>
+
 # budeul ADE operator view
 
 Start from the operator's question. What is this agent doing, what changed, and what evidence supports the result? The output stays visible while the operator inspects a diff or reads a test log. Metadata belongs in Details.
 
 ## Visual language
 
-Use the shared budeul mark from [budeul Browser](https://github.com/budeul-ai/budeul-browser/blob/main/packaging/desktop/icon.svg). Keep the original white tile, deep green strokes and bright green leaf. The matching [Browser palette](https://github.com/budeul-ai/budeul-browser/blob/main/packaging/desktop/app/shell.css) and [Navigator type and surface choices](https://github.com/budeul-ai/agent-navigator-web/blob/main/src/index.css) guide both themes.
+The [ADE mark](src/dashboard/ade.svg) uses a dark forest tile and pale code brackets to distinguish it from the [white Browser tile](https://github.com/budeul-ai/budeul-browser/blob/main/packaging/desktop/icon.svg). The green leaf doubles as the slash in the code symbol and ties the two products together.
+
+The toolbar and documentation use the SVG directly. After changing it, run `scripts/build-icons.sh` to regenerate the desktop PNG and ICNS and the small PNG shared by browser tabs and MCP clients. The macOS packaging step runs `scripts/build-icons.sh --check` and verifies the icon inside the app.
+
+Capture the [repository preview](docs/images/social-preview.html) at 1280 × 640 and upload the [PNG](docs/images/social-preview.png) under the repository's **Settings → Social preview**. For the README screenshot, use the [offline demo](README.md#inspect-a-run-locally) to keep private sessions out of the image.
+
+The [Browser palette](https://github.com/budeul-ai/budeul-browser/blob/main/packaging/desktop/app/shell.css) and [Navigator type and surface choices](https://github.com/budeul-ai/agent-navigator-web/blob/main/src/index.css) guide both themes.
 
 | Role | Dark | Light |
 | --- | --- | --- |

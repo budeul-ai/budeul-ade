@@ -1,12 +1,22 @@
-# Budeul ADE
+<div align="center">
 
-Budeul Agent Development Environment gives an MCP client a small set of tools to drive Claude Code in a prepared workspace. Start a turn, disconnect, reconnect with the same request ID, and continue the conversation. The listener can restart while a separate process supervises the CLI.
+<img src="src/dashboard/ade.svg" alt="" width="80" height="80">
 
-[한국어 안내](README.ko.md) · [MCP operations](docs/protocol.md) · [Linux isolation](docs/linux.md) · [Operator UI](DESIGN.md)
+# budeul ADE
+
+**Start, follow and resume Claude Code sessions over MCP.**
+
+[Download](https://github.com/budeul-ai/budeul-ade/releases/latest) · [macOS](docs/desktop.md) · [Linux](docs/linux.md) · [MCP guide](docs/protocol.md) · [한국어](README.ko.md)
+
+</div>
+
+budeul Agent Development Environment lets an agent control Claude Code in a prepared workspace. If the connection drops, reconnect with the same request ID to find the original turn. A separate process keeps supervising the CLI through listener restarts.
+
+[![The offline demo shows a Claude Code session, its final answer and the changes to two Rust files.](docs/images/dashboard.png)](#inspect-a-run-locally)
 
 ## Desktop or headless
 
-[Download releases](https://github.com/budeul-ai/budeul-ade/releases) · [Build and publish](docs/releases.md)
+[Build and publish](docs/releases.md) · [Operator UI](DESIGN.md)
 
 On macOS, install the universal **budeul ADE.app** from the DMG. The [Tauri desktop client](docs/desktop.md) can launch its own daemon over a private pipe or attach to a running local console. Use ⌘O to connect and ⌘N to open a session. Install Claude Code separately.
 
@@ -125,4 +135,4 @@ The check runs formatting, Clippy, unit and loopback integration tests, and the 
 
 ## License
 
-Budeul ADE is licensed under the [Apache License, Version 2.0](LICENSE). Install Claude Code separately under its own terms.
+budeul ADE is licensed under the [Apache License, Version 2.0](LICENSE). Install Claude Code separately under its own terms.

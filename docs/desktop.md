@@ -1,3 +1,5 @@
+<a href="../README.md"><img src="../src/dashboard/ade.svg" alt="budeul ADE home" width="36" height="36"></a>
+
 # budeul ADE Desktop
 
 The macOS application uses Tauri 2 and the system WebView. It loads its interface from the signed application bundle. It does not open Chrome, serve its frontend from the project or send a model credential to JavaScript. The CLI and desktop client have separate Cargo manifests and lockfiles.

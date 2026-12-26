@@ -1,3 +1,5 @@
+<a href="../README.md"><img src="../src/dashboard/ade.svg" alt="budeul ADE home" width="36" height="36"></a>
+
 # Codex driving Claude Code over ADE
 
 `scripts/test-codex.py` runs a real logged-in Codex CLI against a disposable Streamable HTTP MCP listener. It does not change the user's Codex configuration or register a persistent MCP server. It uses a separate empty directory for Codex and creates a prepared work folder for Claude. The two clients never need to share model credentials.

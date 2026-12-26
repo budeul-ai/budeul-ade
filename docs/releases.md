@@ -1,3 +1,5 @@
+<a href="../README.md"><img src="../src/dashboard/ade.svg" alt="budeul ADE home" width="36" height="36"></a>
+
 # Build and release
 
 [Check](../.github/workflows/check.yml) runs the headless suite on Ubuntu and the separate Tauri suite on macOS. A pull request or main-branch push also builds and verifies a native Apple Silicon DMG.
@@ -8,10 +10,10 @@
 
 Keep the root and desktop Cargo package versions and `desktop/tauri.conf.json` in sync. Update both Cargo lockfiles when changing versions. Validate before tagging using `python3 scripts/release-version.py vX.Y.Z` with the actual tag. The pipeline accepts stable versions and checks the current tag commit again before publishing.
 
-For version 0.1.0, the output contains:
+Each `vX.Y.Z` release includes four files.
 
-- `budeul-ade-0.1.0-macos-universal.dmg`, a macOS 13+ app with a matching bundled daemon
-- `budeul-ade-0.1.0-linux-aarch64` and `budeul-ade-0.1.0-linux-x86_64`, static headless executables
+- `budeul-ade-X.Y.Z-macos-universal.dmg`, a macOS 13+ app with a matching bundled daemon
+- `budeul-ade-X.Y.Z-linux-aarch64` and `budeul-ade-X.Y.Z-linux-x86_64`, static headless executables
 - `SHA256SUMS`, a manifest of the three files
 
 The release job verifies the assembled files before upload, then downloads them again and checks the manifest. It publishes a draft only after verification. A published release with a complete set is verified without replacing existing assets. A partially published set fails closed. If using GitHub immutable releases, push the tag first so the workflow can stage assets before publication. The publication job is the only job with repository contents write access.

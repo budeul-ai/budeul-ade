@@ -30,6 +30,8 @@ fn main() {
         page.push('\n');
     }
     let page = page
+        .replace("<!--ADE-ICON-->", &asset("../src/dashboard/ade-32.uri"))
+        .replace("<!--ADE-MARK-->", &asset("../src/dashboard/ade.svg"))
         .replace("<!--COMPOSER-->", &asset("../src/dashboard/composer.html"))
         .replace("<!--STATE-->", r#"{"control":true,"desktop":true}"#)
         .replace("<header>", "<header data-tauri-drag-region>")
