@@ -1,10 +1,15 @@
 //! SQLite is the authority for request replay, cancellation and terminal races.
-//! Every command and its state transition share one IMMEDIATE transaction.
+//! Mutations use IMMEDIATE transactions. Read-only views share a WAL snapshot.
+pub mod dashboard;
+pub mod export;
+mod followup;
+mod read;
+
 use crate::{
     Result,
     config::{Config, Grant, digest, now},
     evidence::Evidence,
-    protocol::{Action, Read, Start},
+    protocol::{Action, Start},
     runner,
 };
 use nix::libc;
@@ -18,7 +23,6 @@ use std::{
 use uuid::Uuid;
 
 const STORAGE: &str = "storage_unavailable";
-const PAGE: i64 = 32;
 
 trait Db<T> {
     fn db(self) -> Result<T>;
@@ -41,14 +45,21 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    pub fn error(status: &'static str, error: &'static str) -> Self {
+    pub fn success() -> Self {
         Self {
-            status,
-            error: Some(error),
+            status: "succeeded",
+            error: None,
             answer: None,
             claude_id: None,
             exit_code: None,
             cost_usd: None,
+        }
+    }
+    pub fn error(status: &'static str, error: &'static str) -> Self {
+        Self {
+            status,
+            error: Some(error),
+            ..Self::success()
         }
     }
 }
@@ -146,7 +157,7 @@ impl Store {
             .0
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .db()?;
-        if version > 1 {
+        if version > 2 {
             return Err("unsupported_database_version");
         }
         store.0.execute_batch("PRAGMA journal_mode=WAL;").db()?;
@@ -166,6 +177,19 @@ impl Store {
     fn reconcile(&mut self, cfg: &Config, startup: bool) -> Result<()> {
         // Only a live supervisor holds this lock. Do not signal a PID read from disk:
         // a new process may have reused it. Quarantine until operator inspection.
+        if !startup
+            && !self
+                .0
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM turns WHERE status IN ('running','cancelling')
+             OR (status='queued' AND created_at<=?1))",
+                    [now() - 10],
+                    |r| r.get::<_, bool>(0),
+                )
+                .db()?
+        {
+            return Ok(());
+        }
         let Some(_guard) = lock(cfg, "execution.lock")? else {
             return Ok(());
         };
@@ -183,6 +207,7 @@ impl Store {
             tx.execute("UPDATE turns SET status='unknown', error='supervisor_lost',finished_at=?2 WHERE id=?1",
                 params![id, now()]).db()?;
             event(&tx, &id, "state", "unknown")?;
+            followup::complete(&tx, cfg, &id, false)?;
             record(
                 &tx,
                 cfg,
@@ -198,10 +223,22 @@ impl Store {
 
     pub fn call(&mut self, cfg: &Config, grant: Grant, action: Action) -> Result<Value> {
         self.reconcile(cfg, false)?;
-        let tx = self.tx()?;
+        // Admission has already persisted any epoch advance. A read should not
+        // block the independent supervisor while sizing a large result page.
+        let tx = if matches!(
+            action,
+            Action::List(_) | Action::Read(_) | Action::Capabilities(_)
+        ) {
+            self.0.transaction().db()?
+        } else {
+            self.tx()?
+        };
         authorize(&tx, cfg, &grant)?;
         let mut start = None;
         let reply = match action {
+            Action::Followup(a) => followup::call(&tx, cfg, &grant, a)?,
+            Action::List(a) => read::sessions(&tx, a)?,
+            Action::Capabilities(_) => cfg.capabilities(quarantined(&tx)?),
             Action::Open(a) => {
                 if let Some(value) = tx
                     .query_row(
@@ -223,6 +260,16 @@ impl Store {
                         params![id, a.request_id],
                     )
                     .db()?;
+                    if let Some(label) = a.label {
+                        if !crate::evidence::Filter::new(cfg, &cfg.model_env()?).safe(&label) {
+                            return Err("invalid_arguments");
+                        }
+                        tx.execute(
+                            "INSERT INTO session_labels (session_id,label) VALUES(?1,?2)",
+                            params![id, label],
+                        )
+                        .db()?;
+                    }
                     session(&id, false)
                 }
             }
@@ -244,11 +291,35 @@ impl Store {
                 session(&a.session_id, true)
             }
             Action::Start(a) => {
-                let (reply, pending) = reserve_turn(&tx, a)?;
+                let (reply, pending) = reserve_turn(&tx, a, false)?;
                 start = pending;
                 reply
             }
-            Action::Read(a) => read(&tx, a)?,
+            Action::Check(a) => {
+                let checks = cfg.checks.as_ref().ok_or("checks_disabled")?;
+                if !checks.targets.contains(&a.target) {
+                    return Err("unknown_target");
+                }
+                let (reply, pending) = reserve_turn(
+                    &tx,
+                    Start {
+                        session_id: a.session_id,
+                        request_id: a.request_id,
+                        prompt: a.target,
+                    },
+                    true,
+                )?;
+                if let Some(t) = &pending {
+                    tx.execute(
+                        "INSERT INTO checks(turn_id,target) VALUES(?1,?2)",
+                        params![t.id, t.prompt],
+                    )
+                    .db()?;
+                }
+                start = pending;
+                reply
+            }
+            Action::Read(a) => read::turn(&tx, a)?,
             Action::Cancel(a) => {
                 let (request, status): (String, String) = tx
                     .query_row(
@@ -324,6 +395,20 @@ impl Store {
         Ok((session, resume))
     }
 
+    pub fn verify_start(&self, cfg: &Config, capture: &crate::evidence::Capture) -> Result<()> {
+        if let Some(expected) = &cfg.expected_snapshot_sha256
+            && !prepared(&self.0, expected)?
+        {
+            if capture.before().as_ref() != Some(expected) {
+                return Err("snapshot_mismatch");
+            }
+            self.0
+                .execute("INSERT INTO preparation VALUES(1,?1)", [expected])
+                .db()?;
+        }
+        Ok(())
+    }
+
     pub fn should_stop(&self, cfg: &Config, id: &str) -> Result<bool> {
         if cfg.lease()?.worker_epoch < ensure_binding(&self.0, cfg)? {
             return Err("lease_changed");
@@ -337,6 +422,23 @@ impl Store {
             .db()
     }
 
+    pub fn prepare_check(
+        &self,
+        id: &str,
+        capture: &crate::evidence::Capture,
+    ) -> Result<Option<String>> {
+        let target = check_target(&self.0, id)?;
+        if target.is_some() {
+            self.0
+                .execute(
+                    "UPDATE checks SET snapshot_sha256=?2 WHERE turn_id=?1",
+                    params![id, capture.before()],
+                )
+                .db()?;
+        }
+        Ok(target)
+    }
+
     pub fn progress(&self, id: &str, kind: &str, text: &str) -> Result<()> {
         event(&self.0, id, kind, text)
     }
@@ -347,7 +449,7 @@ impl Store {
         id: &str,
         mut outcome: Outcome,
         evidence: Evidence,
-    ) -> Result<()> {
+    ) -> Result<Option<(Grant, PendingTurn)>> {
         let tx = self.tx()?;
         let (session, status): (String, String) = tx
             .query_row(
@@ -357,21 +459,23 @@ impl Store {
             )
             .db()?;
         if !matches!(status.as_str(), "running" | "cancelling") {
-            return Ok(());
+            return Ok(None);
         }
         if status == "cancelling" && outcome.status != "unknown" {
             outcome = Outcome::error("cancelled", "cancelled");
         }
         // Never silently start a fresh conversation under a failed or cancelled ID.
-        if outcome.status == "succeeded" {
-            tx.execute(
-                "UPDATE sessions SET claude_id=?2 WHERE id=?1",
-                params![session, outcome.claude_id],
-            )
-            .db()?;
-        } else {
-            tx.execute("UPDATE sessions SET closed=1 WHERE id=?1", [session])
+        if check_target(&tx, id)?.is_none() {
+            if outcome.status == "succeeded" {
+                tx.execute(
+                    "UPDATE sessions SET claude_id=?2 WHERE id=?1",
+                    params![session, outcome.claude_id],
+                )
                 .db()?;
+            } else {
+                tx.execute("UPDATE sessions SET closed=1 WHERE id=?1", [session])
+                    .db()?;
+            }
         }
         tx.execute(
             "UPDATE turns SET status=?2,answer=?3,error=?4,exit_code=?5,cost_usd=?6,finished_at=?7 WHERE id=?1",
@@ -379,22 +483,23 @@ impl Store {
         ).db()?;
         event(&tx, id, "state", outcome.status)?;
         record(&tx, cfg, id, evidence)?;
-        tx.commit().db()
+        let next = followup::complete(&tx, cfg, id, outcome.status == "succeeded")?;
+        tx.commit().db()?;
+        Ok(next)
     }
 }
 
-struct PendingTurn {
-    id: String,
-    prompt: String,
+pub struct PendingTurn {
+    pub id: String,
+    pub prompt: String,
 }
 
-fn reserve_turn(db: &Connection, args: Start) -> Result<(Value, Option<PendingTurn>)> {
+fn reserve_turn(db: &Connection, args: Start, check: bool) -> Result<(Value, Option<PendingTurn>)> {
     let Start {
         session_id,
         request_id,
         prompt,
     } = args;
-    let hash = digest(&prompt);
     let prior: Option<(String, String, String)> = db
         .query_row(
             "SELECT id,prompt_hash,status FROM turns WHERE session_id=?1 AND request_id=?2",
@@ -404,10 +509,21 @@ fn reserve_turn(db: &Connection, args: Start) -> Result<(Value, Option<PendingTu
         .optional()
         .db()?;
     if let Some((id, original, status)) = prior {
-        if original != hash {
+        if original != digest(&prompt) || check != check_target(db, &id)?.is_some() {
             return Err("request_conflict");
         }
         return Ok((reference(&session_id, &id, &request_id, &status), None));
+    }
+
+    if db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM followups WHERE session_id=?1 AND request_id=?2)",
+            params![session_id, request_id],
+            |r| r.get::<_, bool>(0),
+        )
+        .db()?
+    {
+        return Err("request_conflict");
     }
 
     let closed: bool = db
@@ -436,7 +552,19 @@ fn reserve_turn(db: &Connection, args: Start) -> Result<(Value, Option<PendingTu
         return Err("workspace_busy");
     }
 
+    let pending = insert_turn(db, &session_id, &request_id, prompt)?;
+    let reply = reference(&session_id, &pending.id, &request_id, "queued");
+    Ok((reply, Some(pending)))
+}
+
+fn insert_turn(
+    db: &Connection,
+    session_id: &str,
+    request_id: &str,
+    prompt: String,
+) -> Result<PendingTurn> {
     let id = Uuid::new_v4().to_string();
+    let hash = digest(&prompt);
     db.execute(
         "INSERT INTO turns(id,session_id,request_id,prompt_hash,status,created_at)
          VALUES(?1,?2,?3,?4,'queued',?5)",
@@ -444,8 +572,7 @@ fn reserve_turn(db: &Connection, args: Start) -> Result<(Value, Option<PendingTu
     )
     .db()?;
     event(db, &id, "state", "queued")?;
-    let reply = reference(&session_id, &id, &request_id, "queued");
-    Ok((reply, Some(PendingTurn { id, prompt })))
+    Ok(PendingTurn { id, prompt })
 }
 
 fn session(id: &str, closed: bool) -> Value {
@@ -465,64 +592,17 @@ fn quarantined(db: &Connection) -> Result<bool> {
     .db()
 }
 
-fn read(db: &Connection, a: Read) -> Result<Value> {
-    let mut result = db
-        .query_row(
-            "SELECT id,request_id,status,answer,error,exit_code,cost_usd FROM turns
-         WHERE session_id=?1 AND (id=?2 OR request_id=?3)",
-            params![a.session_id, a.turn_id, a.request_id],
-            |r| {
-                let mut result = reference(
-                    &a.session_id,
-                    &r.get::<_, String>(0)?,
-                    &r.get::<_, String>(1)?,
-                    &r.get::<_, String>(2)?,
-                );
-                for (i, name) in [(3, "answer"), (4, "error")] {
-                    if let Some(text) = r.get::<_, Option<String>>(i)? {
-                        result[name] = json!(text);
-                    }
-                }
-                if let Some(code) = r.get::<_, Option<i32>>(5)? {
-                    result["exit_code"] = json!(code);
-                }
-                if let Some(cost) = r.get::<_, Option<f64>>(6)? {
-                    result["cost_usd"] = json!(cost);
-                }
-                Ok(result)
-            },
-        )
-        .optional()
-        .db()?
-        .ok_or("turn_not_found")?;
-    let id = result["turn_id"].as_str().ok_or(STORAGE)?;
-    let artifacts = references(db, id)?;
-    let mut stmt = db
-        .prepare(
-            "SELECT seq,kind,text FROM events WHERE turn_id=?1 AND seq>?2 ORDER BY seq LIMIT ?3",
-        )
-        .db()?;
-    let mut events = stmt.query_map(params![id, a.cursor as i64, PAGE+1], |r| {
-        Ok(json!({"seq":r.get::<_,i64>(0)?,"kind":r.get::<_,String>(1)?,"text":r.get::<_,String>(2)?}))
-    }).db()?.collect::<rusqlite::Result<Vec<_>>>().db()?;
-    if events.is_empty() {
-        let last: i64 = db
-            .query_row("SELECT max(seq) FROM events WHERE turn_id=?1", [id], |r| {
-                r.get(0)
-            })
-            .db()?;
-        if a.cursor as i64 > last {
-            return Err("invalid_cursor");
-        }
-    }
-    result["has_more"] = json!(events.len() > PAGE as usize);
-    events.truncate(PAGE as usize);
-    result["next_cursor"] = events
-        .last()
-        .map_or_else(|| json!(a.cursor), |e| e["seq"].clone());
-    result["events"] = Value::Array(events);
-    result["artifacts"] = Value::Array(artifacts);
-    Ok(result)
+fn check_target(db: &Connection, id: &str) -> Result<Option<String>> {
+    db.query_row("SELECT target FROM checks WHERE turn_id=?1", [id], |r| {
+        r.get(0)
+    })
+    .optional()
+    .db()
+}
+
+fn check_info(db: &Connection, id: &str) -> Result<Option<Value>> {
+    db.query_row("SELECT target,snapshot_sha256 FROM checks WHERE turn_id=?1",[id],|r|
+        Ok(json!({"target":r.get::<_,String>(0)?,"snapshot_sha256":r.get::<_,Option<String>>(1)?}))).optional().db()
 }
 
 fn references(db: &Connection, id: &str) -> Result<Vec<Value>> {
@@ -553,53 +633,82 @@ fn record(db: &Connection, cfg: &Config, id: &str, evidence: Evidence) -> Result
         save("tests", &evidence.tests)?;
     }
     let artifacts = references(db, id)?;
+    let verified = match &cfg.expected_snapshot_sha256 {
+        Some(expected) => prepared(db, expected)?,
+        None => false,
+    };
+    let capture = if evidence.withheld {
+        "withheld"
+    } else if cfg.evidence_files.is_empty() {
+        "disabled"
+    } else if evidence.before.is_none() {
+        "unavailable"
+    } else if evidence.patch.is_empty() {
+        "empty"
+    } else {
+        "patch"
+    };
+    let check = check_info(db, id)?;
     let receipt = db.query_row(
         "SELECT session_id,status,created_at,finished_at,error,exit_code,answer FROM turns WHERE id=?1",[id],
         |r| Ok(json!({
             "version":1,"turn_id":id,"session_id":r.get::<_,String>(0)?,"status":r.get::<_,String>(1)?,
             "created_at":r.get::<_,i64>(2)?,"finished_at":r.get::<_,i64>(3)?,"error":r.get::<_,Option<String>>(4)?,
             "cli_exit_code":r.get::<_,Option<i32>>(5)?,"answer_sha256":r.get::<_,Option<String>>(6)?.map(digest),
+            "check":check,"capture":capture,"before_sha256":evidence.before,"after_sha256":evidence.after,
+            "initial_sha256":cfg.expected_snapshot_sha256.as_ref().filter(|_|verified),
+            "model":{"requested":evidence.requested_model, "observed":evidence.observed_model,
+                "requested_effort":null,"observed_effort":null},
             "base_revision":cfg.base_revision,"artifacts":artifacts,"evidence_withheld":evidence.withheld
         }))
     ).db()?;
     save("turn_receipt", &format!("{receipt}\n"))
 }
 
-pub fn export(cfg: &Config, id: &str, out: Option<&std::path::Path>) -> Result<()> {
-    if Uuid::parse_str(id).is_err() {
-        return Err("invalid_turn");
+/// A local operator can inspect the last committed state even after lease loss.
+pub fn execution_status(cfg: &Config) -> Result<Value> {
+    let path = cfg.state_dir.join("sessions.sqlite3");
+    if !path.try_exists().map_err(|_| STORAGE)? {
+        return Ok(Value::Null);
     }
-    let db = Connection::open_with_flags(
-        cfg.state_dir.join("sessions.sqlite3"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .db()?;
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).db()?;
     ensure_binding(&db, cfg)?;
-    let mut stmt = db
-        .prepare("SELECT kind,body,sha256 FROM artifacts WHERE turn_id=?1 ORDER BY kind")
+    Ok(db.query_row("SELECT id,status,error FROM turns ORDER BY rowid DESC LIMIT 1",[],|r|
+        Ok(json!({"turn_id":r.get::<_,String>(0)?,"status":r.get::<_,String>(1)?,"error":r.get::<_,Option<String>>(2)?}))
+    ).optional().db()?.unwrap_or(Value::Null))
+}
+
+fn prepared(db: &Connection, expected: &str) -> Result<bool> {
+    let hash: Option<String> = db
+        .query_row(
+            "SELECT snapshot_sha256 FROM preparation WHERE singleton=1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
         .db()?;
-    let files = stmt
-        .query_map([id], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })
-        .db()?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .db()?;
-    let (_, receipt, expected) = files
-        .iter()
-        .find(|(k, _, _)| k == "turn_receipt")
-        .ok_or("receipt_unavailable")?;
-    if &digest(receipt) != expected {
-        return Err("artifact_mismatch");
+    match hash {
+        None => Ok(false),
+        Some(hash) if hash == expected => Ok(true),
+        _ => Err("snapshot_mismatch"),
     }
-    if let Some(dir) = out {
-        crate::evidence::write_export(cfg, dir, &files)?;
-    } else {
-        print!("{receipt}");
+}
+
+pub fn check_start(cfg: &Config) -> Result<()> {
+    let Some(expected) = &cfg.expected_snapshot_sha256 else {
+        return Ok(());
+    };
+    let path = cfg.state_dir.join("sessions.sqlite3");
+    if path.try_exists().map_err(|_| STORAGE)? {
+        let db =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).db()?;
+        ensure_binding(&db, cfg)?;
+        if prepared(&db, expected)? {
+            return Ok(());
+        }
+    }
+    if crate::evidence::inspect_snapshot(cfg)?["sha256"] != *expected {
+        return Err("snapshot_mismatch");
     }
     Ok(())
 }

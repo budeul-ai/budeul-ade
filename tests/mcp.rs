@@ -83,6 +83,7 @@ impl Host {
         fs::create_dir_all(&target).unwrap();
         let root = tempfile::tempdir_in(target).unwrap();
         let path = root.path();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
         for name in ["data", "homes", "work"] {
             let dir = path.join(name);
             fs::create_dir(&dir).unwrap();
@@ -133,10 +134,17 @@ impl Host {
     }
 
     fn start(&mut self) {
+        self.start_with_ui(None);
+    }
+
+    fn start_with_ui(&mut self, ui: Option<&Path>) {
         self.stop();
-        let mut child = Command::new(BIN)
-            .args(["serve", "--config"])
-            .arg(self.config())
+        let mut command = Command::new(BIN);
+        command.args(["serve", "--config"]).arg(self.config());
+        if let Some(dir) = ui {
+            command.arg("--ui").arg(dir);
+        }
+        let mut child = command
             .env("HOST_CANARY", "private")
             .env("CLAUDE_CODE_OAUTH_TOKEN", "INHERITED_CANARY")
             .env("ANTHROPIC_AUTH_TOKEN", "INHERITED_CANARY")
@@ -282,9 +290,13 @@ async fn two_conversations_resume_by_exact_id_across_both_mcp_revisions() {
                 .map(|t| t.name.as_ref())
                 .collect::<Vec<_>>(),
             [
+                "workspace_capabilities",
+                "session_list",
                 "session_open",
                 "turn_start",
+                "check_start",
                 "turn_read",
+                "turn_followup",
                 "turn_cancel",
                 "session_close"
             ]
@@ -1043,4 +1055,43 @@ async fn launcher_replacement_and_writable_ancestors_are_rejected() {
         .unwrap();
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("untrusted_launcher_path"));
+}
+
+#[path = "mcp/checks.rs"]
+mod checks;
+#[path = "mcp/console.rs"]
+mod console;
+#[path = "mcp/desktop.rs"]
+mod desktop;
+#[path = "mcp/discovery.rs"]
+mod discovery;
+#[path = "mcp/evidence.rs"]
+mod evidence;
+#[path = "mcp/followup.rs"]
+mod followup;
+#[path = "mcp/operator.rs"]
+mod operator;
+
+fn receipt(host: &Host, turn: &Value) -> Value {
+    let out = Command::new(BIN)
+        .args(["receipt", "--config"])
+        .arg(host.config())
+        .args(["--turn", turn["turn_id"].as_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn snapshot(host: &Host) -> String {
+    let out = Command::new(BIN)
+        .args(["snapshot", "--config"])
+        .arg(host.config())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    serde_json::from_slice::<Value>(&out.stdout).unwrap()["sha256"]
+        .as_str()
+        .unwrap()
+        .into()
 }

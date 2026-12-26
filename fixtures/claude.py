@@ -14,6 +14,55 @@ def emit(kind, **fields):
     print(json.dumps({"type": kind, **fields}), flush=True)
 
 
+def demo_output(prompt, workspace):
+    """Readable offline conversation. The supervisor captures the actual fixture edits."""
+    def progress(text):
+        emit("assistant", message={"content": [{"type": "text", "text": text}]})
+
+    if prompt == "demo-review":
+        progress("I traced the retry path from the MCP handler to the turn store.")
+        return ("The listener can lose the reply after starting a turn. "
+                "On reconnect, the same request reaches `submit` a second time. "
+                "I’ll add a lookup before dispatch and a replay test.")
+    if prompt == "demo-storage":
+        progress("I checked the transaction boundary around turn creation.")
+        return "The execution slot is reserved inside the write transaction. Readers can use a WAL snapshot."
+    if prompt == "demo-output":
+        progress("Reviewed the stream parser and the receipt format.")
+        return "Assistant messages and terminal answers are recorded separately. Raw tool inputs stay out of the transcript."
+    assert prompt == "demo-fix"
+    progress("I found the duplicate launch in `src/retry.rs`. The retry path creates a new turn even when the request already has a result.")
+    (workspace / "src/retry.rs").write_text(
+        "pub fn submit(key: Key) -> Turn {\n"
+        "    if let Some(turn) = find(&key) {\n"
+        "        return turn;\n"
+        "    }\n"
+        "    reserve_and_run(key)\n"
+        "}\n")
+    progress("I added a lookup before dispatch and a regression test that sends the same request twice.")
+    (workspace / "tests/retry.rs").write_text(
+        "#[test]\n"
+        "fn replay_returns_original_turn() {\n"
+        "    let key = Key::new();\n"
+        "    let first = submit(key.clone());\n"
+        "    assert_eq!(submit(key), first);\n"
+        "    assert_eq!(launches(), 1);\n"
+        "}\n")
+    emit("assistant", message={"content": [
+        {"type": "tool_use", "id": "unit", "name": "Bash", "input": {"command": "ade-test-unit"}},
+    ]})
+    emit("user", message={"content": [
+        {"type": "tool_result", "tool_use_id": "unit", "is_error": False, "content":
+         "running 3 tests\ntest replay_returns_original_turn ... ok\n"
+         "test conflicting_prompt_is_rejected ... ok\ntest resume_after_restart ... ok\n\n"
+         "test result: ok. 3 passed; 0 failed; 0 ignored"},
+    ]})
+    return ("**Retries now return the original turn.** A reconnect using the same session and request ID reuses the stored result.\n\n"
+            "The new test checks both the returned turn and the number of CLI launches.\n\n"
+            "```rust\nassert_eq!(submit(key), first);\nassert_eq!(launches(), 1);\n```\n\n"
+            "All three checks passed, including the listener restart case.")
+
+
 def main():
     argv = sys.argv[1:]
     token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
@@ -41,8 +90,8 @@ def main():
         assert token is not None
     if prompt.startswith("patch"):
         assert "Bash(ade-test-unit)" in argv
-    else:
-        assert "Bash" not in argv[argv.index("--tools") + 1]
+    if "Bash" in argv[argv.index("--tools") + 1]:
+        assert "Bash(ade-test-unit)" in argv and access == "edit"
     assert prompt and prompt not in argv
     home = Path.home()
     assert home != Path.cwd()
@@ -70,7 +119,16 @@ def main():
             "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(12)"],
             stdout=out, stderr=subprocess.DEVNULL)
         (workspace / "pids").write_text(json.dumps([os.getppid(), os.getpid(), child.pid]))
-    if prompt == "wait" or prompt == "crash":
+    if prompt == "live-fixture":
+        # Provider announcements cannot grant live input to a print-mode integration.
+        emit("system", subtype="capabilities", live_input=True)
+    if prompt == "dashboard-live":
+        emit("assistant", message={"content": [{"type": "text", "text": "Checking the execution lock."}]})
+        emit("assistant", message={"content": [
+            {"type": "tool_use", "name": "Read", "input": {"file_path":"ARGUMENT_CANARY"}},
+        ]})
+        answer = "The execution lock is held by the supervisor."
+    if prompt in ("wait", "crash", "live-fixture", "dashboard-live"):
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"])
         def terminate(_signal, _frame):
             child.terminate()
@@ -88,7 +146,7 @@ def main():
             child.terminate()
             child.wait()
     if prompt.startswith("patch"):
-        (workspace / "demo.txt").write_text("after\n")
+        (workspace / "demo.txt").write_text("corrected\n" if prompt == "patch-two" else "after\n")
         (workspace / "new.txt").write_text("new file\n")
         (workspace / "unlisted.txt").write_text("UNLISTED_CANARY")
         emit("assistant", message={"content": [
@@ -100,6 +158,17 @@ def main():
             {"type": "tool_result", "tool_use_id": "test1", "is_error": False, "content": line},
             {"type": "tool_result", "tool_use_id": "test2", "content": "OTHER_CANARY"},
         ]})
+    if prompt.startswith("ADE fixture: update retry.json"):
+        settings = json.loads((workspace / "retry.json").read_text())
+        (home / "remembered-timeout").write_text(str(settings["timeoutMs"]))
+        settings.update(timeoutMs=2500, attempts=3)
+        (workspace / "retry.json").write_text(json.dumps(settings, indent=2) + "\n")
+        answer = "UPDATED"
+    if prompt.startswith("ADE fixture: recall"):
+        answer = (home / "remembered-timeout").read_text()
+    if prompt == "fix-check":
+        (workspace / "demo.txt").write_text("after\n")
+        (workspace / "unlisted.txt").write_text("UNLISTED_CANARY")
     if prompt == "subscription-leak":
         # Never write a real environment value, even if used outside the test.
         fake = "CANARY_offline_subscription_fixture"
@@ -111,6 +180,14 @@ def main():
         print(fake, file=sys.stderr)
         (workspace / "demo.txt").write_text(fake)
         answer = fake
+    if prompt == "large-review":
+        answer = '한글"\\🙂\n' * 8000
+    if prompt == "model-unavailable":
+        emit("result", session_id=session, subtype="error_during_execution", is_error=True,
+             result="PRIVATE_GATEWAY_CANARY")
+        sys.exit(1)
+    if prompt == "model-alias":
+        emit("assistant", message={"model": "canonical-provider-name", "content": []})
     if prompt == "private":
         answer = "Authorization: Bearer SENSITIVE_CANARY"
     if prompt == "no-result":
@@ -123,7 +200,10 @@ def main():
         return
     if prompt == "mismatch":
         session = str(uuid.uuid4())
-    for i in range(70 if prompt == "pages" else 1):
+    if prompt.startswith("demo-"):
+        answer = demo_output(prompt, workspace)
+    steps = 70 if prompt in ("pages", "large-review") else int(not prompt.startswith("demo-"))
+    for i in range(steps):
         emit("assistant", message={"content": [
             {"type": "text", "text": f"Step {i + 1}"},
             {"type": "thinking", "thinking": "HIDDEN_CANARY"},

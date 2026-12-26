@@ -2,13 +2,18 @@
 # Produce one relocatable release executable. Requires cargo-zigbuild and Zig.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-target=x86_64-unknown-linux-musl
+arch=${1:-x86_64}
+case "$arch" in
+  x86_64|aarch64) ;;
+  *) echo "usage: scripts/build-linux.sh [x86_64|aarch64]" >&2; exit 2 ;;
+esac
+target="$arch-unknown-linux-musl"
 out="${CARGO_TARGET_DIR:-target}/$target/release/budeul-ade"
 # Panic messages compiled into dependencies can contain absolute build paths.
 sep=$'\x1f'
 export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+${CARGO_ENCODED_RUSTFLAGS}$sep}--remap-path-prefix=$HOME=/builder${sep}--remap-path-prefix=$PWD=/src"
 cargo zigbuild --locked --release --target "$target"
-python3 - "$out" <<'PY'
+python3 - "$out" "$arch" <<'PY'
 from hashlib import sha256
 from pathlib import Path
 from struct import unpack_from
@@ -16,8 +21,9 @@ import sys
 
 binary = Path(sys.argv[1])
 data = binary.read_bytes()
-if len(data) < 64 or data[:6] != b"\x7fELF\x02\x01" or data[18:20] != b"\x3e\x00":
-    raise SystemExit("expected a little-endian ELF64 x86-64 executable")
+machine = {"x86_64": 62, "aarch64": 183}[sys.argv[2]]
+if len(data) < 64 or data[:6] != b"\x7fELF\x02\x01" or unpack_from("<H", data, 18)[0] != machine:
+    raise SystemExit(f"expected a little-endian ELF64 {sys.argv[2]} executable")
 phoff = unpack_from("<Q", data, 32)[0]
 size, count = unpack_from("<HH", data, 54)
 if size < 56 or not count or phoff + size * count > len(data):

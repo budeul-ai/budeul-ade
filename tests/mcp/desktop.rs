@@ -1,0 +1,108 @@
+//! Exercise the actual desktop transport while an independent MCP client connects.
+use super::*;
+use std::io::Write;
+
+struct Pipe {
+    process: Child,
+    read: BufReader<std::process::ChildStdout>,
+}
+
+impl Pipe {
+    fn start(host: &mut Host) -> Self {
+        host.stop();
+        let mut process = Command::new(BIN)
+            .args(["serve", "--config"])
+            .arg(host.config())
+            .arg("--desktop-pipe")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut read = BufReader::new(process.stdout.take().unwrap());
+        let mut hello = String::new();
+        read.read_line(&mut hello).unwrap();
+        host.url = hello.trim().strip_prefix("listening on ").unwrap().into();
+        Self { process, read }
+    }
+
+    fn call(&mut self, name: &str, arguments: Value) -> Value {
+        let frame = json!({"name":name,"arguments":arguments});
+        writeln!(self.process.stdin.as_mut().unwrap(), "{frame}").unwrap();
+        let mut line = String::new();
+        self.read.read_line(&mut line).unwrap();
+        assert!(!line.contains("CANARY"));
+        serde_json::from_str(&line).unwrap()
+    }
+}
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        drop(self.process.stdin.take());
+        let _ = self.process.wait();
+    }
+}
+
+#[tokio::test]
+async fn desktop_pipe_and_headless_mcp_can_trade_control_without_replaying() {
+    let mut host = Host::configured(|cfg| cfg["allow_followups"] = json!(true));
+    let mut pipe = Pipe::start(&mut host);
+    let state = pipe.call("state", json!({}));
+    assert!(state["sessions"].as_array().unwrap().is_empty());
+    assert!(
+        pipe.call("state", json!({"revision":state["revision"]}))
+            .is_null()
+    );
+    assert_eq!(pipe.call("run_shell", json!({}))["error"], "unknown_tool");
+    let sid = pipe.call("session_open", json!({"request_id":"desktop"}))["session_id"].clone();
+    let first = pipe.call(
+        "turn_start",
+        json!({"session_id":sid,"request_id":"run","prompt":"wait"}),
+    );
+    host.pids().await;
+    let client = host.client(false).await;
+    assert_eq!(
+        call(&client, "session_list", json!({})).await["sessions"][0]["latest_turn"]["turn_id"],
+        first["turn_id"]
+    );
+    // Closing the desktop-owned listener must leave the original supervisor intact.
+    drop(pipe);
+    host.start();
+    let client = host.client(true).await;
+    let replay = start(&client, &sid, "run", "wait").await;
+    assert_eq!(replay["turn_id"], first["turn_id"]);
+    assert_eq!(replay["status"], "running");
+    fs::write(host.work("release"), "ok").unwrap();
+    assert_eq!(finish(&client, &sid, "run").await["status"], "succeeded");
+    let mut pipe = Pipe::start(&mut host);
+    assert_eq!(
+        pipe.call("state", json!({}))["sessions"][0]["turns"][0]["output"]["answer"],
+        "wait"
+    );
+    assert_eq!(host.launches(), 1);
+    host.token = Uuid::new_v4().to_string();
+    host.issue(2, now() + 120);
+    assert_eq!(pipe.call("state", json!({}))["error"], "lease_changed");
+    assert_eq!(
+        pipe.call("session_open", json!({"request_id":"stale"}))["error"],
+        "lease_changed"
+    );
+}
+
+#[test]
+fn desktop_pipe_rejects_partial_or_oversized_input_before_dispatch() {
+    for frame in [
+        b"{\"name\":\"session_open\",\"arguments\":{\"request_id\":\"cut\"}}".to_vec(),
+        vec![b' '; 512 * 1024 + 1],
+    ] {
+        let mut host = Host::new();
+        let mut pipe = Pipe::start(&mut host);
+        pipe.process
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&frame)
+            .unwrap();
+        assert!(!pipe.process.wait().unwrap().success());
+        let mut next = Pipe::start(&mut host);
+        assert_eq!(next.call("state", json!({}))["sessions"], json!([]));
+    }
+}

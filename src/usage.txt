@@ -1,0 +1,11 @@
+budeul-ade serve --config FILE [--ui NEW_PRIVATE_DIRECTORY]
+budeul-ade check --config FILE
+budeul-ade dashboard --config FILE --out NEW_DIRECTORY [--watch] [--metadata-only]
+budeul-ade snapshot --config FILE
+budeul-ade export-range --config FILE --from UUID --through UUID --base-sha256 HASH --out NEW_DIRECTORY
+budeul-ade receipt --config FILE --turn UUID
+budeul-ade export --config FILE --turn UUID --out NEW_DIRECTORY
+budeul-ade lease status --config FILE
+budeul-ade lease renew --config FILE --expect WORKSPACE GENERATION EPOCH EXPIRY --until UNIX
+budeul-ade lease handoff --config FILE --expect WORKSPACE GENERATION EPOCH EXPIRY --until UNIX --token-out NEW_FILE
+budeul-ade lease revoke --config FILE --expect WORKSPACE GENERATION EPOCH EXPIRY

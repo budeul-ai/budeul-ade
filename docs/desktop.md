@@ -1,0 +1,45 @@
+# budeul ADE Desktop
+
+The macOS application uses Tauri 2 and the system WebView. It loads its interface from the signed application bundle. It does not open Chrome, serve its frontend from the project or send a model credential to JavaScript. The CLI and desktop client have separate Cargo manifests and lockfiles.
+
+## Install
+
+Open the universal DMG and drag **budeul ADE** into Applications. The package includes the daemon for Intel and Apple Silicon. Install Claude Code separately. The default Linux build runs with no display, Tauri or WebKit. See [releases](releases.md) for build and signing details.
+
+## Choose a workspace
+
+Use **Workspace → 작업 공간 연결** or **⌘O**.
+
+| Option | What happens |
+| --- | --- |
+| 프로젝트 폴더 열기 | Pick a trusted folder, choose read-only or edit access and select a private model environment JSON. The app creates an eight-hour local assignment and enables explicit follow-ups. |
+| 로컬 설정 열기 | Pick an existing private `config.json`. This starts the bundled daemon with the selected workspace, launcher, permissions and lease. Inspect the file before accepting. Use this path for a specific evidence allowlist, check policy or launcher. |
+| 실행 중인 ADE 연결 | Pick the owner-only `open.html` from an existing local `serve --ui` instance. The native bridge reads its loopback address and UI capability. The file is never rendered. The external listener keeps its original lifetime. |
+
+Only use trusted projects and operator-controlled configurations. Selecting a configuration can execute its configured launcher. Choose the separate [model environment](linux.md#subscription-token) outside the project. A browser bearer, a Claude user home and a model environment JSON serve different purposes. Folder setup does not copy or persist a new model secret. It allows no Bash or independent test targets. Approve evidence files explicitly through a prepared configuration before the first turn.
+
+The app keeps a path, connection kind and SHA-256 fingerprint in its private application data directory. A changed connection file must be selected again. Folder-created assignments live under `~/Library/Application Support/ai.budeul.ade/assignments/<id>/`. For the same workspace, reopen its generated configuration instead of creating another assignment in the same working tree. The generated `client.token` is for authorized native MCP clients. Use the local MCP address displayed by **⌘O** and the [lease commands](linux.md#lease-commands) to manage its lifetime. A handoff fences the original connection. Restart the local listener or select a new valid console file to reconnect.
+
+## Operate sessions
+
+- **⌘N** opens a new conversation. **⌘K** finds a session. **⌘⇧D** toggles the review pane.
+- Send with Enter, or use Shift+Enter for a newline. While a coding turn runs, **예약** queues a single instruction contingent on success. Withdraw it before promotion using **예약 철회**.
+- **실행 취소** requests cancellation. Wait for confirmation and inspect partial edits. Use History for earlier turns and Changes for approved patches. Never replay an unknown outcome.
+
+## Process boundaries
+
+The native bridge permits only the ADE control operations. A fresh connection ID prevents a late request from targeting a different workspace. For a desktop-owned listener it runs the sibling `budeul-ade` binary with `serve --config FILE --desktop-pipe`. This private, newline-delimited pipe carries operator requests. The regular loopback MCP endpoint is available concurrently. No browser listener is started. Do not expose the pipe as a network service or log its messages.
+
+Switching projects or quitting closes the owned listener. A claimed turn remains with its separate supervisor. Reopen the same configuration to recover the recorded result. An attached external console remains active after the desktop client quits. For uninterrupted remote access operate the separate headless daemon on Linux and use an authenticated gateway for MCP. The current desktop connector is local only.
+
+## Build locally
+
+Use a Mac with Apple command line tools, Rust, Node and npm. From the repository root:
+
+```sh
+scripts/check-desktop.sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+scripts/package-macos.sh
+```
+
+For a single-architecture test build, pass `aarch64` or `x86_64` to the packaging script. The checks use only an isolated CLI fixture and do not need provider credentials.

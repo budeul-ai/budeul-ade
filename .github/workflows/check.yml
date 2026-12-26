@@ -3,18 +3,35 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_call:
 permissions:
   contents: read
 concurrency:
-  group: check-${{ github.ref }}
-  cancel-in-progress: true
+  group: check-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
 jobs:
   sessions:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check the daemon and its offline CLI fixture
+      - name: Check the standalone headless daemon and MCP sessions
         run: scripts/check.sh
+      - name: Check package versions
+        run: python3 scripts/release-version.py
+      - name: Exercise release checks without publishing
+        run: python3 scripts/test-release.py
+  desktop:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test Tauri and the private daemon pipe
+        run: scripts/check-desktop.sh
+      - name: Build and verify the native macOS disk image
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+        run: scripts/package-macos.sh aarch64
