@@ -1,5 +1,5 @@
 //! The webview never receives a bearer, a launch ticket, a host path or a URL to fetch.
-use crate::{Result, private_file};
+use crate::{Result, private_file, registry::Identity};
 use reqwest::{blocking::Client, redirect::Policy};
 use serde_json::{Value, json};
 use std::{
@@ -149,6 +149,17 @@ impl Connection {
         }
     }
 
+    pub fn identity(&mut self) -> Result<Option<Identity>> {
+        let value = self.request("identity", json!({}))?;
+        // v0.1.1 can still be attached, but cannot safely restore a previous pin.
+        if value["error"] == "unknown_tool" {
+            return Ok(None);
+        }
+        let identity: Identity = serde_json::from_value(value).map_err(|_| INVALID)?;
+        identity.validate()?;
+        Ok(Some(identity))
+    }
+
     pub fn call(&mut self, name: &str, args: Value) -> Result<Value> {
         if !matches!(
             name,
@@ -162,6 +173,10 @@ impl Connection {
         ) {
             return Err("unknown_tool");
         }
+        self.request(name, args)
+    }
+
+    fn request(&mut self, name: &str, args: Value) -> Result<Value> {
         if !args.is_object() {
             return Err("invalid_arguments");
         }
@@ -258,10 +273,11 @@ mod integration {
         let config = std::path::PathBuf::from(std::env::var_os("ADE_TEST_CONFIG").unwrap());
         let dir = config.parent().unwrap();
         let profile = Profile::new(config.clone(), false).unwrap();
-        profile.save(dir).unwrap();
-        assert!(Profile::load(dir).unwrap() == profile);
+        profile.verify().unwrap();
         let start = || Connection::start(Path::new(&bin), &config).unwrap();
         let mut sidecar = start();
+        let scope = sidecar.identity().unwrap().unwrap();
+        assert!(sidecar.call("identity", json!({})).is_err());
         let sid = sidecar
             .call("session_open", json!({"request_id":"s"}))
             .unwrap()["session_id"]
@@ -298,8 +314,28 @@ mod integration {
                 .unwrap()["status"],
             "closed"
         );
+        let old = sidecar
+            .call("session_open", json!({"request_id":"pinned"}))
+            .unwrap()["session_id"]
+            .clone();
+        for i in 0..50 {
+            sidecar
+                .call("session_open", json!({"request_id":format!("extra-{i}")}))
+                .unwrap();
+        }
+        drop(sidecar);
+        let mut sidecar = start();
+        assert!(sidecar.identity().unwrap().unwrap() == scope);
+        let default = sidecar.call("state", json!({})).unwrap();
+        let visible = default["sessions"].as_array().unwrap();
+        assert_eq!(visible.len(), 50);
+        assert!(!visible.iter().any(|s| s["id"] == old));
+        let first = sidecar
+            .call("state", json!({"revision":null,"session_id":old}))
+            .unwrap();
+        assert_eq!(first["sessions"][0]["id"], old);
         assert!(sidecar.call("run_shell", json!({})).is_err());
         fs::write(&config, b"{}").unwrap();
-        assert!(matches!(Profile::load(dir), Err("profile_changed")));
+        assert!(matches!(profile.verify(), Err("profile_changed")));
     }
 }

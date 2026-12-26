@@ -1,5 +1,5 @@
 //! Native operator choices. Persist paths and fingerprints only, never model credentials.
-use crate::Result;
+use crate::{Result, registry::Registry};
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -24,6 +24,10 @@ pub struct Profile {
 }
 
 pub fn private_file(path: &Path) -> Result<Vec<u8>> {
+    read_private(path, 32768)
+}
+
+pub(super) fn read_private(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let f = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -39,13 +43,13 @@ pub fn private_file(path: &Path) -> Result<Vec<u8>> {
         return Err(PRIVATE);
     }
     let mut data = Vec::new();
-    f.take(32769).read_to_end(&mut data).map_err(|_| IO)?;
-    if data.len() > 32768 {
+    f.take(limit + 1).read_to_end(&mut data).map_err(|_| IO)?;
+    if data.len() as u64 > limit {
         return Err(PRIVATE);
     }
     Ok(data)
 }
-fn write(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut f = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -56,7 +60,7 @@ fn write(path: &Path, bytes: &[u8]) -> Result<()> {
         .and_then(|()| f.sync_all())
         .map_err(|_| IO)
 }
-fn hash(bytes: impl AsRef<[u8]>) -> String {
+pub(super) fn hash(bytes: impl AsRef<[u8]>) -> String {
     hex::encode(Sha256::digest(bytes.as_ref()))
 }
 impl Profile {
@@ -68,21 +72,11 @@ impl Profile {
             fingerprint,
         })
     }
-    pub fn load(dir: &Path) -> Result<Self> {
-        let file = dir.join("connection.json");
-        if !file.exists() {
-            return Err("no_connection");
-        }
-        let saved: Self = serde_json::from_slice(&private_file(&file)?).map_err(|_| IO)?;
-        if saved.fingerprint != hash(private_file(&saved.path)?) {
+    pub fn verify(&self) -> Result<()> {
+        if self.fingerprint != hash(private_file(&self.path)?) {
             return Err("profile_changed");
         }
-        Ok(saved)
-    }
-    pub fn save(&self, dir: &Path) -> Result<()> {
-        let tmp = dir.join(format!(".connection-{}", Uuid::new_v4()));
-        write(&tmp, &serde_json::to_vec(self).map_err(|_| IO)?)?;
-        fs::rename(tmp, dir.join("connection.json")).map_err(|_| IO)
+        Ok(())
     }
 }
 
@@ -102,11 +96,11 @@ pub fn ensure_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn choose(kind: &str, dir: &Path) -> Result<Profile> {
+pub fn choose(kind: &str, dir: &Path, registry: &Registry) -> Result<Profile> {
     let (title, ext, attached) = match kind {
         "attach" => ("실행 중인 ADE의 open.html 선택", "html", true),
         "local" => ("신뢰하는 ADE 설정 파일 선택", "json", false),
-        "folder" => return new_project(dir),
+        "folder" => return new_project(dir, registry),
         _ => return Err("invalid_selection"),
     };
     let path = FileDialog::new()
@@ -114,6 +108,10 @@ pub fn choose(kind: &str, dir: &Path) -> Result<Profile> {
         .add_filter("budeul ADE", &[ext])
         .pick_file()
         .ok_or("dismissed")?;
+    confirm_file(path, attached)
+}
+
+fn confirm_file(path: PathBuf, attached: bool) -> Result<Profile> {
     let profile = Profile::new(path, attached)?;
     if !attached {
         let ok=MessageDialog::new().set_level(MessageLevel::Warning)
@@ -127,7 +125,38 @@ pub fn choose(kind: &str, dir: &Path) -> Result<Profile> {
     Ok(profile)
 }
 
-fn new_project(dir: &Path) -> Result<Profile> {
+// Only inspect configurations made by the folder picker, and only after the
+// operator chooses that folder. Removing a bookmark must not fork its history.
+fn existing_project(dir: &Path, workspace: &Path) -> Result<Option<PathBuf>> {
+    let assignments = dir.join("assignments");
+    if !assignments.try_exists().map_err(|_| IO)? {
+        return Ok(None);
+    }
+    ensure_dir(&assignments)?;
+    let mut found = None;
+    for entry in fs::read_dir(assignments).map_err(|_| IO)? {
+        let entry = entry.map_err(|_| IO)?;
+        if !entry.file_type().map_err(|_| IO)?.is_dir()
+            || Uuid::parse_str(&entry.file_name().to_string_lossy()).is_err()
+        {
+            continue;
+        }
+        let path = entry.path().join("config.json");
+        if !path.try_exists().map_err(|_| IO)? {
+            continue;
+        }
+        let config: serde_json::Value =
+            serde_json::from_slice(&private_file(&path)?).map_err(|_| IO)?;
+        if config["workspace"].as_str().map(Path::new) == Some(workspace)
+            && found.replace(path).is_some()
+        {
+            return Err("multiple_assignments");
+        }
+    }
+    Ok(found)
+}
+
+fn new_project(dir: &Path, registry: &Registry) -> Result<Profile> {
     let workspace = FileDialog::new()
         .set_title("신뢰하는 프로젝트 폴더 선택")
         .pick_folder()
@@ -136,6 +165,12 @@ fn new_project(dir: &Path) -> Result<Profile> {
         .map_err(|_| IO)?;
     if workspace.parent().is_none() || dir.starts_with(&workspace) || workspace.starts_with(dir) {
         return Err("invalid_workspace");
+    }
+    if let Some(profile) = registry.for_folder(&workspace)? {
+        return Ok(profile.clone());
+    }
+    if let Some(path) = existing_project(dir, &workspace)? {
+        return confirm_file(path, false);
     }
     let access=MessageDialog::new().set_level(MessageLevel::Warning).set_title("Claude Code 접근 권한")
         .set_description(format!("{}\n\n신뢰하는 폴더만 사용하세요. 아래 선택은 실제 파일에 적용됩니다. Bash는 허용하지 않습니다. 다음 단계에서 계정 전용 모델 환경 JSON을 선택합니다.",workspace.display()))
@@ -204,4 +239,33 @@ fn new_project(dir: &Path) -> Result<Profile> {
         "listen":"127.0.0.1:0","claude_path":launcher,"model_env_file":model,"tools":tools,"allow_followups":true})
         .to_string().as_bytes())?;
     Profile::new(config, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removed_folder_bookmarks_require_approval_instead_of_a_second_assignment() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("demo");
+        assert!(existing_project(dir.path(), &work).unwrap().is_none());
+        let make = || {
+            let root = dir
+                .path()
+                .join("assignments")
+                .join(Uuid::new_v4().to_string());
+            ensure_dir(&root).unwrap();
+            let p = root.join("config.json");
+            write(&p, json!({"workspace":work}).to_string().as_bytes()).unwrap();
+            p
+        };
+        let path = make();
+        assert_eq!(existing_project(dir.path(), &work).unwrap(), Some(path));
+        make();
+        assert_eq!(
+            existing_project(dir.path(), &work),
+            Err("multiple_assignments")
+        );
+    }
 }

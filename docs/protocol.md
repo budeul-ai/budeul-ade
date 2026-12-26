@@ -6,6 +6,8 @@ budeul ADE serves stateless Streamable HTTP on `/mcp` through `rmcp`. The implem
 
 Both flows report the stable name `budeul-ade` in `serverInfo.name`. Clients can display `serverInfo.title` (budeul ADE) and the 32×32 PNG in `serverInfo.icons`. The icon is a self-contained data URI. Clients can ignore both display fields.
 
+The authenticated operator channel has a separate `identity` operation for local desktop bookmarks. It returns opaque working tree and controller scope values. They grant no access. The client only sends a saved session selection for a matching scope. This operation is absent from MCP tool discovery and does not affect headless clients.
+
 The service requires exactly one `Authorization: Bearer <credential>` header, a loopback Host, and no Origin or query string. It caps request bodies at 512 KiB, body reads at ten seconds, and simultaneous HTTP requests at sixteen. A native client may poll with backoff. Model and build execution run outside HTTP requests.
 
 ## Discover the assignment
