@@ -23,6 +23,14 @@ pub(super) fn dispatch(ade: &Ade, grant: &Grant, bytes: &[u8]) -> Result<Option<
     }
     db.admit(cfg, grant)?;
     let payload = match call.name.as_str() {
+        // Authenticate before the desktop sends a saved pin. A label and generation
+        // alone cannot distinguish two assignments or a controller handoff.
+        "identity" if call.arguments == json!({}) => {
+            use std::os::unix::fs::MetadataExt;
+            let root = std::fs::metadata(&cfg.workspace).map_err(|_| "workspace_unavailable")?;
+            let tree = crate::config::digest(format!("tree:{}:{}", root.dev(), root.ino()));
+            Some(json!({"scope":grant.view_scope(cfg)?,"tree":tree}).to_string())
+        }
         "state" => db.control_snapshot(cfg, &call.arguments)?,
         "withdraw" => {
             let args = &call.arguments;

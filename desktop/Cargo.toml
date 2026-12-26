@@ -36,3 +36,6 @@ strip = true
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[dev-dependencies]
+tempfile = "3"

@@ -12,6 +12,8 @@ Open the universal DMG and drag **budeul ADE** into Applications. The package in
 
 Use **Workspace → 작업 공간 연결** or **⌘O**.
 
+Recent workspaces appear first. Select one to return to its last explicitly selected session, even when another session has more recent activity. The view opens on the latest turn. An ended conversation remains available for reading. Use the pencil to set a local alias or remove an inactive bookmark. Removing a bookmark leaves the files and history intact.
+
 | Option | What happens |
 | --- | --- |
 | 프로젝트 폴더 열기 | Pick a trusted folder, choose read-only or edit access and select a private model environment JSON. The app creates an eight-hour local assignment and enables explicit follow-ups. |
@@ -20,7 +22,9 @@ Use **Workspace → 작업 공간 연결** or **⌘O**.
 
 Only use trusted projects and operator-controlled configurations. Selecting a configuration can execute its configured launcher. Choose the separate [model environment](linux.md#subscription-token) outside the project. A browser bearer, a Claude user home and a model environment JSON serve different purposes. Folder setup does not copy or persist a new model secret. It allows no Bash or independent test targets. Approve evidence files explicitly through a prepared configuration before the first turn.
 
-The app keeps a path, connection kind and SHA-256 fingerprint in its private application data directory. A changed connection file must be selected again. Folder-created assignments live under `~/Library/Application Support/ai.budeul.ade/assignments/<id>/`. For the same workspace, reopen its generated configuration instead of creating another assignment in the same working tree. The generated `client.token` is for authorized native MCP clients. Use the local MCP address displayed by **⌘O** and the [lease commands](linux.md#lease-commands) to manage its lifetime. A handoff fences the original connection. Restart the local listener or select a new valid console file to reconnect.
+The app stores local bookmarks in a private `workspaces.json` under `~/Library/Application Support/ai.budeul.ade/`. It imports the v0.1.1 `connection.json` once. Each bookmark records a file reference and fingerprint, a label, and a selection scoped to the verified assignment and operator. Prompts, answers and connection tickets stay out of this file. A changed connection file must be selected again. An older daemon without operator identity support can connect without restoring a saved selection.
+
+Folder-created assignments live under `assignments/<id>/` in that directory. The folder picker reuses a known working tree. Reopen the original configuration if the workspace has no bookmark. The generated `client.token` is for authorized native MCP clients. Use the local MCP address displayed by **⌘O** and the [lease commands](linux.md#lease-commands) to manage its lifetime. A handoff fences the original connection. Restart the local listener or select a new valid console file to reconnect.
 
 ## Operate sessions
 
@@ -40,6 +44,8 @@ Use a Mac with Apple command line tools, Rust, Node and npm. From the repository
 
 ```sh
 scripts/check-desktop.sh
+# Optional UI exercise with Python Playwright and Chrome
+python3 scripts/test-desktop-ui.py
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 scripts/package-macos.sh
 ```

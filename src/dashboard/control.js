@@ -85,6 +85,10 @@ async function api(name, args = {}) {
   if (!response.ok) throw Error(result.error || "server_error");
   return result;
 }
+function rememberSelection(id) {
+  if (snapshot.desktop) window.desktopSelection(id);
+  else sessionStorage.setItem("ade.selected", id);
+}
 function selectConversation(id) {
   selectedId = id;
   selectedTurn = null;
@@ -92,7 +96,7 @@ function selectConversation(id) {
   filter = "all";
   panel = "changes";
   $("query").value = "";
-  sessionStorage.setItem("ade.selected", id);
+  rememberSelection(id);
   document.body.classList.remove("mobile-review", "expanded", "menu");
 }
 function currentJob() {
@@ -437,10 +441,13 @@ document.addEventListener("click", (e) => {
     draft.oninput();
     draft.focus();
   }
-  if (target?.dataset.session) sessionStorage.setItem("ade.selected", target.dataset.session);
+  if (target?.dataset.session) {
+    rememberSelection(target.dataset.session);
+    if (snapshot.desktop && !locked) refresh(true);
+  }
 });
-function beginPolling() {
-  refresh(true);
+function beginPolling(initial = true) {
+  if (initial) refresh(true);
   setInterval(() => {
     if (!document.hidden && !locked && !expired) refresh();
   }, 900);

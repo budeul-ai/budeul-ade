@@ -155,6 +155,18 @@ pub struct Grant {
     proof: String,
 }
 
+impl Grant {
+    /// An equality hint for a private operator view. It never authorizes a request.
+    pub fn view_scope(&self, cfg: &Config) -> Result<String> {
+        Ok(digest(format!(
+            "view:{}:{}:{}",
+            cfg.binding()?,
+            self.epoch,
+            self.proof
+        )))
+    }
+}
+
 impl Lease {
     /// Only an explicit local operator launch can create the separate browser capability.
     pub fn operator_grant(&self) -> Grant {
