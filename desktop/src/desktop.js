@@ -6,6 +6,7 @@ let pollingStarted = false;
 const invoke = window.__TAURI__.core.invoke;
 const workspaceErrors = {
   no_connection: "",
+  dismissed: "요청이 만료되었거나 취소되었습니다.",
   stale_connection: "다른 작업 공간으로 전환되었습니다.",
   connection_busy: "다른 연결 작업이 진행 중입니다.",
   registry_unavailable: "저장된 작업 공간 목록을 읽지 못했습니다.",
@@ -14,6 +15,7 @@ const workspaceErrors = {
   workspace_connected: "연결을 끊은 후에 목록에서 제거할 수 있습니다.",
   invalid_alias: "별칭은 60자 이내로 입력하세요.",
   profile_unavailable: "이전 연결 파일을 찾을 수 없습니다. 작업 공간을 다시 선택하세요.",
+  launcher_changed: "실행 파일이 변경되었습니다. 권한과 실행 파일을 다시 확인하세요.",
   profile_changed: "설정이 변경되었습니다. 내용을 확인한 뒤 다시 선택하세요.",
   private_file_required: "현재 사용자만 읽고 쓸 수 있는 일반 파일을 선택하세요 (0600).",
   invalid_connection: "ADE에서 만든 open.html 파일이 아닙니다.",
@@ -257,7 +259,7 @@ async function openConnection(kind, key = null){
   showError("no_connection");
   picker.querySelectorAll("button").forEach(b=>b.disabled=true);
   try {
-    const next=await invoke("connect",{kind,key});
+    const next=await invoke("connect",{kind,key,approval: approvalChannel()});
     mountWorkspace(next);
     picker.close();
     if(!pollingStarted){
@@ -267,6 +269,7 @@ async function openConnection(kind, key = null){
   }catch(error){
     if(String(error)!=="dismissed")showError(String(error));
   }finally{
+    if (approvalSheet.open) approvalSheet.close();
     connecting=false;
     picker.querySelectorAll("button").forEach(b=>b.disabled=false);
     if(!connection)showConnection();

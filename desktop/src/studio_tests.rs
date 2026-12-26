@@ -385,3 +385,50 @@ fn live_stonetread_switch() {
     );
     studio.shutdown();
 }
+
+#[test]
+#[ignore = "requires the offline daemon binary"]
+fn changed_configuration_cannot_launch_under_a_previous_approval() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let profile = setup(dir, "a");
+    let expected = profile.approval().unwrap();
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&profile.path).unwrap()).unwrap();
+    cfg["tools"] = json!("edit");
+    fs::write(&profile.path, serde_json::to_vec(&cfg).unwrap()).unwrap();
+    assert_eq!(profile.verify(), Err("profile_changed"));
+    let rejected = Command::new(binary())
+        .arg("serve")
+        .arg("--config")
+        .arg(&profile.path)
+        .args(["--desktop-pipe", "--approved-profile", &expected])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("profile_changed"));
+    assert!(!dir.join("a/data/sessions.sqlite3").exists());
+}
+
+#[test]
+fn replacing_a_launcher_invalidates_the_review_even_with_the_same_config() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let path = dir.join("config.json");
+    let cli = dir.join("launcher");
+    write(&cli, b"first").unwrap();
+    write(
+        &path,
+        json!({"workspace":dir,"claude_path":cli})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    let original = Profile::new(path.clone(), false).unwrap();
+    write(&dir.join("other"), b"other").unwrap();
+    fs::rename(dir.join("other"), cli).unwrap();
+    assert_eq!(original.verify(), Err("launcher_changed"));
+    assert_ne!(
+        original.approval().unwrap(),
+        Profile::new(path, false).unwrap().approval().unwrap()
+    );
+}

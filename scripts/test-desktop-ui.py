@@ -22,7 +22,7 @@ const snapshotFor = key => {
   return {sessions, workspace:key, generation:1, revision:"initial", access:"read",
       at:Math.floor(Date.now()/1000),quarantined:false};
 };
-window.__TAURI__ = {core:{invoke: async (name, args={}) => {
+window.__TAURI__ = {core:{Channel:class {},invoke: async (name, args={}) => {
   fake.calls.push([name,args]);
   if(name==="workspaces") return fake.entries;
   if(name==="disconnect"){
@@ -34,7 +34,21 @@ window.__TAURI__ = {core:{invoke: async (name, args={}) => {
     else fake.entries.find(e=>e.key===args.key).name=args.alias;
     return;
   }
+  if(name==="answer_approval"){
+    if(args.id!=="one-shot") throw "dismissed";
+    fake.answer=args.choice;
+    fake.dismiss("dismissed");
+    return;
+  }
   if(name==="connect"){
+    if(args.kind==="local") return new Promise((resolve,reject)=>{
+      fake.dismiss=reject;
+      args.approval.onmessage({id:"one-shot",prompt:{
+        title:"이 설정으로 ADE를 실행할까요?",
+        details:"작업 공간  <Example>\\n접근 권한  읽기 전용",
+        action:"읽기 전용으로 열기"
+      }});
+    });
     const key=args.key||read("active")||"demo";
     if(fake.fail===key) throw "offline";
     save("active",key);
@@ -71,6 +85,16 @@ def verify(browser, width):
     page.reload()
     expect(title).to_have_text("Kanban")
     page.click("#chooseWorkspace")
+    page.click('[data-source="local"]')
+    sheet = page.locator("#approvalSheet")
+    expect(sheet).to_be_visible()
+    expect(sheet.locator("dd")).to_have_count(2)
+    expect(sheet).to_contain_text("<Example>")
+    expect(sheet.locator('[data-reply="cancel"]')).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(sheet).not_to_be_visible()
+    page.wait_for_function("fake.answer==='cancel'")
+    expect(title).to_have_text("Kanban")
     entries = page.locator(".recent-entry")
     expect(entries).to_have_count(2)
     assert not page.locator("#recentList stonetread").count()

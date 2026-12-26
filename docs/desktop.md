@@ -26,6 +26,12 @@ The app stores local bookmarks in a private `workspaces.json` under `~/Library/A
 
 Folder-created assignments live under `assignments/<id>/` in that directory. The folder picker reuses a known working tree. Reopen the original configuration if the workspace has no bookmark. The generated `client.token` is for authorized native MCP clients. Use the local MCP address displayed by **⌘O** and the [lease commands](linux.md#lease-commands) to manage its lifetime. A handoff fences the original connection. Restart the local listener or select a new valid console file to reconnect.
 
+## Confirm access
+
+The system file picker belongs to the main window. ADE displays the workspace, launcher name, access level and test counts in that window before launching a new local configuration. Review the configuration yourself, including the full executable path. The display deliberately omits private paths and model settings. Cancelling, closing the window or letting the request expire discards the pending choice.
+
+On the first use of a v0.1.1 local bookmark, confirm the executable once. Unchanged approvals are reused. Changes to the selected configuration, resolved working tree or executable require a new review. The bundled daemon checks the reviewed configuration and executable identity before opening a listener. A changed policy cannot override the existing assignment binding.
+
 ## Operate sessions
 
 - **⌘N** opens a new conversation. **⌘K** finds a session. **⌘⇧D** toggles the review pane.

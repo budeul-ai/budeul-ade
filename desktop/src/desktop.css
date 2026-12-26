@@ -36,3 +36,13 @@ body.hide-sidebar header .toolbar{padding-left:88px}
 .recent-entry b{font-size:14px;font-weight:570}
 #editWorkspace .dialog-actions{display:flex;align-items:center;gap:6px;margin:12px 0}
 #editWorkspace button{padding:7px 11px}
+#approvalSheet{width:min(460px,92vw)}
+#approvalSheet .approval-mark{display:flex;align-items:center;gap:8px;color:var(--accent);font-weight:600;margin-bottom:14px}
+#approvalSheet dl{margin:18px 0 12px;padding:4px 14px;background:var(--box);border-radius:10px}
+#approvalSheet dl>div{display:flex;align-items:baseline;gap:12px;padding:9px 0}
+#approvalSheet dl>div+div{border-top:1px solid var(--line)}
+#approvalSheet dt{flex:none;color:var(--mute)}
+#approvalSheet dd{margin:0 0 0 auto;overflow-wrap:anywhere;white-space:pre-wrap;text-align:right;color:var(--ink)}
+#approvalSheet button{padding:8px 13px}
+#approvalSheet [data-reply=edit]{color:var(--warn)}
+#approvalSheet #approvalNote{font-size:12px}

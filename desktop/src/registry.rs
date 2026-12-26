@@ -109,6 +109,12 @@ impl Registry {
     pub fn summaries(&self) -> Vec<Value> {
         self.entries.iter().map(Entry::summary).collect()
     }
+    pub fn by_path(&self, path: &Path) -> Option<&Profile> {
+        self.entries
+            .iter()
+            .find(|e| e.profile.path == path)
+            .map(|e| &e.profile)
+    }
     pub fn get(&self, key: Option<&str>) -> Result<&Entry> {
         let id = key.or(self.active.as_deref()).ok_or("no_connection")?;
         self.entries
@@ -226,7 +232,7 @@ mod tests {
         let root = dir.join(name);
         fs::create_dir(&root).unwrap();
         let path = root.join("config.json");
-        write(&path, b"secret canary").unwrap();
+        write(&path,json!({"workspace":root,"claude_path":std::env::current_exe().unwrap(),"canary":"secret canary"}).to_string().as_bytes()).unwrap();
         let m = fs::metadata(root).unwrap();
         (
             Profile::new(path, false).unwrap(),

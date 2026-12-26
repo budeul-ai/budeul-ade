@@ -1,10 +1,14 @@
 //! Native desktop shell. Only the local bundled page can issue these IPC commands.
+mod approval;
 mod connection;
+#[path = "../../src/desktop_approval.rs"]
+mod desktop_approval;
+mod dialogs;
 mod profile;
 mod registry;
+mod review;
 mod studio;
 
-use profile::private_file;
 use serde_json::Value;
 use std::path::PathBuf;
 use studio::Studio;
@@ -51,19 +55,19 @@ async fn disconnect(app: AppHandle, key: String, instance: String) -> Result<()>
 }
 
 #[tauri::command]
-async fn connect(app: AppHandle, kind: String, key: Option<String>) -> Result<Value> {
+async fn connect(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    approval: tauri::ipc::Channel<Value>,
+    kind: String,
+    key: Option<String>,
+) -> Result<Value> {
     tauri::async_runtime::spawn_blocking(move || {
         let dir = data_dir(&app)?;
+        let dialogs = dialogs::Dialogs(window, approval);
         app.state::<Studio>()
             .connect(&dir, &connection::bundled_program()?, |saved| {
-                match kind.as_str() {
-                    "resume" => Ok(saved.get(None)?.profile.clone()),
-                    "recent" => Ok(saved
-                        .get(Some(key.as_deref().ok_or("no_connection")?))?
-                        .profile
-                        .clone()),
-                    _ => profile::choose(&kind, &dir, saved),
-                }
+                profile::choose(&dialogs, &kind, key.as_deref(), &dir, saved)
             })
     })
     .await
@@ -75,6 +79,14 @@ async fn operation(app: AppHandle, id: String, name: String, args: Value) -> Res
     tauri::async_runtime::spawn_blocking(move || app.state::<Studio>().operation(&id, &name, args))
         .await
         .map_err(|_| "offline")?
+}
+
+#[tauri::command]
+fn answer_approval(window: tauri::WebviewWindow, id: String, choice: String) -> Result<()> {
+    if window.label() != "main" {
+        return Err("dismissed");
+    }
+    window.state::<approval::Approvals>().answer(&id, choice)
 }
 
 fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
@@ -98,8 +110,10 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 fn main() {
     tauri::Builder::default()
         .manage(Studio::default())
+        .manage(approval::Approvals::default())
         .invoke_handler(tauri::generate_handler![
             connect,
+            answer_approval,
             disconnect,
             operation,
             workspaces,
@@ -122,6 +136,14 @@ fn main() {
             let _ = window.set_focus();
             let _ = window.eval(format!("window.desktopAction?.('{cmd}')"));
         })
+        .on_window_event(|window, event| {
+            if matches!(
+                event,
+                tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+            ) {
+                window.state::<approval::Approvals>().cancel();
+            }
+        })
         .setup(|app| {
             WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
                 .on_navigation(|url| url.scheme() == "tauri" && url.host_str() == Some("localhost"))
@@ -132,6 +154,7 @@ fn main() {
         .expect("desktop startup failed")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                app.state::<approval::Approvals>().cancel();
                 app.state::<Studio>().shutdown();
             }
         });
