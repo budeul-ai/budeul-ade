@@ -19,8 +19,8 @@ use axum::{
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, ListToolsResult,
-        PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+        CallToolRequestParams, CallToolResponse, CallToolResult, Icon, Implementation,
+        ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
     },
     service::RequestContext,
     transport::streamable_http_server::{
@@ -101,8 +101,14 @@ impl Ade {
 
 impl ServerHandler for Ade {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("budeul-ade", env!("CARGO_PKG_VERSION")))
+        let icon = Icon::new(include_str!("dashboard/ade-32.uri"))
+            .with_mime_type("image/png")
+            .with_sizes(vec!["32x32".into()]);
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(
+            Implementation::new("budeul-ade", env!("CARGO_PKG_VERSION"))
+                .with_title("budeul ADE")
+                .with_icons(vec![icon]),
+        )
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {

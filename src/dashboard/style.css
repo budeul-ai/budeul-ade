@@ -1,4 +1,4 @@
-/* Shared budeul symbol, Browser greens and Navigator's cool neutral surfaces. */
+/* ADE mark, Browser greens and Navigator's cool neutral surfaces. */
 :root {
   color-scheme: dark;
   --brand:#03c75a; --accent:#79e5be; --active:#41d699; --tint:#19352d; --selected:#203b33;
@@ -44,6 +44,7 @@ header,footer,.brand,.toolbar,.crumb,.heading,.bar,.tabs,.filters,.search,.turn-
 header,footer{grid-column:1/-1;background:var(--top);user-select:none}
 header{border-bottom:1px solid var(--line);gap:0}
 .brand{width:var(--sidebar);height:100%;padding:0 19px;border-right:1px solid var(--line);gap:8px}
+.brand>svg{width:25px;height:25px}
 .brand b{font-size:19px;letter-spacing:-.8px;font-weight:690}
 .brand span{font-size:10px;letter-spacing:.75px;font-weight:650;color:var(--mute);border:1px solid var(--edge);border-radius:5px;padding:1px 5px}
 .toolbar{flex:1;padding:0 13px;gap:6px}

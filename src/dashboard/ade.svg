@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128" aria-hidden="true">
+  <title>budeul ADE</title>
+  <defs>
+    <linearGradient id="ade-tile" x1="0" y1="0" x2=".85" y2="1">
+      <stop stop-color="#10573f"/>
+      <stop offset=".62" stop-color="#07382e"/>
+      <stop offset="1" stop-color="#04281f"/>
+    </linearGradient>
+    <linearGradient id="ade-leaf" x1=".25" y1="1" x2=".75" y2="0">
+      <stop stop-color="#03c75a"/>
+      <stop offset="1" stop-color="#69f9a7"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="126" height="126" rx="33" fill="url(#ade-tile)" stroke="#fff" stroke-opacity=".18" stroke-width="2"/>
+  <path d="m42 42-22 22 22 22m44-44 22 22-22 22" fill="none" stroke="#f1fff8" stroke-width="12" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M80 19 74 70 48 109 54 58Z" fill="url(#ade-leaf)"/>
+  <path d="M80 19 64 64 48 109 54 58Z" fill="#03c75a"/>
+</svg>

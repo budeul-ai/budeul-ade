@@ -14,6 +14,17 @@ from smoke import connect, finish
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def check_icon(page):
+    href = page.locator('link[rel="icon"]').get_attribute("href")
+    assert href == (ROOT / "src/dashboard/ade-32.uri").read_text()
+    assert page.evaluate("""async src => {
+        const icon = new Image();
+        icon.src = src;
+        await icon.decode();
+        return [icon.naturalWidth, icon.naturalHeight];
+    }""", href) == [32, 32]
+
+
 def check(browser, url, width):
     page = browser.new_page(viewport={"width": width, "height": 840}, reduced_motion="reduce")
     page.set_default_timeout(3500)
@@ -23,6 +34,11 @@ def check(browser, url, width):
         "request", lambda request: errors.append("unexpected request") if request.url != url else None
     )
     page.goto(url)
+    check_icon(page)
+    mark = page.locator(".brand > svg")
+    assert mark.count() == 1 and mark.is_visible()
+    box = mark.bounding_box()
+    assert box["width"] == box["height"] == 25
     mobile = width <= 820
     nav = "#mobileTabs" if mobile else "#reviewTabs"
     assert page.locator(".agent").is_visible()
@@ -161,6 +177,7 @@ def check_operator(browser, root):
         assert listener.stdout.readline().startswith("listening on http://127.0.0.1:")
         page.goto((ui / "open.html").as_uri())
         page.locator(".starting").wait_for()
+        check_icon(page)
         assert "#" not in page.url
         page.route("**/api", drop_first_reply)
         page.click("#newSession")
@@ -216,6 +233,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as driver:
         demo = Path(tmp) / "view"
         subprocess.run(["python3", ROOT / "scripts/smoke.py", "--dashboard", demo], check=True)
+        assert (ROOT / "src/dashboard/ade.svg").read_text() in (demo / "index.html").read_text()
         browser = driver.chromium.launch(channel="chrome", headless=True)
         try:
             for width in (1440, 1280, 1130, 1024, 834, 768, 390, 320):

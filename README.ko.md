@@ -1,6 +1,18 @@
-# Budeul ADE
+<div align="center">
 
-에이전트가 준비된 작업 공간에서 Claude Code 대화를 열고, 지시를 보내고, 진행 상태와 결과를 확인하는 MCP 서버입니다. 서버를 재시작해도 별도 감독 프로세스가 실행 중인 턴을 추적합니다.
+<img src="src/dashboard/ade.svg" alt="" width="80" height="80">
+
+# budeul ADE
+
+**MCP로 Claude Code 세션을 열고, 진행 상황을 확인하고, 대화를 이어 가세요.**
+
+[다운로드](https://github.com/budeul-ai/budeul-ade/releases/latest) · [macOS](docs/desktop.md) · [Linux](docs/linux.md) · [MCP 안내](docs/protocol.md) · [English](README.md)
+
+</div>
+
+budeul ADE는 에이전트가 준비된 작업 공간에서 Claude Code를 제어할 수 있게 해 주는 MCP 서버입니다. 연결이 끊기면 같은 요청 ID로 원래 작업을 찾을 수 있습니다. 서버를 재시작해도 별도 감독 프로세스가 실행 중인 턴을 추적합니다.
+
+[![오프라인 예제에서 Claude Code의 세션과 최종 답변, Rust 파일 두 개의 변경 내역을 함께 확인하는 화면](docs/images/dashboard.png)](#세션을-확인하고-이어받기)
 
 ## macOS 데스크톱 앱과 Linux 헤드리스 실행
 
@@ -116,4 +128,4 @@ python3 examples/stonetread/run.py --terra --model-env "$HOME/ade-private/model.
 
 ## 라이선스
 
-Budeul ADE에는 [Apache License 2.0](LICENSE)을 적용합니다. Claude Code는 자체 이용 조건에 따라 별도로 설치합니다.
+budeul ADE에는 [Apache License 2.0](LICENSE)을 적용합니다. Claude Code는 자체 이용 조건에 따라 별도로 설치합니다.
