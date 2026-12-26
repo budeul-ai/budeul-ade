@@ -2,29 +2,18 @@
 mod connection;
 mod profile;
 mod registry;
+mod studio;
 
-use connection::Connection;
 use profile::private_file;
-use registry::Registry;
-use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Mutex};
+use serde_json::Value;
+use std::path::PathBuf;
+use studio::Studio;
 use tauri::{
     AppHandle, Manager, WebviewWindowBuilder,
     menu::{Menu, MenuItemBuilder, SubmenuBuilder},
 };
-use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, &'static str>;
-struct Session {
-    id: String,
-    key: String,
-    last_selection: u64,
-    profile: profile::Profile,
-    link: Connection,
-}
-#[derive(Default)]
-struct Studio(Mutex<Option<Session>>);
-
 fn data_dir(app: &AppHandle) -> Result<PathBuf> {
     let dir = app
         .path()
@@ -34,103 +23,48 @@ fn data_dir(app: &AppHandle) -> Result<PathBuf> {
     Ok(dir)
 }
 
-impl Session {
-    fn info(&self, state: Value) -> Value {
-        json!({"id":self.id,"key":self.key,"attached":self.profile.attached,"mcp":self.link.endpoint(),"initial":state})
-    }
-}
-
 #[tauri::command]
 fn workspaces(app: AppHandle) -> Result<Vec<Value>> {
-    let studio = app.state::<Studio>();
-    let _guard = studio.0.lock().map_err(|_| "offline")?;
-    Ok(Registry::load(&data_dir(&app)?)?.summaries())
+    app.state::<Studio>().list(&data_dir(&app)?)
 }
 
 #[tauri::command]
 fn edit_workspace(app: AppHandle, key: String, alias: Option<String>) -> Result<()> {
-    let dir = data_dir(&app)?;
-    let studio = app.state::<Studio>();
-    let guard = studio.0.lock().map_err(|_| "offline")?;
-    let mut list = Registry::load(&dir)?;
-    if let Some(name) = alias {
-        list.rename(&key, &name)?;
-    } else {
-        if guard.as_ref().is_some_and(|a| a.key == key) {
-            return Err("workspace_connected");
-        }
-        list.forget(&key);
-    }
-    list.save(&dir)
+    app.state::<Studio>()
+        .edit(&data_dir(&app)?, &key, alias.as_deref())
 }
 
 #[tauri::command]
 fn remember_selection(app: AppHandle, id: String, session_id: String, sequence: u64) -> Result<()> {
-    let dir = data_dir(&app)?;
-    let studio = app.state::<Studio>();
-    let mut guard = studio.0.lock().map_err(|_| "offline")?;
-    let session = guard
-        .as_mut()
-        .filter(|s| s.id == id)
-        .ok_or("stale_connection")?;
-    if sequence <= session.last_selection {
-        return Ok(());
-    }
-    let mut list = Registry::load(&dir)?;
-    list.select(&session.key, session_id)?;
-    list.save(&dir)?;
-    session.last_selection = sequence;
-    Ok(())
+    app.state::<Studio>()
+        .remember(&data_dir(&app)?, &id, session_id, sequence)
+}
+
+#[tauri::command]
+async fn disconnect(app: AppHandle, key: String, instance: String) -> Result<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Studio>()
+            .disconnect(&data_dir(&app)?, &key, &instance)
+    })
+    .await
+    .map_err(|_| "offline")?
 }
 
 #[tauri::command]
 async fn connect(app: AppHandle, kind: String, key: Option<String>) -> Result<Value> {
     tauri::async_runtime::spawn_blocking(move || {
         let dir = data_dir(&app)?;
-        let studio = app.state::<Studio>();
-        let saved = Registry::load(&dir)?;
-        let profile = match kind.as_str() {
-            "resume" => saved.get(None)?.profile.clone(),
-            "recent" => saved
-                .get(Some(key.as_deref().ok_or("no_connection")?))?
-                .profile
-                .clone(),
-            _ => profile::choose(&kind, &dir, &saved)?,
-        };
-        profile.verify()?;
-        let mut guard = studio.0.lock().map_err(|_| "offline")?;
-        let mut list = Registry::load(&dir)?;
-        if let Some(session) = guard.as_mut()
-            && session.profile == profile
-            && let Ok(Some(identity)) = session.link.identity()
-        {
-            let selected = list.pin(&profile, Some(&identity));
-            let state = session.link.call("state", json!({"session_id":selected}))?;
-            if state["sessions"].is_array() {
-                session.last_selection = 0;
-                return Ok(session.info(state));
-            }
-        }
-        let mut link = if profile.attached {
-            Connection::attach(&profile.path)?
-        } else {
-            Connection::start(&connection::bundled_program()?, &profile.path)?
-        };
-        let identity = link.identity()?;
-        let selected = list.pin(&profile, identity.as_ref());
-        let state = link.call("state", json!({"session_id":selected,"revision":null}))?;
-        let key = list.activate(profile.clone(), identity, &state)?;
-        list.save(&dir)?;
-        let connected = Session {
-            id: Uuid::new_v4().to_string(),
-            key,
-            last_selection: 0,
-            profile,
-            link,
-        };
-        let info = connected.info(state);
-        *guard = Some(connected);
-        Ok(info)
+        app.state::<Studio>()
+            .connect(&dir, &connection::bundled_program()?, |saved| {
+                match kind.as_str() {
+                    "resume" => Ok(saved.get(None)?.profile.clone()),
+                    "recent" => Ok(saved
+                        .get(Some(key.as_deref().ok_or("no_connection")?))?
+                        .profile
+                        .clone()),
+                    _ => profile::choose(&kind, &dir, saved),
+                }
+            })
     })
     .await
     .map_err(|_| "offline")?
@@ -138,18 +72,9 @@ async fn connect(app: AppHandle, kind: String, key: Option<String>) -> Result<Va
 
 #[tauri::command]
 async fn operation(app: AppHandle, id: String, name: String, args: Value) -> Result<Value> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let studio = app.state::<Studio>();
-        let mut guard = studio.0.lock().map_err(|_| "offline")?;
-        let session = guard.as_mut().ok_or("no_connection")?;
-        // A stale UI request must never reach a newly selected assignment.
-        if session.id != id {
-            return Err("profile_changed");
-        }
-        session.link.call(&name, args)
-    })
-    .await
-    .map_err(|_| "offline")?
+    tauri::async_runtime::spawn_blocking(move || app.state::<Studio>().operation(&id, &name, args))
+        .await
+        .map_err(|_| "offline")?
 }
 
 fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
@@ -175,6 +100,7 @@ fn main() {
         .manage(Studio::default())
         .invoke_handler(tauri::generate_handler![
             connect,
+            disconnect,
             operation,
             workspaces,
             edit_workspace,
@@ -205,10 +131,8 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("desktop startup failed")
         .run(|app, event| {
-            if let tauri::RunEvent::Exit = event
-                && let Ok(mut active) = app.state::<Studio>().0.lock()
-            {
-                active.take();
+            if let tauri::RunEvent::Exit = event {
+                app.state::<Studio>().shutdown();
             }
         });
 }

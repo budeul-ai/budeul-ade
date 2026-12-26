@@ -167,6 +167,7 @@ impl Connection {
                 | "session_open"
                 | "session_close"
                 | "turn_start"
+                | "turn_read"
                 | "turn_cancel"
                 | "turn_followup"
                 | "withdraw"

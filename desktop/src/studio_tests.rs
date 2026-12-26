@@ -1,0 +1,387 @@
+//! Real bundled transport with disposable files. Kept out of default cargo test.
+use super::*;
+use crate::profile::write;
+use std::{fs, path::PathBuf, process::Command, time::Duration};
+
+fn binary() -> PathBuf {
+    std::env::var_os("ADE_TEST_BINARY").unwrap().into()
+}
+
+fn setup(dir: &Path, name: &str) -> Profile {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let root = dir.join(name);
+    assert!(
+        Command::new("python3")
+            .arg(repo.join("scripts/workspace.py"))
+            .arg("init")
+            .arg(&root)
+            .arg(repo.join("fixtures/claude.py"))
+            .arg("--ephemeral-port")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let config = root.join("config.json");
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    cfg["allow_followups"] = json!(true);
+    cfg["workspace_label"] = json!("Same name");
+    fs::write(&config, serde_json::to_vec(&cfg).unwrap()).unwrap();
+    Profile::new(config, false).unwrap()
+}
+
+fn call(url: &str, token: &str, tool: &str, arguments: Value) -> Value {
+    let body = json!({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":tool,"arguments":arguments}});
+    let reply: Value = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(7))
+        .build()
+        .unwrap()
+        .post(url)
+        .bearer_auth(token.trim())
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-11-25")
+        .json(&body)
+        .send()
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    reply["result"]["structuredContent"].clone()
+}
+
+fn text<'a>(view: &'a Value, field: &str) -> &'a str {
+    view[field].as_str().unwrap()
+}
+
+#[test]
+#[ignore = "requires the offline daemon binary"]
+fn background_mcp_survives_switch_and_stale_views_are_fenced() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let studio = Studio::default();
+    let a = setup(dir, "a");
+    let b = setup(dir, "b");
+    let first = studio.connect(dir, &binary(), |_| Ok(a.clone())).unwrap();
+    let url = text(&first, "mcp");
+    let token = fs::read_to_string(dir.join("a/client.token")).unwrap();
+    let api = |tool: &str, args: Value| call(url, &token, tool, args);
+    let open = api("session_open", json!({"request_id":"open"}));
+    let sid = &open["session_id"];
+    let aid = text(&first, "id");
+    studio
+        .remember(dir, aid, sid.as_str().unwrap().into(), 2)
+        .unwrap();
+    studio
+        .remember(dir, aid, Uuid::new_v4().to_string(), 1)
+        .unwrap();
+    let args = json!({"session_id":sid,"request_id":"one","prompt":"wait"});
+    let started = api("turn_start", args.clone());
+    let work = dir.join("a/work");
+    for _ in 0..200 {
+        if work.join("pids").exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(work.join("pids").exists());
+    let other = studio.connect(dir, &binary(), |_| Ok(b.clone())).unwrap();
+    assert_ne!(first["mcp"], other["mcp"]);
+    assert_eq!(other["initial"]["sessions"], json!([]));
+    assert_eq!(
+        studio.operation(aid, "session_close", json!({"session_id":sid})),
+        Err("stale_connection")
+    );
+    let read = |key: &str| {
+        api(
+            "turn_read",
+            json!({"session_id":sid,"request_id":key,"view":"status","wait_ms":50}),
+        )
+    };
+    assert_eq!(read("one")["status"], "running");
+    assert_eq!(api("turn_start", args)["turn_id"], started["turn_id"]);
+    let follow = api(
+        "turn_followup",
+        json!({"session_id":sid,"request_id":"follow","turn_id":started["turn_id"],"action":"queue","prompt":"next"}),
+    );
+    assert_eq!(follow["delivery"], "pending");
+    write(&work.join("release"), b"").unwrap();
+    for _ in 0..140 {
+        if read("one")["status"] == "succeeded" {
+            break;
+        }
+    }
+    for _ in 0..140 {
+        if read("follow")["status"] == "succeeded" {
+            break;
+        }
+    }
+    assert_eq!(read("follow")["status"], "succeeded");
+    assert_eq!(
+        fs::read_to_string(work.join("launches"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    let returned = studio.connect(dir, &binary(), |_| Ok(a.clone())).unwrap();
+    assert_eq!(first["instance"], returned["instance"]);
+    assert_ne!(first["id"], returned["id"]);
+    assert_eq!(first["mcp"], returned["mcp"]);
+    assert_eq!(returned["initial"]["sessions"][0]["id"], *sid);
+    assert_eq!(
+        returned["initial"]["sessions"][0]["turns"][0]["output"]["answer"],
+        "wait -> next"
+    );
+    assert_eq!(
+        studio.remember(dir, aid, sid.as_str().unwrap().into(), 3),
+        Err("stale_connection")
+    );
+    assert_eq!(
+        studio.operation(aid, "state", json!({})),
+        Err("stale_connection")
+    );
+    assert_eq!(studio.list(dir).unwrap().len(), 2);
+    assert_eq!(
+        studio.disconnect(dir, text(&other, "key"), "obsolete"),
+        Err("stale_connection")
+    );
+    studio
+        .disconnect(dir, text(&other, "key"), text(&other, "instance"))
+        .unwrap();
+    assert_eq!(
+        api("session_list", json!({}))["sessions"][0]["session_id"],
+        *sid
+    );
+    studio.edit(dir, text(&other, "key"), None).unwrap();
+    assert!(dir.join("b/data/sessions.sqlite3").is_file());
+    studio
+        .disconnect(dir, text(&first, "key"), text(&first, "instance"))
+        .unwrap();
+    assert!(Registry::load(dir).unwrap().get(None).is_err());
+    assert!(studio.state().unwrap().links.is_empty());
+}
+
+#[test]
+#[ignore = "requires the offline daemon binary"]
+fn failed_switch_preserves_active_view_and_rejects_duplicate_tree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let studio = Studio::default();
+    let a = setup(dir, "a");
+    let first = studio.connect(dir, &binary(), |_| Ok(a.clone())).unwrap();
+    let b = setup(dir, "b");
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&b.path).unwrap()).unwrap();
+    cfg["workspace"] = json!(dir.join("a/work"));
+    fs::write(&b.path, serde_json::to_vec(&cfg).unwrap()).unwrap();
+    assert_eq!(
+        studio.connect(dir, &binary(), |_| Ok(b.clone())),
+        Err("profile_changed")
+    );
+    let b = Profile::new(b.path, false).unwrap();
+    assert_eq!(
+        studio.connect(dir, &binary(), |_| Ok(b)),
+        Err("workspace_connected")
+    );
+    assert!(
+        studio
+            .operation(text(&first, "id"), "state", json!({}))
+            .is_ok()
+    );
+    assert_eq!(studio.list(dir).unwrap().len(), 1);
+    studio.shutdown();
+    assert!(studio.state().unwrap().links.is_empty());
+}
+
+#[test]
+#[ignore = "requires the offline daemon binary"]
+fn cancelling_a_hidden_workspace_does_not_touch_the_visible_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let studio = Studio::default();
+    let a = setup(dir, "a");
+    let b = setup(dir, "b");
+    let first = studio.connect(dir, &binary(), |_| Ok(a)).unwrap();
+    let token = fs::read_to_string(dir.join("a/client.token")).unwrap();
+    let api = |tool: &str, args: Value| call(text(&first, "mcp"), &token, tool, args);
+    let sid = api("session_open", json!({"request_id":"open"}))["session_id"].clone();
+    let job = api(
+        "turn_start",
+        json!({"request_id":"cancel-this","session_id":sid,"prompt":"wait"}),
+    );
+    for _ in 0..200 {
+        if dir.join("a/work/pids").exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(dir.join("a/work/pids").exists());
+    let visible = studio.connect(dir, &binary(), |_| Ok(b)).unwrap();
+    let args = json!({"session_id":sid,"turn_id":job["turn_id"]});
+    api("turn_cancel", args);
+    let mut cancelled = false;
+    for _ in 0..140 {
+        let data = api(
+            "turn_read",
+            json!({"session_id":sid,"turn_id":job["turn_id"],"view":"status","wait_ms":75}),
+        );
+        if data["status"] == "cancelled" {
+            cancelled = true;
+            break;
+        }
+    }
+    assert!(cancelled);
+    let state = studio
+        .operation(text(&visible, "id"), "state", json!({}))
+        .unwrap();
+    assert_eq!(state["sessions"], json!([]));
+    assert!(!dir.join("b/work/launches").exists());
+    studio.shutdown();
+}
+
+/// Uses an isolated working tree and the same native connection manager as Tauri.
+/// Requires an explicit opt-in, even when running cargo test --all-features.
+#[cfg(feature = "live-qa")]
+#[test]
+#[ignore = "paid model and Claude Code calls. See examples/stonetread/README.md"]
+fn live_stonetread_switch() {
+    use std::{env, process::Stdio, time::Instant};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let studio = Studio::default();
+    let config = setup(dir, "a").path;
+    let b = setup(dir, "b");
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    cfg["tools"] = json!("edit");
+    cfg["evidence_files"] = json!(["retry.json"]);
+    cfg["timeout_seconds"] = json!(100);
+    cfg["claude_path"] = json!(env::var("ADE_LIVE_CLAUDE").expect("path to Claude Code"));
+    cfg["model_env_file"] =
+        json!(env::var("ADE_LIVE_MODEL_FILE").expect("private model environment file"));
+    fs::write(&config, serde_json::to_vec(&cfg).unwrap()).unwrap();
+    let a = Profile::new(config, false).unwrap();
+    let original = (Uuid::new_v4().as_u128() % 90_000 + 10_000) as u64;
+    let marker = Uuid::new_v4().to_string();
+    let settings = dir.join("a/work/retry.json");
+    write(
+        &settings,
+        json!({"attempts":1,"timeoutMs":original,"marker":marker})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    let first = studio.connect(dir, &binary(), |_| Ok(a.clone())).unwrap();
+    let url = text(&first, "mcp");
+    let address = url
+        .strip_prefix("http://127.0.0.1:")
+        .unwrap()
+        .strip_suffix("/mcp")
+        .unwrap();
+    let token = dir.join("a/client.token");
+    let backend = env::var("ADE_LIVE_PLANNER").expect("explicit planner");
+    let mut command =
+        Command::new(env::var_os("ADE_LIVE_CONTROLLER").expect("StoneTread example binary"));
+    command.env_clear();
+    match backend.as_str() {
+        "terra" => {
+            command.arg("--terra").env(
+                "OPENAI_API_KEY",
+                env::var_os("OPENAI_API_KEY").expect("OpenAI API key"),
+            );
+        }
+        "claude-planner" => {
+            let model = env::var_os("ADE_LIVE_MODEL_FILE").unwrap();
+            let settings: Value =
+                serde_json::from_slice(&crate::profile::private_file(Path::new(&model)).unwrap())
+                    .unwrap();
+            let setup = settings["CLAUDE_CODE_OAUTH_TOKEN"]
+                .as_str()
+                .expect("Claude Code setup token");
+            command
+                .arg("--claude-planner")
+                .env("CLAUDE_CODE_OAUTH_TOKEN", setup)
+                .env("ADE_LIVE_CLAUDE", env::var_os("ADE_LIVE_CLAUDE").unwrap());
+        }
+        _ => panic!("unsupported planner"),
+    }
+    let mut controller = command
+        .env("ADE_PORT", address)
+        .env("ADE_TOKEN_FILE", &token)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let (sid, turn) = loop {
+        if let Some(status) = controller.try_wait().unwrap() {
+            panic!("controller exited before the switch: {status}")
+        }
+        if start.elapsed() > Duration::from_secs(120) {
+            let _ = controller.kill();
+            let _ = controller.wait();
+            panic!("no active turn")
+        }
+        let state = studio
+            .operation(text(&first, "id"), "state", json!({}))
+            .unwrap();
+        let session = &state["sessions"][0];
+        if session["turns"][0]["status"] == "running" {
+            break (session["id"].clone(), session["turns"][0]["id"].clone());
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    };
+    // The controller already has A's address. Never provide a second one.
+    let visible = studio.connect(dir, &binary(), |_| Ok(b)).unwrap();
+    let token = fs::read_to_string(token).unwrap();
+    let status = call(
+        url,
+        &token,
+        "turn_read",
+        json!({"session_id":sid,"turn_id":turn,"view":"status"}),
+    );
+    eprintln!(
+        "Foreground B, original endpoint A reports {} after switch",
+        status["status"]
+    );
+    let result = controller.wait_with_output().unwrap();
+    assert!(result.status.success());
+    assert_eq!(status["status"], "running");
+    assert_eq!(
+        String::from_utf8(result.stdout)
+            .unwrap()
+            .trim()
+            .parse::<u64>()
+            .unwrap(),
+        original
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(settings).unwrap()).unwrap(),
+        json!({"attempts":3,"timeoutMs":2500,"marker":marker})
+    );
+    assert_eq!(
+        studio
+            .operation(text(&visible, "id"), "state", json!({}))
+            .unwrap()["sessions"],
+        json!([])
+    );
+    let back = studio.connect(dir, &binary(), |_| Ok(a)).unwrap();
+    assert_eq!(first["instance"], back["instance"]);
+    assert_eq!(first["mcp"], back["mcp"]);
+    let session = &back["initial"]["sessions"][0];
+    assert_eq!(session["id"], sid);
+    assert_eq!(session["closed"], true);
+    let turns = session["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 2);
+    assert!(turns.iter().all(|t| t["status"] == "succeeded"));
+    assert_eq!(turns[1]["id"], turn);
+    assert!(turns[1]["output"]["patch"].is_string());
+    assert_eq!(
+        text(&turns[0]["output"], "answer").trim(),
+        original.to_string()
+    );
+    eprintln!(
+        "PASS {backend} + StoneTread + Claude Code: original MCP, edit, patch, recall, close, B isolation"
+    );
+    studio.shutdown();
+}

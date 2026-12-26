@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Paid, opt-in QA on a disposable assignment. Never called by check.sh or CI.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export ADE_LIVE_PLANNER="${2:?choose terra or claude-planner}"
+case "$ADE_LIVE_PLANNER" in
+  terra) : "${OPENAI_API_KEY:?a funded OpenAI project with Terra access is required}" ;;
+  claude-planner) unset OPENAI_API_KEY ;;
+  *) echo "choose terra or claude-planner" >&2; exit 2 ;;
+esac
+export ADE_LIVE_MODEL_FILE="${1:?path to a private Claude environment file}"
+export ADE_LIVE_CLAUDE
+ADE_LIVE_CLAUDE=$(command -v claude)
+unset CLAUDE_CODE_OAUTH_TOKEN
+unset CARGO_TARGET_DIR
+cargo build --locked
+cargo build --manifest-path examples/stonetread/Cargo.toml --features "$ADE_LIVE_PLANNER"
+export ADE_TEST_BINARY="$PWD/target/debug/budeul-ade"
+export ADE_LIVE_CONTROLLER="$PWD/examples/stonetread/target/debug/ade-stonetread"
+cargo test --manifest-path desktop/Cargo.toml --features live-qa --locked \
+  studio::tests::live_stonetread_switch -- --ignored --exact --nocapture

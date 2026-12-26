@@ -206,6 +206,9 @@ impl Registry {
             .alias = (!name.is_empty()).then(|| name.to_owned());
         Ok(())
     }
+    pub fn clear_active(&mut self) {
+        self.active = None;
+    }
     pub fn forget(&mut self, key: &str) {
         self.entries.retain(|e| e.id != key);
         if self.active.as_deref() == Some(key) {
