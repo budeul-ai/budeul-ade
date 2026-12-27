@@ -1,0 +1,208 @@
+use super::*;
+use rmcp::{
+    model::{ReadResourceRequestParams, ServerNotification, SubscriptionFilter},
+    service::Subscription,
+};
+
+const EVENTS: &str = "ade://workspace/events";
+const APPROVALS: &str = "ade://workspace/approvals";
+async fn update(subscription: &mut Subscription, uri: &str) {
+    let frame = timeout(Duration::from_secs(4), subscription.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let text = serde_json::to_string(&frame).unwrap();
+    assert!(!text.contains("review.txt") && !text.contains("PRIVATE_INPUT"));
+    let ServerNotification::ResourceUpdatedNotification(update) = frame else {
+        panic!("unexpected frame")
+    };
+    assert_eq!(update.params.uri, uri);
+}
+
+#[tokio::test]
+async fn modern_mcp_pushes_exact_resource_updates_and_closes_on_handoff() {
+    let mut h = Host::configured(|cfg| cfg["tools"] = json!("edit"));
+    let c = h.client(false).await;
+    let legacy = h.client(true).await;
+    let advertised = c.list_all_resources().await.unwrap();
+    assert_eq!(
+        advertised
+            .iter()
+            .map(|r| r.uri.as_str())
+            .collect::<Vec<_>>(),
+        [EVENTS, APPROVALS]
+    );
+    assert_eq!(
+        c.peer_info()
+            .unwrap()
+            .capabilities
+            .resources
+            .as_ref()
+            .unwrap()
+            .subscribe,
+        Some(true)
+    );
+    assert_ne!(
+        legacy
+            .peer_info()
+            .unwrap()
+            .capabilities
+            .resources
+            .as_ref()
+            .unwrap()
+            .subscribe,
+        Some(true)
+    );
+    let mut approvals = c
+        .listen(
+            SubscriptionFilter::builder()
+                .resource_subscriptions([APPROVALS, "ade://unknown"])
+                .build(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        approvals
+            .acknowledged()
+            .resource_subscriptions
+            .as_deref()
+            .unwrap(),
+        [APPROVALS]
+    );
+    let mut events = c
+        .listen(
+            SubscriptionFilter::builder()
+                .resource_subscription(EVENTS)
+                .build(),
+        )
+        .await
+        .unwrap();
+    let sid = open(&legacy, "s").await;
+    start(&legacy, &sid, "first", "hello").await;
+    finish(&legacy, &sid, "first").await;
+    update(&mut events, EVENTS).await;
+    events.cancel().await.unwrap();
+    assert!(
+        timeout(Duration::from_millis(240), approvals.next())
+            .await
+            .is_err()
+    );
+    let active=call(&legacy,"turn_start",json!({"session_id":sid,"request_id":"write","prompt":"write","options":{"permission_mode":"manual"}})).await;
+    update(&mut approvals, APPROVALS).await;
+    let res = c
+        .read_resource(ReadResourceRequestParams::new(APPROVALS))
+        .await
+        .unwrap();
+    let body = serde_json::to_value(res).unwrap();
+    let public: Value =
+        serde_json::from_str(body["contents"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(public, json!({"pending_approvals":1}));
+    call(
+        &legacy,
+        "turn_cancel",
+        json!({"session_id":sid,"turn_id":active["turn_id"]}),
+    )
+    .await;
+    update(&mut approvals, APPROVALS).await;
+    assert_eq!(finish(&legacy, &sid, "write").await["status"], "cancelled");
+    assert!(!h.work("review.txt").exists());
+    h.token = Uuid::new_v4().to_string();
+    h.issue(2, now() + 100);
+    let ended = timeout(Duration::from_secs(3), approvals.next())
+        .await
+        .unwrap();
+    assert!(matches!(ended, Ok(None) | Err(_)));
+}
+
+#[tokio::test]
+async fn event_cursor_resumes_across_disconnect_and_never_carries_content() {
+    let mut h = Host::new();
+    let c = h.client(false).await;
+    let initial = call(&c, "workspace_events", json!({})).await;
+    assert_eq!(initial["events"], json!([]));
+    let sid = open(&c, "example").await;
+    let mut req =
+        json!({"cursor":initial["next_cursor"],"wait_ms":4000,"limit":1,"max_bytes":1024});
+    let other = h.client(true).await;
+    let job = async {
+        sleep(Duration::from_millis(170)).await;
+        start(&other, &sid, "private-key", "private instruction").await
+    };
+    let (first, turn) = tokio::join!(call(&c, "workspace_events", req.clone()), job);
+    assert_eq!(first["events"][0]["turn_id"], turn["turn_id"]);
+    assert_eq!(first["events"][0]["state"], "queued");
+    let done = finish(&c, &sid, "private-key").await;
+    assert_eq!(done["status"], "succeeded");
+    req["cursor"] = first["next_cursor"].clone();
+    req["wait_ms"] = json!(0);
+    let next = call(&c, "workspace_events", req.clone()).await;
+    h.start();
+    let c = h.client(true).await;
+    assert_eq!(call(&c, "workspace_events", req.clone()).await, next);
+    let mut seq = 1;
+    loop {
+        let page = call(&c, "workspace_events", req.clone()).await;
+        assert!(
+            serde_json::to_vec(&rmcp::model::CallToolResult::structured(page.clone()))
+                .unwrap()
+                .len()
+                <= 1024
+        );
+        assert!(!page.to_string().contains("private"));
+        let event = &page["events"][0];
+        seq += 1;
+        assert_eq!(event["seq"], seq);
+        req["cursor"] = page["next_cursor"].clone();
+        if !page["has_more"].as_bool().unwrap() {
+            assert_eq!(event["state"], "succeeded");
+            break;
+        }
+    }
+    let head = call(&c, "workspace_events", json!({})).await;
+    assert_eq!(head["next_cursor"], req["cursor"]);
+    assert_eq!(
+        call(&c, "workspace_events", req.clone()).await["events"],
+        json!([])
+    );
+    assert_eq!(
+        call(&c, "workspace_events", json!({"from_start":true})).await["events"]
+            .as_array()
+            .unwrap()
+            .len(),
+        seq as usize
+    );
+    for args in [
+        json!({"wait_ms":5}),
+        json!({"cursor":req["cursor"],"from_start":true}),
+        json!({"limit":129}),
+        json!({"wait_ms":5001,"cursor":"x"}),
+        json!({"max_bytes":65537}),
+    ] {
+        rejected(&c, "workspace_events", args, "invalid_arguments").await;
+    }
+    rejected(
+        &c,
+        "workspace_events",
+        json!({"cursor":"x"}),
+        "invalid_cursor",
+    )
+    .await;
+    rejected(
+        &c,
+        "workspace_events",
+        json!({"from_start":true,"max_bytes":20}),
+        "budget_too_small",
+    )
+    .await;
+    h.token = Uuid::new_v4().to_string();
+    h.issue(2, now() + 120);
+    rejected(
+        &h.client(false).await,
+        "workspace_events",
+        req,
+        "invalid_cursor",
+    )
+    .await;
+    assert_eq!(h.launches(), 1);
+}

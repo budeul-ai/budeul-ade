@@ -170,3 +170,19 @@ multi-operation benchmark. This mode prints its own medians and p95.
 python3 scripts/benchmark-control.py --batch-history --reference /path/to/baseline/budeul-ade \
   --rounds 3 --samples 20 --raw target/histories.jsonl
 ```
+
+## Subscription lifetime
+
+The [monitor](../src/store/events.rs) observes SQLite commits from the
+independent supervisor and the listener over a read-only WAL connection.
+[One shared task](../src/server/subscriptions.rs) samples the head and the set
+of live approvals every 100 ms while there are subscribers or bounded waits.
+No subscription query runs while idle. A watch channel coalesces wake-ups
+without queuing output. Each stream filters its own URIs, rechecks the lease
+before delivery and ends on shutdown. Metadata reconstruction uses the
+existing turn event journal. No second event table or migration is required.
+
+A listener replacement drops streams but leaves the supervisor and journal
+intact. Resume over the new authenticated endpoint with a cursor scoped to
+the same assignment and lease. The [protocol guide](protocol.md#workspace-events-and-approval-alerts)
+defines projection, budgets and replay behavior.

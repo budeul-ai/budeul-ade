@@ -2,7 +2,7 @@
 //! to a model. Restrict this runtime to one explicitly selected ADE tool.
 use super::*;
 
-async fn reader(port: u16, token: String, tool: &'static str) -> Result<Host> {
+pub(super) async fn reader(port: u16, token: String, tool: &'static str) -> Result<Host> {
     let tools = McpToolset::http("ade", format!("http://127.0.0.1:{port}/mcp"))
         .account("reader")
         .credentials(move |_| {

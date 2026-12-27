@@ -76,6 +76,7 @@ target/debug/budeul-ade serve --config "$HOME/ade-demo/config.json" --ui "$HOME/
 ## 세션을 확인하고 이어받기
 
 - `workspace_capabilities`로 읽기·수정 권한과 검사 대상, 후속 지시 지원 여부를 확인합니다.
+- [MCP 이벤트 구독](docs/protocol.md#workspace-events-and-approval-alerts)으로 진행 상황과 승인 대기 알림을 받습니다. 재연결할 때는 `workspace_events`에 마지막 커서를 지정합니다. [StoneTread 예제](examples/stonetread/README.md#watch-multiple-workspaces)는 여러 워크스페이스를 동시에 관찰합니다.
 - 여러 세션의 최근 턴을 모을 때 [`session_history`](docs/protocol.md#batched-history)에 최대 50개 세션 ID를 지정합니다. 답변은 `include_answers`를 켜야 포함됩니다.
 - 사용자가 직접 승인하거나 거절할 때는 별도 권한의 [StoneTread 리뷰어](examples/stonetread/README.md#human-approval-over-mcp)를 사용합니다.
 - 제어자가 바뀌면 `session_list`에서 원래 세션과 턴을 찾습니다. 시작 응답만 유실됐다면 같은 요청 ID로 `turn_read`를 호출합니다.

@@ -61,6 +61,7 @@ abstractions when multiple implementations need the same behavior.
 | Command admission and dispatch | [command.rs](src/command.rs), [application.rs](src/application.rs), [channels.rs](src/channels.rs) |
 | Request replay, cancellation, and recovery | [store.rs](src/store.rs), [schema.sql](src/schema.sql) |
 | Process supervision and Claude Code output | [runner.rs](src/runner.rs), [integration](src/integrations/claude/mod.rs), [stream.rs](src/integrations/claude/stream.rs) |
+| Event replay and MCP subscriptions | [events.rs](src/store/events.rs), [subscriptions.rs](src/server/subscriptions.rs) |
 | Operator snapshots and session state | [dashboard.rs](src/store/dashboard.rs), [state.js](src/dashboard/state.js) |
 | Evidence capture and local export | [evidence.rs](src/evidence.rs), [main.rs](src/main.rs) |
 

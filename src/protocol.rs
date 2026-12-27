@@ -32,6 +32,7 @@ impl Action {
             "session_settings" => Self::Settings(parse(args)?),
             "approval_respond" => Self::Decide(parse(args)?),
             "turn_followup" => Self::Followup(parse(args)?),
+            "workspace_events" => Self::Events(parse(args)?),
             "session_history" => Self::History(parse(args)?),
             "session_list" => Self::List(parse(args)?),
             "workspace_capabilities" => Self::Capabilities(parse(args)?),
@@ -85,6 +86,14 @@ impl Action {
                                 && a.options == ExecutionOverrides::default()
                         }
                     }
+            }
+            Self::Events(a) => {
+                !(a.from_start && a.cursor.is_some())
+                    && a.cursor.as_deref().is_none_or(valid_id)
+                    && a.wait_ms <= 5000
+                    && (a.wait_ms == 0 || a.cursor.is_some() || a.from_start)
+                    && a.max_bytes.is_none_or(|v| v <= 65536)
+                    && (1..=128).contains(&a.limit.unwrap_or(64))
             }
             Self::History(a) => {
                 valid_sessions(&a.session_ids)
@@ -147,6 +156,7 @@ fn build_tools() -> Vec<Tool> {
             "workspace_capabilities"
                 | "session_list"
                 | "session_history"
+                | "workspace_events"
                 | "turn_read"
                 | "approval_list"
                 | "approval_read"
@@ -215,6 +225,10 @@ fn build_tools() -> Vec<Tool> {
         spec::<PendingApprovals>(
             "approval_list",
             "List pending file approvals in this workspace. Optionally wait up to 5000 ms for a request. No diff, raw arguments or prompts.",
+        ),
+        spec::<Events>(
+            "workspace_events",
+            "Read workspace turn and approval change signals. Omit cursor for current position, use from_start for replay, or resume with next_cursor and optional wait_ms up to 5000. No prompt, path or output is returned. Check approval_list for pending decisions.",
         ),
         spec::<History>(
             "session_history",
@@ -310,7 +324,10 @@ mod contract {
             ));
             assert_eq!(
                 crate::channels::operator(name),
-                !matches!(name, "check_start" | "session_list" | "session_history"),
+                !matches!(
+                    name,
+                    "check_start" | "session_list" | "session_history" | "workspace_events"
+                ),
                 "{name}"
             );
         }

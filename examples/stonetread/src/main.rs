@@ -8,6 +8,7 @@ mod planner;
 mod review;
 #[cfg(feature = "terra")]
 mod terra;
+mod watch;
 use serde_json::{Value, json};
 use std::{env, fs, time::Duration};
 use stonetread::{
@@ -145,6 +146,14 @@ async fn main() -> Result<()> {
     #[cfg(not(feature = "terra"))]
     if use_terra {
         return Err("rebuild with --features terra".into());
+    }
+    if env::args().nth(1).as_deref() == Some("--watch") {
+        return watch::run(
+            env::args()
+                .nth(2)
+                .ok_or("supply a private workspace list")?,
+        )
+        .await;
     }
     let port: u16 = env::var("ADE_PORT")?.parse()?;
     let token_file = env::var("ADE_TOKEN_FILE")?;

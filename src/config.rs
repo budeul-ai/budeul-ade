@@ -448,6 +448,8 @@ impl Config {
             "named_test_commands": !self.test_commands.is_empty(),
             "input_modes": if self.allow_followups {vec!["turn_start","queue"]} else {vec!["turn_start"]},
             "live_input":false, "approval_views":["approval_list","approval_read"],
+            "workspace_events":{"max_wait_ms":5000,"max_events":128,
+                "resources":["ade://workspace/events","ade://workspace/approvals"]},
             "session_history":{"max_sessions":50,"max_turns":128,"max_answer_bytes":8192},
             "approval_recovery":{"status_only":true,"review_id":true},
             "evidence": {"patch":!self.evidence_files.is_empty(), "test_excerpts":!self.test_commands.is_empty()},

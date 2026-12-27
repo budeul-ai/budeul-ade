@@ -184,3 +184,41 @@ Set `ADE_INCLUDE_ANSWERS=1` to opt into short verified answers. When
 `has_more` is true set `ADE_HISTORY_CURSOR` to the returned `next_cursor`
 and repeat with the same ordered session IDs. Keep this output private.
 The example limits each result to 16,000 bytes.
+
+## Watch multiple workspaces
+
+The operator can watch up to 16 local ADE assignments without sending a
+turn or giving the planning model a reviewer credential. Each entry names a
+separate worker token file and an endpoint file. The endpoint file contains
+only `http://127.0.0.1:<port>/mcp`. Keep the list and its files private
+(mode 0600, under a trusted parent). Example host configuration
+
+```json
+[
+  {"name":"kanban","endpoint_file":"/private/a/endpoint","token_file":"/private/a/client.token"},
+  {"name":"review","endpoint_file":"/private/b/endpoint","token_file":"/private/b/client.token"}
+]
+```
+
+```sh
+cargo build --manifest-path examples/stonetread/Cargo.toml
+examples/stonetread/target/debug/ade-stonetread --watch "$HOME/ade-private/sources.json"
+```
+
+Each monitor opens one native MCP subscription using rmcp. It uses StoneTread
+and a read-only `McpToolset` to drain `workspace_events` pages after an
+acknowledgement or update. A deterministic provider issues these exact read
+operations. A host can forward the resulting JSON lines to its own agent or UI.
+Check `page.pending_approvals` on both `connected` and `activity`. Retrieve
+the live decision separately from that workspace. Each notification is an
+invalidation, so several committed changes can arrive together.
+
+Save `page.next_cursor` separately for each workspace after handling a page.
+Include it as `cursor` in that entry to resume after process exit. On
+`disconnected`, the watcher waits up to 30 seconds for the operator to replace
+the same endpoint file. It resumes with its in-memory cursor and original
+credential. It never adopts a different credential or resets a rejected
+cursor automatically. For a handoff, stop the old watcher, independently
+check the new assignment and start a new monitor with the new token.
+Use `python3 examples/stonetread/test_watch.py` after building the daemon
+and the example to exercise two workspaces and reconnect offline.
