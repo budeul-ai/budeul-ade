@@ -324,6 +324,35 @@ guesses another named model. Unsupported selections can return
 `effort_unavailable` or `permission_mode_unavailable`. The operator can run
 `budeul-ade models --config FILE` to inspect the same projection.
 
+### Personal preferences and receipts
+
+For an opted-in [personal profile](linux.md#personal-claude-code-profile)
+the server projects allowed Model, Effort and Permission mode values.
+Pick the exact public key, including a listed `[1m]` suffix. A matching
+full model ID in user settings remains pinned. When the selected variant
+is missing, `model_catalog.preference_unavailable` is true and an implicit
+start returns `model_unavailable`. Select an offered Model explicitly.
+The CLI listing does not prove quota or available context length.
+
+`model_catalog.model_efforts` maps public choices to supported preferences.
+ADE first applies explicit operator, workspace, profile, session and turn
+settings in increasing priority. For an otherwise unspecified Effort it
+consults the final Model's `modelSettings[id].effortLevel`, then the user's
+`effortLevel`. `execution.default_effort` is the configured override before
+model-specific fallback. An empty per-model `efforts` list means unavailable.
+A null list means unknown. `permissions.defaultMode` is constrained by
+workspace policy. `default` maps to `manual` and bypass modes are ignored.
+A fixed operator catalog takes precedence over automatic profile choices.
+Raw settings, provider routes, CLI diagnostics and account details stay
+outside the response.
+
+Changes to projected settings or local login metadata invalidate the cache.
+Use explicit refresh after changing accounts. Requests made before the change
+keep their recorded options. A one-turn override does not update the session.
+Use `turn_receipt.model.requested`, `cli_selection` and `observed` separately.
+The CLI can report a base model ID for a long-context request. A null
+`observed_effort` means that an independent observation was unavailable.
+
 ## Execution settings and permissions
 
 `workspace_capabilities.execution` lists public model names, modes, effort values,

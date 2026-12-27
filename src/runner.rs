@@ -35,6 +35,7 @@ pub fn launch(cfg: Config, grant: Grant, id: String, prompt: String) -> Result<(
             .ok_or(crate::Error::LauncherUnavailable)?,
         grant,
         id,
+        discovery_revision: cfg.discovery_revision.clone(),
         cfg,
         prompt,
     };
@@ -68,6 +69,7 @@ pub fn supervise() -> Result<()> {
     // Config omits the launcher for ordinary config files. Restore the
     // pinned identity delivered separately through the private job pipe.
     job.cfg.launcher = Some(job.launcher.clone());
+    job.cfg.discovery_revision = job.discovery_revision.take();
     // A previous supervisor can retain the lock briefly after its last commit.
     let start = Instant::now();
     let _exclusive = loop {

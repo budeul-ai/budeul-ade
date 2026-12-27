@@ -120,6 +120,7 @@ impl Reader {
         let query = digest(
             json!([
                 cfg.model_catalog,
+                cfg.model_catalog.as_ref().map(|_| &cfg.execution.defaults),
                 args["format"],
                 args["session_id"],
                 args["session_ids"],

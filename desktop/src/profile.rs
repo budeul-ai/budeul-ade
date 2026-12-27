@@ -33,6 +33,7 @@ pub struct Profile {
 /// opaque key back and cannot substitute a path in a session request.
 pub struct SessionFolder {
     pub key: String,
+    pub setup: Option<FolderSetup>,
     path: PathBuf,
     identity: (u64, u64),
 }
@@ -43,6 +44,7 @@ impl SessionFolder {
         let meta = fs::metadata(&path).map_err(|_| "invalid_workspace")?;
         Ok(Self {
             key: Uuid::new_v4().to_string(),
+            setup: None,
             path,
             identity: (meta.dev(), meta.ino()),
         })
@@ -201,7 +203,7 @@ pub fn choose(
             })?;
             (entry.profile.path.clone(), entry.profile.attached)
         }
-        "folder" => return new_project(dialogs, dir, registry, &dialogs.folder()?),
+        "folder" => return new_project(dialogs, dir, registry, &dialogs.folder()?, None),
         "attach" => (
             dialogs.file("실행 중인 ADE의 open.html 선택", Some("html"))?,
             true,
@@ -308,23 +310,125 @@ fn project_path(dir: &Path, selected: &Path) -> Result<PathBuf> {
     Ok(workspace)
 }
 
-const FOLDER_MODELS: [&str; 3] = ["haiku", "opus", "sonnet"];
-
-fn folder_models() -> std::collections::BTreeMap<&'static str, &'static str> {
-    FOLDER_MODELS.into_iter().map(|name| (name, name)).collect()
-}
-
 pub fn folder_preview(
     dir: &Path,
     folder: &SessionFolder,
     registry: &Registry,
 ) -> Result<serde_json::Value> {
     let path = folder.path()?;
-    let mut item = json!({"key":folder.key,"name":display(path),"folder":path});
-    if registry.for_folder(path)?.is_none() && existing_project(dir, path)?.is_none() {
-        item["models"] = json!(FOLDER_MODELS);
+    let new = registry.for_folder(path)?.is_none() && existing_project(dir, path)?.is_none();
+    Ok(json!({"key":folder.key,"name":display(path),"folder":path,"newFolder":new}))
+}
+
+/// This selection stays in native memory until the view consumes or discards it.
+/// A preview uses a disposable profile. It grants no access to the working tree.
+pub struct FolderSetup {
+    launcher: PathBuf,
+    launch: Launch,
+    model: Option<PathBuf>,
+    sync_preferences: bool,
+}
+
+impl FolderSetup {
+    pub fn choose(dialogs: &Dialogs, workspace: &Path) -> Result<Self> {
+        let home = std::env::var_os("HOME").map(PathBuf::from).ok_or(IO)?;
+        let known = [
+            home.join(".local/bin/claude"),
+            PathBuf::from("/usr/local/bin/claude"),
+            PathBuf::from("/opt/homebrew/bin/claude"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file());
+        let launcher = match known {
+            Some(path) => path,
+            None => dialogs.file("Claude Code 실행 파일 선택", None)?,
+        };
+        let launch = Launch::inspect(workspace, &launcher)?;
+        let signed_in=dialogs.login(format!("실행 파일  {}\n신뢰하는 Claude Code에서 Model, Effort, Permission mode를 가져옵니다. 로그인 사용 시 Claude Code가 계정과 대화 기록을 관리합니다. 사용자 Hooks, Plugins, MCP 서버는 가져오지 않습니다.",launch.executable.display()))?;
+        let model = if signed_in {
+            None
+        } else {
+            let path = dialogs.file(
+                "Choose a private model environment JSON file (0600)",
+                Some("json"),
+            )?;
+            private_file(&path)?;
+            if path.canonicalize().map_err(|_| IO)?.starts_with(workspace) {
+                return Err("invalid_workspace");
+            }
+            Some(path)
+        };
+        Ok(Self {
+            launcher,
+            launch,
+            model,
+            sync_preferences: true,
+        })
     }
-    Ok(item)
+
+    fn config(
+        &self,
+        stage: &Path,
+        root: &Path,
+        id: &str,
+        workspace: &Path,
+        tools: &str,
+    ) -> Result<Profile> {
+        if self.launch != Launch::inspect(workspace, &self.launcher)? {
+            return Err("launcher_changed");
+        }
+        for name in ["data", "homes"] {
+            ensure_dir(&stage.join(name))?;
+        }
+        let path = stage.join("config.json");
+        let label = workspace.file_name().and_then(|s| s.to_str()).filter(|s| {
+            s.chars().count() <= 80
+                && s.chars()
+                    .all(|c| c.is_alphanumeric() || " ._()-".contains(c))
+        });
+        let data = json!({"workspace_id":id,"generation":1,"workspace":workspace,"workspace_label":label,
+            "access":"local","state_dir":root.join("data"),"runner_home":root.join("homes"),
+            "listen":"127.0.0.1:0","claude_path":self.launcher,"model_env_file":self.model,
+            "model_discovery":true,"claude_login":self.model.is_none(),"claude_settings":self.sync_preferences,
+            "tools":tools,"allow_followups":true,
+            "execution":{"profiles":{"review":{"permission_mode":"plan","effort":"high"},
+                "explore":{"read_only":true,"permission_mode":"plan","effort":"low"}}}});
+        write(&path, data.to_string().as_bytes())?;
+        let profile = Profile::new(path, false)?;
+        if profile
+            .review
+            .as_ref()
+            .is_none_or(|r| r.launch != self.launch)
+        {
+            return Err("launcher_changed");
+        }
+        Ok(profile)
+    }
+
+    pub fn preview(
+        &self,
+        program: &Path,
+        dir: &Path,
+        workspace: &Path,
+    ) -> Result<serde_json::Value> {
+        let temp = tempfile::tempdir_in(dir).map_err(|_| IO)?;
+        let profile = self.config(temp.path(), temp.path(), "preview", workspace, "read")?;
+        let result = std::process::Command::new(program)
+            .arg("models")
+            .arg("--config")
+            .arg(&profile.path)
+            .arg("--approved-profile")
+            .arg(profile.approval()?)
+            .current_dir("/")
+            .env_clear()
+            .output()
+            .map_err(|_| IO)?;
+        if !result.status.success() || result.stdout.len() > 262144 {
+            return Err("catalog_unavailable");
+        }
+        profile.verify()?;
+        serde_json::from_slice(&result.stdout).map_err(|_| "catalog_unavailable")
+    }
 }
 
 pub fn new_project(
@@ -332,6 +436,7 @@ pub fn new_project(
     dir: &Path,
     registry: &Registry,
     selected: &Path,
+    setup: Option<&FolderSetup>,
 ) -> Result<Profile> {
     let workspace = project_path(dir, selected)?;
     if let Some(profile) = registry.for_folder(&workspace)? {
@@ -346,57 +451,29 @@ pub fn new_project(
     if let Some(path) = existing_project(dir, &workspace)? {
         return confirm_file(dialogs, path, false, registry, false);
     }
-    let model = dialogs.file(
-        "Choose a private model environment JSON file (0600)",
-        Some("json"),
-    )?;
-    private_file(&model)?;
-    if model
-        .canonicalize()
-        .map_err(|_| IO)?
-        .starts_with(&workspace)
-    {
-        return Err("invalid_workspace");
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or(IO)?;
-    let known = [
-        home.join(".local/bin/claude"),
-        PathBuf::from("/usr/local/bin/claude"),
-        PathBuf::from("/opt/homebrew/bin/claude"),
-    ]
-    .into_iter()
-    .find(|p| p.is_file());
-    let launcher = match known {
-        Some(p) => p,
-        None => dialogs.file("Claude Code 실행 파일 선택", None)?,
+    let prepared;
+    let setup = match setup {
+        Some(s) => s,
+        None => {
+            prepared = FolderSetup::choose(dialogs, &workspace)?;
+            &prepared
+        }
     };
-    let launch = Launch::inspect(&workspace, &launcher)?;
-    let tools=dialogs.access(format!("작업 폴더  {}\n실행 파일  {}\n\n편집을 허용하면 파일이 바뀔 수 있습니다. Bash는 허용하지 않습니다.",display(&workspace),display(&launch.executable)))?;
-    if launch != Launch::inspect(&workspace, &launcher)? {
-        return Err("launcher_changed");
-    }
+    let tools=dialogs.access(format!("작업 폴더  {}\n실행 파일  {}\n인증  {}\n편집을 허용하면 파일이 바뀔 수 있습니다. Bash는 허용하지 않습니다.",
+        display(&workspace),display(&setup.launch.executable),if setup.model.is_none(){"Claude Code login"}else{"Model environment JSON"}))?;
     let id = Uuid::new_v4().to_string();
-    let root = dir.join("assignments").join(&id);
-    for name in ["data", "homes"] {
-        ensure_dir(&root.join(name))?;
-    }
-    let config = root.join("config.json");
-    // Never infer which source files can be exported. Evidence stays opt-in.
-    let label = workspace.file_name().and_then(|s| s.to_str()).filter(|s| {
-        s.chars().count() <= 80
-            && s.chars()
-                .all(|c| c.is_alphanumeric() || " ._()-".contains(c))
-    });
-    write(&config,json!({"workspace_id":id,"generation":1,"workspace":workspace,"workspace_label":label,
-        "state_dir":root.join("data"),"runner_home":root.join("homes"),"access":"local",
-        "listen":"127.0.0.1:0","claude_path":launcher,"model_env_file":model,"tools":tools,"allow_followups":true,
-        "execution":{"models":folder_models(),"profiles":{
-        "review":{"permission_mode":"plan","effort":"high"},"explore":{"read_only":true,"effort":"low"}}}})
-        .to_string().as_bytes())?;
-    let profile = Profile::new(config, false)?;
-    if profile.review.as_ref().is_none_or(|r| r.launch != launch) {
-        return Err("launcher_changed");
-    }
+    let parent = dir.join("assignments");
+    ensure_dir(&parent)?;
+    // Publish the config only after the complete launch was checked again.
+    let stage = tempfile::tempdir_in(&parent).map_err(|_| IO)?;
+    let root = parent.join(&id);
+    let checked = setup.config(stage.path(), &root, &id, &workspace, tools)?;
+    fs::rename(stage.path(), &root).map_err(|_| IO)?;
+    let profile = Profile {
+        path: root.join("config.json"),
+        ..checked
+    };
+    profile.verify()?;
     Ok(profile)
 }
 
@@ -416,13 +493,57 @@ mod tests {
         let registry = Registry::load(&dir).unwrap();
         let preview = folder_preview(&dir, &selected, &registry).unwrap();
         assert_eq!(preview["folder"], json!(repo));
-        assert_eq!(preview["models"], json!(["haiku", "opus", "sonnet"]));
+        assert_eq!(preview["newFolder"], true);
+        assert!(preview.get("models").is_none());
         assert!(!dir.join("assignments").exists());
         assert!(SessionFolder::pick(&dir, &dir).is_err());
         assert!(SessionFolder::pick(&dir, &parent).is_err());
         fs::rename(&repo, parent.join("moved")).unwrap();
         fs::create_dir(&repo).unwrap();
         assert_eq!(selected.path(), Err("workspace_replaced"));
+    }
+
+    #[test]
+    #[ignore = "requires the offline daemon binary"]
+    fn trusted_preview_is_disposable_and_rejects_a_replaced_launcher() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap();
+        let project = path.join("project");
+        let storage = path.join("profiles");
+        ensure_dir(&project).unwrap();
+        ensure_dir(&storage).unwrap();
+        let launcher = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("fixtures/claude.py");
+        let model = path.join("secret.json");
+        write(
+            &model,
+            br#"{"CLAUDE_CODE_OAUTH_TOKEN":"CANARY_offline_subscription_fixture"}"#,
+        )
+        .unwrap();
+        let mut setup = FolderSetup {
+            launch: Launch::inspect(&project, &launcher).unwrap(),
+            launcher,
+            model: Some(model),
+            sync_preferences: false,
+        };
+        let program = PathBuf::from(std::env::var_os("ADE_TEST_BINARY").unwrap());
+        let info = setup.preview(&program, &storage, &project).unwrap();
+        assert!(
+            info["models"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("claude-fable-5-2[1m]"))
+        );
+        assert!(!info.to_string().contains("CANARY"));
+        assert!(fs::read_dir(&storage).unwrap().next().is_none());
+        assert!(fs::read_dir(&project).unwrap().next().is_none());
+        setup.launch.program = "old".to_owned();
+        assert_eq!(
+            setup.preview(&program, &storage, &project),
+            Err("launcher_changed")
+        );
     }
 
     #[test]

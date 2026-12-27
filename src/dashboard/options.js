@@ -2,6 +2,32 @@
 
 // The catalog already contains Claude Code CLI values and public model aliases.
 export const noModels = "Use Workspace settings to manage model choices for this workspace.";
+export function modelInfo(catalog, id) {
+  return catalog?.models?.find(row => row.value === (id || "default"));
+}
+export function modelLabel(catalog, id, full=false) {
+  const row = modelInfo(catalog,id);
+  if (!row) return id || "Default model";
+  return full && id && row.display_name !== id ? row.display_name + " · " + id : row.display_name;
+}
+export function modelHint(catalog, id, available) {
+  if (catalog?.preference_unavailable && !id)
+    return "Your Claude Code Model is unavailable. Choose another Model or refresh in settings.";
+  if (catalog && !catalog.available)
+    return "Could not load Claude Code models. Refresh in settings or check the account.";
+  if (!available) return noModels;
+  const row = modelInfo(catalog,id);
+  if (!row) return "";
+  return [row.resolved_model, row.efforts?.length===0 ? "Effort unavailable" : ""].filter(Boolean).join(" · ");
+}
+export function modelEfforts(policy, id) {
+  return modelInfo(policy.model_catalog,id)?.efforts ?? policy.efforts;
+}
+export function inheritedEffort(policy, profile, id) {
+  return policy.profiles?.[profile]?.effort ?? policy.default_effort ??
+    policy.model_catalog?.model_efforts?.[id || "default"] ??
+    (!policy.model_catalog ? policy.defaults?.effort : undefined);
+}
 export function fillChoice(el, entries, selected, disabled) {
   const signature = JSON.stringify(entries);
   if (el.dataset.list !== signature) {
@@ -89,25 +115,39 @@ export function drawExecution(controller,id, disabled, fresh, active) {
   if (!policy) return;
   const base = (!fresh && view.session?.configuration?.effective) || policy.defaults || {};
   const overrides = runtime.scope.choices.get(id) || {};
-  const choice = (element,key,values,label) => {
+  const catalog = policy.model_catalog;
+  const selection = (!fresh && view.session?.configuration) || policy.default_settings;
+  const selected = overrides.model || base.model;
+  const model = modelInfo(catalog,selected);
+  const efforts = modelEfforts(policy,selected);
+  const choice = (element,key,values,label,current=base[key]) => {
     const el = view.$(element);
-    const current = base[key];
-    const fallback = current || label;
-    if (!values.includes(overrides[key])) delete overrides[key];
-    fillChoice(el,[["",fallback],...values.filter(v=>v!==current).map(v=>[v,v])],
-      overrides[key]===current ? "" : overrides[key], disabled || !values.length);
-    el.parentElement.title = el.title = !values.length && key==="model" ? noModels :
+    const text = v => key==="model" ? modelLabel(catalog,v) : v;
+    const fallback = text(current) || label;
+    const entries = [["",fallback], ...values.filter(v=>v!==current).map(v=>[v,text(v)])];
+    // An account refresh must never silently re-route an unsent draft.
+    const missing = overrides[key] && !values.includes(overrides[key]);
+    if (missing) entries.push([overrides[key],overrides[key]+" · Unavailable"]);
+    fillChoice(el,entries, overrides[key]===current ? "" : overrides[key], disabled || (!missing && !values.length));
+    el.parentElement.title = el.title = (key==="model" && modelHint(catalog,selected,values.length)) ||
        "This turn only · " + fallback + " by default";
     el.onchange = () => {
       if (el.value) overrides[key] = el.value;
       else delete overrides[key];
+      if (key==="model") {
+        const next = overrides.model || base.model;
+        if (!modelEfforts(policy,next).includes(overrides.effort)) delete overrides.effort;
+        if (overrides.permission_mode==="auto" && modelInfo(catalog,next)?.supports_auto===false)
+          delete overrides.permission_mode;
+      }
       runtime.scope.choices.set(id,overrides);
       controller.drawControls();
     };
   };
   choice("runModel","model",policy.models,"Default model");
-  choice("runEffort","effort",policy.efforts,"Effort");
-  const selection = (!fresh && view.session?.configuration) || policy.default_settings;
+  const effort = selection?.settings?.options?.effort ??
+    inheritedEffort(policy,selection?.settings?.profile,selected);
+  choice("runEffort","effort",efforts,efforts.length ? "Effort" : "No Effort",effort || null);
   const modes = selection?.permission_modes || policy.permission_modes;
-  choice("runMode","permission_mode",modes,"Permission mode");
+  choice("runMode","permission_mode",modes.filter(m=>m!=="auto" || model?.supports_auto!==false),"Permission mode");
 }

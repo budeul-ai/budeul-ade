@@ -128,7 +128,7 @@ impl Config {
     /// plugin definitions or pinned executable with a replacement listener.
     /// This fingerprint is private and independent of the assignment binding.
     pub fn policy_revision(&self) -> Result<String> {
-        serde_json::to_vec(&(
+        let legacy = serde_json::to_vec(&(
             "execution-v1",
             &self.execution,
             self.timeout_seconds,
@@ -139,7 +139,11 @@ impl Config {
             &self.model_env_file,
         ))
         .map(crate::config::digest)
-        .map_err(|_| crate::Error::InvalidExecutionPolicy)
+        .map_err(|_| crate::Error::InvalidExecutionPolicy)?;
+        Ok(match &self.discovery_revision {
+            None => legacy,
+            Some(revision) => crate::config::digest(format!("execution-v2:{legacy}:{revision}")),
+        })
     }
 
     /// Evaluate each candidate against the same unresolved options as a real
@@ -179,7 +183,7 @@ impl Config {
     pub fn catalog(&self) -> serde_json::Value {
         let p = &self.execution;
         serde_json::json!({"extensions":self.extension_catalog(),"models":p.models.keys().collect::<Vec<_>>(),"profiles":p.profiles,
-            "model_catalog":self.model_catalog,
+            "model_catalog":self.model_catalog,"default_effort":p.defaults.effort,
             "defaults":self.resolve(None,&ExecutionOverrides::default()).ok(),
             "default_settings":self.preview(None,&ExecutionOverrides::default()),
             "default_read_only":self.tools==Tools::Read || p.defaults.read_only==Some(true),
@@ -203,7 +207,10 @@ impl Config {
             || !(1..=512).contains(&p.max_turns)
             || p.max_budget_usd.is_some_and(|x| !valid_budget(x))
             || p.models.iter().any(|(name, id)| {
-                !(label(name) || crate::integrations::claude::catalog::public_id(name))
+                !(label(name)
+                    || crate::integrations::claude::catalog::public_id(name)
+                    || (self.model_catalog.is_some()
+                        && name.strip_suffix("[1m]").is_some_and(label)))
                     || id.is_empty()
                     || id.len() > 200
                     || id.starts_with('-')
@@ -257,6 +264,17 @@ impl Config {
             );
         }
         let mut o = base.overlay(requested);
+        if let Some(catalog) = &self.model_catalog {
+            if catalog.preference_unavailable && o.model.is_none() {
+                return Err(crate::Error::ModelUnavailable);
+            }
+            if o.effort.is_none() {
+                o.effort = catalog
+                    .model_efforts
+                    .get(o.model.as_deref().unwrap_or("default"))
+                    .copied();
+            }
+        }
         if o.model
             .as_ref()
             .is_some_and(|name| !p.models.contains_key(name))

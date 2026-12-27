@@ -23,7 +23,7 @@ conversation between assignments.
 
 | Boundary | Owner | Invariant |
 | --- | --- | --- |
-| HTTP and MCP | [server](../src/server.rs) and [protocol](../src/protocol.rs) | Check the lease on admission and authorize again when reading or committing. |
+| HTTP and MCP | [server](../src/server.rs) and [protocol](../src/protocol.rs) | Check the client grant or managed lease on admission and authorize again when reading or committing. |
 | Private operator | [operator](../src/server/operator.rs) and [desktop connection](../desktop/src/connection.rs) | Validate the connection instance and keep credentials out of the webview. |
 | Settings | [execution](../src/execution.rs), [extensions](../src/integrations/claude/extensions.rs) and [settings store](../src/store/settings.rs) | Resolve public selections against the operator catalog. Never accept arbitrary CLI flags or program paths. |
 | Reservation | [store](../src/store.rs) and [schema](../src/schema.sql) | An immediate transaction reserves the sole execution slot. Only a new committed request can trigger a supervisor. |
@@ -35,14 +35,19 @@ conversation between assignments.
 
 - The workspace binding pins the generation, working tree and protected
   assignment scope. A new owner needs fresh directories and a new generation.
-- A lease epoch rotates authority within the same assignment. An old
+- A local credential version or managed lease epoch rotates authority. An old
   controller cannot act on a pending decision after the handoff.
 - A private execution policy revision pins the definitions behind public
   choices. Changing an alias does not invalidate an older session. A listener
   with a different policy cannot queue work for the existing supervisor.
 
 The policy digest covers the typed execution policy, timeout, tool policy,
-pinned launcher identity and model environment file path. It does not attest
+pinned launcher identity and model environment file path. With
+[discovery](../src/integrations/claude/catalog.rs) enabled, a private revision
+also covers the provider input and projected capabilities. Only the digest
+travels on the supervisor pipe. The [profile](../src/integrations/claude/profile.rs)
+projects safe choices before the single resolver runs. No profile content,
+credential or endpoint can be supplied in a tool call. The digest does not attest
 to every external file. Keep external plugin installations and dependencies
 immutable. Model environment files are revalidated on each turn.
 
@@ -55,7 +60,7 @@ MCP or operator request
           ├─ existing request → original identity or conflict
           └─ new request → reserve slot and freeze settings → COMMIT
               └─ start independent supervisor
-                  ├─ claim slot and verify lease
+                  ├─ claim slot and verify authority
                   ├─ launch CLI and service scoped decisions
                   └─ commit outcome, evidence and queue promotion
                       ├─ no child → release execution lock

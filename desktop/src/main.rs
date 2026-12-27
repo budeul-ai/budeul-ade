@@ -74,8 +74,10 @@ async fn pick_session_folder(
 ) -> Result<Value> {
     tauri::async_runtime::spawn_blocking(move || {
         let dir = data_dir(&app)?;
-        let folder = dialogs::Dialogs(window, approval).folder()?;
-        app.state::<Studio>().stage_folder(&dir, &id, &folder)
+        let dialogs = dialogs::Dialogs(window, approval);
+        let folder = dialogs.folder()?;
+        app.state::<Studio>()
+            .stage_folder(&dir, &id, &folder, Some(&dialogs))
     })
     .await
     .map_err(|_| "offline")?
@@ -116,7 +118,13 @@ async fn connect(
             |saved| {
                 if kind == "session-folder" {
                     let picked = studio.take_folder(key.as_deref().ok_or("invalid_selection")?)?;
-                    let profile = profile::new_project(&dialogs, &dir, saved, picked.path()?)?;
+                    let profile = profile::new_project(
+                        &dialogs,
+                        &dir,
+                        saved,
+                        picked.path()?,
+                        picked.setup.as_ref(),
+                    )?;
                     picked.path()?;
                     Ok(profile)
                 } else {

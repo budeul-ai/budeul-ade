@@ -73,16 +73,16 @@ fn session_folder_is_bound_to_one_view_and_launches_only_in_the_selected_tree() 
     let original = studio.connect(&dir, &binary(), |_| Ok(b.clone())).unwrap();
     assert_eq!(original["folder"], json!(work));
     let abandoned = studio
-        .stage_folder(&dir, text(&original, "id"), &work)
+        .stage_folder(&dir, text(&original, "id"), &work, None)
         .unwrap();
     let current = studio.connect(&dir, &binary(), |_| Ok(a.clone())).unwrap();
     assert!(studio.take_folder(text(&abandoned, "key")).is_err());
     assert_eq!(
-        studio.stage_folder(&dir, text(&original, "id"), &work),
+        studio.stage_folder(&dir, text(&original, "id"), &work, None),
         Err("stale_connection")
     );
     let choice = studio
-        .stage_folder(&dir, text(&current, "id"), &work)
+        .stage_folder(&dir, text(&current, "id"), &work, None)
         .unwrap();
     assert_eq!(choice["folder"], json!(work));
     assert!(

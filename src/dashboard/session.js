@@ -1,4 +1,4 @@
-import {fillChoice,noModels} from "./options.js";
+import {fillChoice,modelHint,modelLabel} from "./options.js";
 // New Session chooses an assignment before session_open. Only a native view
 // can pick another working directory. No path is part of a session request.
 export function setupNewSession(controller) {
@@ -24,11 +24,16 @@ export function setupNewSession(controller) {
       "This console uses the configured workspace.");
     view.$("sessionPath").textContent = folder;
     const models = item.models || [];
-    const fallback = item.defaultModel ? item.defaultModel + " · Default" : "Default model";
-    fillChoice(model, [["", fallback], ...models.map(v=>[v,v])], "", !models.length);
-    view.$("sessionModelHint").textContent = !item.models ? "Check model choices in the composer after connecting." :
-      !models.length ? noModels : item.key === form.picked ?
-      "Next, choose a model environment JSON file and confirm file access." : "";
+    const catalog = item.modelCatalog;
+    const fallback = item.defaultModel || catalog?.default_model ?
+      modelLabel(catalog,item.defaultModel)+" · Default" : "Default model";
+    fillChoice(model, [["", fallback], ...models.map(v=>[v,modelLabel(catalog,v,true)])], "", !models.length);
+    model.onchange = () => {
+      view.$("sessionModelHint").textContent = !item.models ?
+        "Check model choices in the composer after connecting." :
+        modelHint(catalog,model.value || item.defaultModel,models.length);
+    };
+    model.onchange();
     message();
     busy(false);
   }
@@ -39,7 +44,8 @@ export function setupNewSession(controller) {
   }
   function current() {
     return {key:"current", name:view.data.workspace || "Workspace", editable:view.data.access === "edit",
-      ...controller.host.sessionWorkspaces?.current(), models:view.data.execution?.models, defaultModel:view.data.execution?.defaults?.model};
+      ...controller.host.sessionWorkspaces?.current(), models:view.data.execution?.models,
+      modelCatalog:view.data.execution?.model_catalog, defaultModel:view.data.execution?.defaults?.model};
   }
   function initTarget() {
     const item = current();

@@ -17,6 +17,7 @@ export class OperatorState {
   mount(previous,next,catalog) {
     if(previous && !this.view.expired){
       this.scope.models=catalog?.models;
+      this.scope.modelCatalog=catalog?.model_catalog;
       this.scope.defaultModel=catalog?.defaults?.model;
       this.#saved.set(previous.instance,this.scope);
     }

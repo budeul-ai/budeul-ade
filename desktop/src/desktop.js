@@ -10,7 +10,8 @@ const invoke=window.__TAURI__.core.invoke;
 const host={request:desktopRequest,showConnection};
 const controller=startOperator(host);
 const {view,runtime}=controller;
-const context={current:()=>connection,busy:()=>connecting};
+let choosingProfile=false;
+const context={current:()=>connection,busy:()=>connecting||choosingProfile};
 const {approvalSheet,approvalChannel}=setupApproval({$:view.$,icon:view.icon,invoke,busy:context.busy,showError});
 const workspaceErrors = {
   no_connection: "",
@@ -26,6 +27,8 @@ const workspaceErrors = {
   invalid_alias: "별칭은 60자 이내로 입력하세요.",
   profile_unavailable: "이전 연결 파일을 찾을 수 없습니다. 작업 공간을 다시 선택하세요.",
   launcher_changed: "실행 파일이 변경되었습니다. 권한과 실행 파일을 다시 확인하세요.",
+  invalid_claude_profile: "Claude Code 사용자 설정 파일과 인증 방식을 확인하세요.",
+  catalog_unavailable: "Claude Code Model을 조회하지 못했습니다. 실행 파일과 설정을 확인하세요.",
   profile_changed: "등록된 파일이 변경됐습니다. 최근 작업 공간에서 변경 내용을 확인하세요.",
   private_file_required: "현재 사용자만 읽고 쓸 수 있는 일반 파일을 선택하세요 (0600).",
   invalid_connection: "ADE에서 만든 open.html 파일이 아닙니다.",
@@ -64,7 +67,7 @@ picker.innerHTML = `
   </section>
   <div class="add-sources"><h3>작업 공간 추가</h3>
   <button data-source="folder">${view.icon("folder",20)}<span><b>프로젝트 폴더 열기</b>
-    <small>폴더와 모델 환경 JSON을 선택하고 로컬에서 시작합니다.</small></span>${view.icon("right")}</button>
+    <small>Claude Code login 또는 비공개 JSON으로 시작합니다.</small></span>${view.icon("right")}</button>
   <button data-source="local">${view.icon("terminal",20)}<span><b>로컬 설정 열기</b>
     <small>이미 준비한 config.json으로 포함된 ADE 데몬을 시작합니다.</small></span>${view.icon("right")}</button>
   <button data-source="attach">${view.icon("activity",20)}<span><b>실행 중인 ADE 연결</b>
@@ -315,9 +318,13 @@ host.sessionWorkspaces = {
   current: () => ({key:connection.key, folder:connection.folder, attached:connection.attached}),
   list: async () => (await invoke("workspaces")).map(item => {
     const previous = runtime.lookup(item.instance);
-    return {...item, models:previous?.models, defaultModel:previous?.defaultModel};
+    return {...item, models:previous?.models, modelCatalog:previous?.modelCatalog, defaultModel:previous?.defaultModel};
   }),
-  pick: () => invoke("pick_session_folder", {id:connection.id, approval:approvalChannel()}),
+  pick: async () => {
+    choosingProfile=true;
+    try {return await invoke("pick_session_folder", {id:connection.id, approval:approvalChannel()});}
+    finally {choosingProfile=false;if (approvalSheet.open)approvalSheet.close();}
+  },
   discard: key => invoke("discard_session_folder", {key}).catch(() => {}),
   connect: (key, picked) => connectWorkspace(picked ? "session-folder" : "recent", key),
   error: code => code === "dismissed" ? "Folder setup cancelled. Choose a folder to try again." :

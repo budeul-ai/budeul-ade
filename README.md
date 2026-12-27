@@ -34,6 +34,12 @@ On Linux, use the standalone binary and `budeul-ade serve --config FILE`. The de
 
 ### Configure Claude Code
 
+For new local folders choose **Use Claude Code login** or **Use JSON…**.
+The trusted CLI supplies available models and the desktop applies allowed
+user preferences. **Refresh models** updates the catalog. Native login
+uses Claude Code's user home and transcript storage. See the
+[profile and isolation guide](docs/linux.md#personal-claude-code-profile).
+
 Choose an allowed **Model** for a new session. The composer overrides **Model**, **Effort** and **Permission mode** for one turn. The menu shows Claude Code values such as `dontAsk`, `plan`, `acceptEdits` and `manual`. Open the sliders
 to save a session profile, import selected fields from Claude settings, or
 choose registered extensions. For headless control see [MCP settings and one-use
@@ -43,7 +49,7 @@ approvals](docs/protocol.md#execution-settings-and-permissions) and
 Existing workspaces can save model aliases and profiles through
 [`workspace_settings`](docs/protocol.md#workspace-profiles). For headless
 management issue a [separate operator token](docs/linux.md#settings-client).
-Back up idle state before upgrading to database version 3.
+Back up idle state before upgrading to database version 4.
 
 For a [persistent local workspace](docs/linux.md#personal-headless-workspace)
 use `scripts/workspace.py local`. A trusted local owner can reopen an idle

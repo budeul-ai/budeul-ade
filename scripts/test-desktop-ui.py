@@ -22,7 +22,7 @@ const snapshotFor = key => {
   for (const entry of fake.opened.filter(item=>item.key===key))
     sessions.unshift({id:entry.id,label:entry.args.label,closed:false,number:3,turns:[]});
   sessions.sort((a,b)=>Number(b.id===read(key))-Number(a.id===read(key)));
-  const execution = {models:key==="demo"?["sonnet","opus"]:key==="picked"?["haiku","sonnet","opus"]:[],efforts:["low","high"],
+  const execution = {models:key==="demo"?["sonnet","opus"]:key==="picked"?["haiku","sonnet","opus","claude-fable-5-2[1m]"]:[],efforts:["low","high"],
     permission_modes:["plan","dontAsk"],defaults:{permission_mode:"dontAsk"},profiles:{}};
   return {sessions, execution, workspace:key, generation:1, revision:"initial", access:"read",
       at:Math.floor(Date.now()/1000),quarantined:false};
@@ -31,10 +31,26 @@ window.__TAURI__ = {core:{Channel:class {},invoke: async (name, args={}) => {
   fake.calls.push([name,args]);
   if(name==="workspaces") return fake.entries;
   if(name==="pending_reviews") return fake.waiting || [];
+  if(name==="answer_approval" && args.id==="login") {
+    fake.loginReply=args.choice;
+    fake.resumeLogin();
+    return;
+  }
   if(name==="discard_session_folder") return;
   if(name==="pick_session_folder") {
     if(fake.cancelPicker) throw "dismissed";
-    return {key:"folder-ticket",name:"New <Project>",folder:"/Users/demo/projects/New <Project>",models:["haiku","sonnet","opus"]};
+    if(fake.login) {
+      const prompt={title:"Claude Code authentication",action:"Use Claude Code login",chooseLogin:true,details:"Trusted CLI"};
+      await new Promise(resolve=>{
+        fake.resumeLogin=resolve;
+        args.approval.onmessage({id:"login",prompt});
+      });
+    }
+    const id="claude-fable-5-2[1m]";
+    return {key:"folder-ticket",name:"New <Project>",folder:"/Users/demo/projects/New <Project>",
+      models:["haiku","sonnet","opus",id],defaultModel:id,modelCatalog:{available:true,
+      models:[{value:id,display_name:"Fable 5.2 [1m]",resolved_model:"claude-fable-5-2",efforts:["low","xhigh","max"]}]}};
+
   }
   if(name==="disconnect"){
     delete fake.entries.find(e=>e.key===args.key).instance;
@@ -247,8 +263,13 @@ def session_picker(browser, width):
     page.evaluate("fake.cancelPicker=true")
     page.click("#chooseSessionFolder")
     expect(page.locator("#sessionWorkspace")).to_have_value("review")
-    page.evaluate("fake.cancelPicker=false")
+    page.evaluate("fake.cancelPicker=false;fake.login=true")
     page.click("#chooseSessionFolder")
+    expect(page.locator("#approvalSheet [data-reply=file]")).to_be_visible()
+    page.click("#approvalSheet [data-reply=confirm]")
+    expect(page.locator("#sessionModel option").first).to_have_text("Fable 5.2 [1m] · Default")
+    assert page.evaluate("fake.loginReply")=="confirm"
+    page.evaluate("fake.login=false")
     expect(page.locator("#sessionPath")).to_have_text("/Users/demo/projects/New <Project>")
     assert not page.locator("#sessionPath project").count()
     assert page.evaluate("JSON.parse(localStorage.getItem('fixture:active'))") == "review"
@@ -261,12 +282,13 @@ def session_picker(browser, width):
     assert page.evaluate("fake.opened.length") == 1
     page.evaluate("fake.cancelSetup=false")
     page.click("#chooseSessionFolder")
-    page.select_option("#sessionModel", "opus")
+    page.select_option("#sessionModel", "claude-fable-5-2[1m]")
+    expect(page.locator("#sessionModelHint")).to_have_text("claude-fable-5-2")
     page.click("#createSession")
     expect(page.locator("#title")).to_have_text("Selected folder")
     created = page.evaluate("fake.opened[1]")
     assert created["key"] == "picked"
-    assert created["args"]["options"] == {"model":"opus"}
+    assert created["args"]["options"] == {"model":"claude-fable-5-2[1m]"}
     assert set(created["args"]) == {"request_id","label","options"}
     assert not page.evaluate("fake.calls.some(([,a])=>a.name==='turn_start')")
     page.evaluate("desktopAction('new')")

@@ -38,7 +38,7 @@ The connector should reach ADE through a private HTTPS gateway with verified cli
 
 ## Isolate the actual subprocess
 
-The built-in runner clears the parent environment, gives each session a private HOME and config directory, and starts a separate process group. It supplies a fixed Claude Code argument list. The default read profile allows Read, Glob and Grep. The edit profile adds Write and Edit. Bash is absent unless the operator configures up to eight exact entry points named `ade-test-*`. The API and relay paths run in bare mode. A dedicated subscription workspace can use the separate [setup token](#subscription-token) path.
+The built-in runner clears the parent environment, gives each session a private HOME and config directory by default, and starts a separate process group. It supplies a fixed Claude Code argument list. The default read profile allows Read, Glob and Grep. The edit profile adds Write and Edit. Bash is absent unless the operator configures up to eight exact entry points named `ade-test-*`. The API and relay paths run in bare mode. A dedicated subscription workspace can use the separate [setup token](#subscription-token) path.
 
 **A process group and CLI permission settings cannot isolate hostile code.** For an untrusted checkout, install a separately controlled launcher. The Linux examples require unprivileged user namespaces, Bubblewrap and a dedicated image layout. Validate the examples against your distribution before enabling them.
 
@@ -85,6 +85,39 @@ Set `"model_discovery":true` on a trusted configuration and check
 runs only the pinned executable with a bounded timeout. It can contact the
 configured account. Keep discovery disabled for wrappers that cannot handle
 control requests. Existing configurations default to static operator policy.
+
+### Personal Claude Code profile
+
+Use this opt-in configuration only for trusted personal projects. Add these
+fields to an existing **local** configuration and leave `model_env_file`
+unset when using the OS login.
+
+```json
+{
+  "access": "local",
+  "model_discovery": true,
+  "claude_login": true,
+  "claude_settings": true
+}
+```
+
+- Check the selected user's sign-in with `claude auth status` outside ADE.
+  `claude_login` lets the installed CLI use its usual account and transcript
+  location under the OS user's home. ADE does not read credential contents.
+  Keep the same account and storage mode when resuming sessions.
+- `claude_settings` reads only a projection of `~/.claude/settings.json`.
+  To use another file, set the absolute `claude_settings_file` outside the
+  workspace and session homes. Use an owned regular file up to 256 KiB without
+  group or public writes. A missing user default is allowed. Explicit paths
+  must exist. Unsafe or malformed profiles return `invalid_claude_profile`.
+  The settings projection also works with isolated setup-token sessions.
+- The CLI receives an explicit tool list, restricted execution, a strict MCP
+  configuration and disabled slash commands. Native login uses
+  [safe mode](https://code.claude.com/docs/en/cli-reference). Administrator
+  policies can still apply. An OS account with private credentials and
+  history is a trust boundary. Keep remote or untrusted assignments in a
+  separate sandbox with their own homes. Named shell tests and executable
+  extension profiles are incompatible with personal profile integration.
 
 ## Independent local MCP clients
 

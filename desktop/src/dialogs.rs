@@ -77,6 +77,18 @@ impl Dialogs {
         }
     }
 
+    pub fn login(&self, description: String) -> Result<bool> {
+        let answer = self.ask(
+            json!({"title":"Claude Code authentication","details":description,
+            "chooseLogin":true,"action":"Use Claude Code login"}),
+        )?;
+        match answer.as_str() {
+            "confirm" => Ok(true),
+            "file" => Ok(false),
+            _ => Err("dismissed"),
+        }
+    }
+
     pub fn access(&self, description: String) -> Result<&'static str> {
         let answer = self.ask(
             json!({"title":"Claude Code 접근 권한","details":description,"chooseAccess":true}),

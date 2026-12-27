@@ -98,9 +98,28 @@ impl Studio {
         Ok(result)
     }
 
-    pub fn stage_folder(&self, dir: &Path, view_id: &str, path: &Path) -> Result<Value> {
-        let folder = SessionFolder::pick(dir, path)?;
-        let preview = profile::folder_preview(dir, &folder, &Registry::load(dir)?)?;
+    pub fn stage_folder(
+        &self,
+        dir: &Path,
+        view_id: &str,
+        path: &Path,
+        dialogs: Option<&crate::dialogs::Dialogs>,
+    ) -> Result<Value> {
+        self.state()?.active(view_id)?;
+        let mut folder = SessionFolder::pick(dir, path)?;
+        let mut preview = profile::folder_preview(dir, &folder, &Registry::load(dir)?)?;
+        if preview["newFolder"] == true
+            && let Some(dialogs) = dialogs
+        {
+            let setup = profile::FolderSetup::choose(dialogs, folder.path()?)?;
+            let info =
+                setup.preview(&crate::connection::bundled_program()?, dir, folder.path()?)?;
+            preview["models"] = info["models"].clone();
+            preview["defaultModel"] = info["defaults"]["model"].clone();
+            preview["modelCatalog"] = info["model_catalog"].clone();
+            folder.path()?;
+            folder.setup = Some(setup);
+        }
         let mut open = self.state()?;
         let view = open
             .view

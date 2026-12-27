@@ -24,7 +24,7 @@ budeul ADE는 에이전트가 준비된 작업 공간에서 Claude Code를 제�
 
 ⌘O의 최근 작업 공간 목록에서 이전 작업을 열 수 있습니다. 같은 작업 공간과 제어 권한이 확인되면 마지막으로 선택한 세션으로 돌아갑니다. 화면을 전환해도 에이전트는 열린 작업 공간의 MCP 주소를 계속 사용할 수 있습니다. 연필 버튼으로 별칭을 지정하거나 연결을 끊을 수 있습니다. 연결을 끊거나 앱을 종료하면 앱이 실행한 리스너가 종료됩니다. 목록에서 제거해도 프로젝트 파일과 대화 기록은 유지됩니다.
 
-- **프로젝트 폴더 열기**는 신뢰하는 폴더와 모델 환경 JSON을 선택해 새 작업을 시작합니다. 기본 선택은 읽기 전용입니다. 편집 허용 시 실제 파일이 변경됩니다.
+- **프로젝트 폴더 열기**는 신뢰하는 폴더를 고른 뒤 **Use Claude Code login** 또는 **Use JSON…**을 선택합니다. 기본 선택은 읽기 전용입니다. 편집 허용 시 실제 파일이 변경됩니다.
 - **로컬 설정 열기**는 기존 `config.json`으로 앱에 동봉된 데몬을 실행합니다. 앱 안에서 실행 파일과 권한을 확인하세요. 설정이나 실행 파일이 바뀌면 다시 확인합니다. 편집 근거를 수집할 때는 작업 시작 전에 `evidence_files`를 지정합니다.
 - **실행 중인 ADE 연결**은 같은 컴퓨터에서 `serve --ui`로 만든 비공개 `open.html`을 선택합니다. 기존 세션이 보존됩니다.
 
@@ -36,9 +36,9 @@ budeul ADE는 에이전트가 준비된 작업 공간에서 Claude Code를 제�
 
 ### Claude Code 실행 설정
 
-기존 작업 공간에도 [`workspace_settings`](docs/protocol.md#workspace-profiles)로 모델과 프로필을 저장할 수 있습니다. 헤드리스 환경에서는 [설정 전용 토큰](docs/linux.md#settings-client)을 발급합니다. DB 버전 3으로 올리기 전에 진행 중인 작업이 없는 상태에서 백업하세요.
+기존 작업 공간에도 [`workspace_settings`](docs/protocol.md#workspace-profiles)로 모델과 프로필을 저장할 수 있습니다. 헤드리스 환경에서는 [설정 전용 토큰](docs/linux.md#settings-client)을 발급합니다. DB 버전 4으로 올리기 전에 진행 중인 작업이 없는 상태에서 백업하세요.
 
-**New Session**에서 허용된 **Model**을 선택하면 세션의 기본값이 됩니다. 입력창의 **Model**, **Effort**, **Permission mode**는 이번 실행에만 적용됩니다. 메뉴에는 Claude Code의 `dontAsk`, `plan`, `acceptEdits`, `manual` 같은 값을 그대로 표시합니다. 조절 아이콘으로 세션 기본값을 저장하고 Claude 설정에서 허용된 항목을 가져오거나 등록된 확장을 선택하세요. **Model**이 비활성화된 기존 작업 공간은 **Workspace settings**에서 사용할 모델과 프로필을 저장하세요. 운영자가 지정한 모델 목록이 있으면 그 범위에서 선택합니다. 새 폴더로 만든 작업 공간에는 `haiku`, `opus`, `sonnet`이 등록됩니다. 실제 사용 가능 여부는 모델 제공자와 계정에 따라 달라집니다. [MCP 설정과 승인](docs/protocol.md#execution-settings-and-permissions), [운영자 설정](docs/linux.md#claude-code-execution-policy)을 참고하세요.
+**New Session**에서 허용된 **Model**을 선택하면 세션의 기본값이 됩니다. 입력창의 **Model**, **Effort**, **Permission mode**는 이번 실행에만 적용됩니다. 메뉴에는 Claude Code의 `dontAsk`, `plan`, `acceptEdits`, `manual` 같은 값을 그대로 표시합니다. 조절 아이콘으로 세션 기본값을 저장하고 Claude 설정에서 허용된 항목을 가져오거나 등록된 확장을 선택하세요. **Model**이 비활성화된 기존 작업 공간은 **Workspace settings**에서 사용할 모델과 프로필을 저장하세요. 운영자가 지정한 모델 목록이 있으면 그 범위에서 선택합니다. 새 폴더에서는 설치된 Claude Code에 모델 목록을 조회하고, 허용된 사용자 설정에서 전체 ID, `[1m]`, 모델별 Effort와 Permission mode를 읽습니다. **Refresh models**로 다시 조회할 수 있습니다. Claude Code login을 사용하면 CLI가 사용자 홈에서 인증과 대화 기록을 관리합니다. [개인 프로필과 격리 범위](docs/linux.md#personal-claude-code-profile)를 확인하세요. [MCP 설정과 승인](docs/protocol.md#execution-settings-and-permissions), [운영자 설정](docs/linux.md#claude-code-execution-policy)을 참고하세요.
 
 [개인용 로컬 워크스페이스](docs/linux.md#personal-headless-workspace)는 `scripts/workspace.py local`로 만듭니다. 워크스페이스 자체는 만료되지 않습니다. [클라이언트별 권한](docs/linux.md#independent-local-mcp-clients)으로 worker, reviewer, settings를 구분합니다. 아래 예제는 이전 버전과 호환되는 임시 권한을 사용합니다.
 
@@ -131,7 +131,7 @@ python3 examples/stonetread/run.py --terra --model-env "$HOME/ade-private/model.
 
 `<generated-token>` 부분은 실제 발급값으로 교체합니다. 운영 설정의 `claude_path`에는 신뢰하는 Claude Code 실행 파일을, `model_env_file`에는 위 JSON 파일의 절대 경로를 지정합니다. `test_commands`는 비워 둡니다. `budeul-ade check --config <설정파일>`은 파일과 설정만 검사합니다. 토큰은 MCP 클라이언트용 인증 정보와 분리하고 대화·명령 인자·로그에 남기지 않습니다.
 
-[Claude Code의 `--bare` 모드](https://code.claude.com/docs/en/headless#start-faster-with-bare-mode)는 구독 토큰을 읽지 않습니다. 이 토큰 하나만 설정한 경우 ADE는 `--safe-mode`를 사용합니다. 다른 인증값·서버 주소·사용자 지정 헤더·모델 환경 변수와 함께 설정할 수 없습니다. 기존 API·중계 경로에서는 `--bare`를 유지합니다. 모든 방식에 `--restricted`, 엄격한 MCP 설정, 슬래시 명령 비활성화, 기본 비대화식 권한 검사와 세션별 홈을 적용합니다.
+[Claude Code의 `--bare` 모드](https://code.claude.com/docs/en/headless#start-faster-with-bare-mode)는 구독 토큰을 읽지 않습니다. 이 토큰 하나만 설정한 경우 ADE는 `--safe-mode`를 사용합니다. 다른 인증값·서버 주소·사용자 지정 헤더·모델 환경 변수와 함께 설정할 수 없습니다. 기존 API·중계 경로에서는 `--bare`를 유지합니다. 별도 인증 파일을 사용하면 `--restricted`, 엄격한 MCP 설정, 슬래시 명령 비활성화, 기본 비대화식 권한 검사와 세션별 홈을 적용합니다.
 
 ## 운영할 때
 

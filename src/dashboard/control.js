@@ -17,7 +17,7 @@ export function startOperator(host){
   const toolbar = document.querySelector(".toolbar");
   document
     .querySelector("#sidebar .heading")
-    .insertAdjacentHTML("beforebegin", `<button id="newSession">${view.icon("edit", 15)} New Session</button>`);
+    .insertAdjacentHTML("beforebegin", `<button id="newSession" disabled>${view.icon("edit", 15)} New Session</button>`);
   toolbar
     .querySelector("#mode")
     .insertAdjacentHTML(
@@ -34,6 +34,7 @@ export function startOperator(host){
     workspace_settings_invalid:"Repair workspace settings before starting another turn.",
     workspace_settings_forbidden:"Only a workspace operator may change these settings.",
     invalid_profile:"Choose a unique profile name with letters, digits, hyphens, periods or underscores.",
+    effort_unavailable:"This Model does not support the selected Effort. Check session settings.",
     model_unavailable: "Model unavailable. Choose a model allowed by this workspace.",
     approval_stale: "The target changed. Deny this request and ask for a new edit.",
     preview_unavailable: "The preview is unavailable. Inspect the file before continuing.",

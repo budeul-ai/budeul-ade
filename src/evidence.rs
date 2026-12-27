@@ -94,6 +94,7 @@ impl Filter {
         ]
         .into_iter()
         .chain(cfg.lease_file.as_ref())
+        .chain(cfg.claude_settings_file.as_ref())
         .map(|s| s.to_string_lossy().to_string())
         .collect::<Vec<_>>();
         if let Some(path) = &cfg.model_env_file {

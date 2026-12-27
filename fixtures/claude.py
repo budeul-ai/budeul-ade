@@ -69,6 +69,10 @@ def main():
         assert all(arg in argv for arg in ("--safe-mode", "--restricted", "--strict-mcp-config", "--disable-slash-commands"))
         assert argv[argv.index("--tools")+1]==""
         assert Path.cwd().name.startswith("catalog-")
+        if "--settings" in argv:
+            projected=json.loads(argv[argv.index("--settings")+1])
+            assert set(projected) <= {"model","effortLevel","modelSettings"}
+            assert "CANARY" not in json.dumps(projected)
         requests=[json.loads(line) for line in sys.stdin]
         assert [r["request"]["subtype"] for r in requests]==["list_models","get_settings","initialize"]
         assert all(r["type"]=="control_request" for r in requests)
