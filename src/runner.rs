@@ -1,6 +1,7 @@
 //! A supervisor is a short-lived, independent process. It owns a process group,
 //! monitors a cancellation record, and stores the result even if HTTP disappears.
 pub mod check;
+mod permissions;
 mod stream;
 
 use crate::{
@@ -216,7 +217,7 @@ fn run(
     {
         return Outcome::error("failed", "lease_changed");
     }
-    let options = match job.cfg.resolve(None, &Default::default()) {
+    let options = match db.options(&job.id) {
         Ok(o) => o,
         Err(e) => return Outcome::error("failed", e),
     };
@@ -229,7 +230,22 @@ fn run(
     let stdout = group.child.stdout.take().expect("piped stdout");
     let (send, recv) = mpsc::sync_channel(8);
     thread::spawn(move || stream::read(stdout, send));
-    let submitted = thread::spawn(move || stdin.write_all(prompt.as_bytes()));
+    let manual = options.permission_mode == Some(crate::execution::Mode::Manual);
+    let mut channel = permissions::Channel::default();
+    let (writer, inputs) = mpsc::sync_channel::<serde_json::Value>(16);
+    let mut pipe = manual.then_some(writer);
+    let submitted = thread::spawn(move || -> io::Result<()> {
+        if !manual {
+            return stdin.write_all(prompt.as_bytes());
+        }
+        let user = serde_json::json!({"type":"user","message":{"role":"user","content":prompt}});
+        for frame in std::iter::once(user).chain(inputs) {
+            serde_json::to_writer(&mut stdin, &frame)?;
+            stdin.write_all(b"\n")?;
+            stdin.flush()?;
+        }
+        Ok(())
+    });
     let deadline = Instant::now()
         + Duration::from_secs(options.timeout_seconds.unwrap_or(job.cfg.timeout_seconds));
     let mut next_check = Instant::now();
@@ -246,6 +262,11 @@ fn run(
                 Ok(true) => return group.stop("cancelled", "cancelled"),
                 Err(_) => return group.stop("failed", "lease_or_storage_lost"),
             }
+            if let Some(writer) = &pipe
+                && let Err(error) = channel.flush(job, db, writer)
+            {
+                return group.stop("failed", error);
+            }
             next_check = Instant::now() + Duration::from_millis(150);
         }
         if !eof {
@@ -257,6 +278,20 @@ fn run(
             match recv.recv_timeout(Duration::from_millis(40)) {
                 Ok(Ok(frame)) => {
                     quiet_after_exit = None;
+                    if let Some(writer) = &pipe
+                        && matches!(
+                            frame["type"].as_str(),
+                            Some("control_request" | "control_cancel_request")
+                        )
+                    {
+                        if let Err(e) = channel.accept(job, db, &capture.filter, &frame, writer) {
+                            return group.stop("failed", e);
+                        }
+                        continue;
+                    }
+                    if frame["type"] == "result" {
+                        pipe.take();
+                    }
                     capture.observe(&job.cfg, &frame);
                     match output.accept(frame, &capture.filter) {
                         Ok(Some((kind, text))) => {
@@ -283,6 +318,7 @@ fn run(
         }
         match group.exited() {
             Ok(Some(status)) => {
+                pipe.take();
                 if !matches!(submitted.join(), Ok(Ok(()))) {
                     return Outcome::error("unknown", "input_interrupted");
                 }

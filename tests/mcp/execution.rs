@@ -1,0 +1,189 @@
+use super::*;
+
+const REVIEW: &str = "test-only-independent-review-secret-12345";
+fn host() -> Host {
+    Host::configured(|cfg| {
+        cfg["tools"] = json!("edit");
+        cfg["allow_followups"] = json!(true);
+        cfg["execution"] = json!({"models":{"quick":"sonnet"},"approval_sha256":hex::encode(Sha256::digest(REVIEW.as_bytes())),
+            "approval_seconds":8,"profiles":{"review":{"permission_mode":"plan","effort":"high"}},"max_budget_usd":4});
+    })
+}
+#[tokio::test]
+async fn settings_are_frozen_and_replay_safe() {
+    let mut h = host();
+    let c = h.client(false).await;
+    let policy = call(&c, "workspace_capabilities", json!({})).await;
+    assert_eq!(policy["execution"]["models"], json!(["quick"]));
+    assert!(
+        !policy.to_string().contains("sonnet") && !policy.to_string().contains("approval_sha256")
+    );
+    let open_args = json!({"request_id":"session","profile":"review","options":{"model":"quick"}});
+    let sid = call(&c, "session_open", open_args.clone()).await["session_id"].clone();
+    rejected(
+        &c,
+        "session_open",
+        json!({"request_id":"session"}),
+        "request_conflict",
+    )
+    .await;
+    let args = json!({"session_id":sid,"request_id":"start","prompt":"inspect-options","options":{"max_turns":8}});
+    let tid = call(&c, "turn_start", args.clone()).await["turn_id"].clone();
+    let settings = json!({"session_id":sid,"request_id":"edit","expected_revision":0,"settings":{"options":{"permission_mode":"acceptEdits"}}});
+    let applied = call(&c, "session_settings", settings.clone()).await;
+    assert_eq!(applied["revision"], 1);
+    let result = finish(&c, &sid, "start").await;
+    assert_eq!(
+        serde_json::from_str::<Value>(result["answer"].as_str().unwrap()).unwrap(),
+        json!(["sonnet", "high", "plan", "read", "8", "4"])
+    );
+    h.start();
+    let c = h.client(true).await;
+    assert_eq!(call(&c, "turn_start", args).await["turn_id"], tid);
+    assert_eq!(call(&c, "session_open", open_args).await["session_id"], sid);
+    assert_eq!(
+        call(&c, "session_settings", settings.clone()).await,
+        applied
+    );
+    assert_eq!(
+        call(&c, "session_settings", json!({"session_id":sid})).await,
+        applied
+    );
+    let mut stale = settings;
+    stale["request_id"] = json!("other");
+    rejected(&c, "session_settings", stale, "settings_changed").await;
+    for (key, options, reason) in [
+        ("start", json!({"effort":"low"}), "request_conflict"),
+        ("new", json!({"model":"internal"}), "model_unavailable"),
+        (
+            "new",
+            json!({"max_budget_usd":5}),
+            "execution_limit_exceeded",
+        ),
+        (
+            "new",
+            json!({"permission_mode":"bypassPermissions"}),
+            "invalid_arguments",
+        ),
+    ] {
+        rejected(
+            &c,
+            "turn_start",
+            json!({"session_id":sid,"request_id":key,"prompt":"inspect-options","options":options}),
+            reason,
+        )
+        .await;
+    }
+    assert_eq!(h.launches(), 1);
+}
+async fn waiting(c: &Client, sid: &Value) -> Value {
+    for _ in 0..30 {
+        let page = call(
+            c,
+            "turn_read",
+            json!({"session_id":sid,"request_id":"one","view":"status","wait_ms":250}),
+        )
+        .await;
+        if page["phase"] == "waiting_for_approval" {
+            assert!(!page.to_string().contains("PRIVATE_INPUT"));
+            assert_eq!(page["approval"]["target"], "review.txt");
+            return json!({"session_id":sid,"turn_id":page["turn_id"],"approval_id":page["approval"]["approval_id"]});
+        }
+        assert!(
+            matches!(page["status"].as_str(), Some("queued" | "running")),
+            "{page}"
+        );
+    }
+    panic!("missing approval")
+}
+
+#[tokio::test]
+async fn approval_survives_listener_loss_and_requires_independent_authority() {
+    for decision in ["allow", "deny"] {
+        let mut h = host();
+        let c = h.client(false).await;
+        let sid = open(&c, "review").await;
+        call(&c,"turn_start",json!({"session_id":sid,"request_id":"one","prompt":"write","options":{"permission_mode":"manual"}})).await;
+        let mut choice = waiting(&c, &sid).await;
+        h.start();
+        let c = h.client(false).await;
+        assert_eq!(choice, waiting(&c, &sid).await);
+        choice["decision"] = json!(decision);
+        rejected(&c, "approval_respond", choice.clone(), "approval_forbidden").await;
+        h.token.push_str(&format!(".{REVIEW}"));
+        let reviewer = h.client(true).await;
+        rejected(
+            &reviewer,
+            "session_open",
+            json!({"request_id":"forbidden"}),
+            "reviewer_read_only",
+        )
+        .await;
+        for _ in 0..2 {
+            assert_eq!(
+                call(&reviewer, "approval_respond", choice.clone()).await["decision"],
+                decision
+            );
+        }
+        choice["decision"] = json!(if decision == "allow" { "deny" } else { "allow" });
+        rejected(&reviewer, "approval_respond", choice, "request_conflict").await;
+        let result = finish(&c, &sid, "one").await;
+        assert_eq!(
+            result["answer"],
+            if decision == "allow" {
+                "approved"
+            } else {
+                "denied"
+            },
+            "{result}"
+        );
+        assert_eq!(h.work("review.txt").exists(), decision == "allow");
+        assert_eq!(h.launches(), 1);
+    }
+}
+
+#[tokio::test]
+async fn queue_settings_snapshot_matches_promoted_turn() {
+    let h = host();
+    let c = h.client(false).await;
+    let sid = open(&c, "follow").await;
+    let id = start(&c, &sid, "one", "wait").await["turn_id"].clone();
+    h.pids().await;
+    let mut args = json!({"turn_id":id,"session_id":sid,"request_id":"two","action":"queue","prompt":"inspect-options","profile":"review"});
+    call(&c, "turn_followup", args.clone()).await;
+    args["options"] = json!({"effort":"low"});
+    rejected(&c, "turn_followup", args, "request_conflict").await;
+    call(&c,"session_settings",json!({"session_id":sid,"request_id":"edit","expected_revision":0,"settings":{"options":{"model":"quick"}}})).await;
+    fs::write(h.work("release"), b"done").unwrap();
+    finish(&c, &sid, "one").await;
+    let next = finish(&c, &sid, "two").await;
+    assert_eq!(next["execution"]["options"]["effort"], "high");
+    assert!(next["execution"]["options"]["model"].is_null());
+}
+
+#[tokio::test]
+async fn manual_only_workspace_cannot_be_downgraded_and_late_grants_fail() {
+    let mut h = Host::configured(|cfg| {
+        cfg["tools"] = json!("edit");
+        cfg["execution"] = json!({"require_approval":true,"approval_seconds":2,"approval_sha256":hex::encode(Sha256::digest(REVIEW.as_bytes()))});
+    });
+    let c = h.client(false).await;
+    let sid = open(&c, "manual").await;
+    for mode in ["dontAsk", "auto", "acceptEdits"] {
+        rejected(&c,"turn_start",json!({"session_id":sid,"request_id":"one","prompt":"write","options":{"permission_mode":mode}}),"permission_mode_unavailable").await;
+    }
+    start(&c, &sid, "one", "write").await;
+    let mut choice = waiting(&c, &sid).await;
+    choice["decision"] = json!("allow");
+    let result = finish(&c, &sid, "one").await;
+    assert_eq!(result["error"], "approval_expired");
+    h.token.push_str(&format!(".{REVIEW}"));
+    rejected(
+        &h.client(true).await,
+        "approval_respond",
+        choice,
+        "approval_inactive",
+    )
+    .await;
+    assert!(!h.work("review.txt").exists());
+}

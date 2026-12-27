@@ -1,4 +1,4 @@
-//! Public MCP surface. Inputs have no path, credential, CLI argument or model selector.
+//! Public MCP surface. Inputs have no path, credential, CLI argument or private model ID.
 use crate::{
     Result,
     config::{MAX_PROMPT, valid_id},
@@ -8,9 +8,45 @@ use schemars::JsonSchema;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 
+use crate::execution::Options;
+
+#[derive(Default, Clone, serde::Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Choice {
+    pub profile: Option<String>,
+    pub options: Options,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub session_id: String,
+    pub request_id: Option<String>,
+    pub expected_revision: Option<i64>,
+    pub settings: Option<Choice>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Decide {
+    pub session_id: String,
+    pub turn_id: String,
+    pub approval_id: String,
+    pub decision: Decision,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Decision {
+    Allow,
+    Deny,
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Open {
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub options: Options,
     /// Optional public title for the operator view. Never put an instruction or credential here.
     #[schemars(length(min = 1, max = 80))]
     pub label: Option<String>,
@@ -21,6 +57,9 @@ pub struct Open {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Start {
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub options: Options,
     pub session_id: String,
     #[schemars(length(min = 1, max = 128))]
     pub request_id: String,
@@ -106,6 +145,9 @@ pub enum Delivery {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Followup {
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub options: Options,
     pub session_id: String,
     /// Original running turn. Never redirected to a later turn.
     pub turn_id: String,
@@ -120,6 +162,8 @@ fn valid_prompt(prompt: &str) -> bool {
 }
 
 pub enum Action {
+    Settings(Settings),
+    Decide(Decide),
     Followup(Followup),
     List(List),
     Capabilities(Empty),
@@ -140,6 +184,8 @@ fn parse<T: DeserializeOwned>(args: Value) -> Result<T> {
 impl Action {
     pub fn parse(name: &str, args: Value) -> Result<Self> {
         let action = match name {
+            "session_settings" => Self::Settings(parse(args)?),
+            "approval_respond" => Self::Decide(parse(args)?),
             "turn_followup" => Self::Followup(parse(args)?),
             "session_list" => Self::List(parse(args)?),
             "workspace_capabilities" => Self::Capabilities(parse(args)?),
@@ -153,6 +199,17 @@ impl Action {
         };
         let valid = match &action {
             Self::Capabilities(_) => true,
+            Self::Settings(a) => {
+                valid_id(&a.session_id)
+                    && match (&a.request_id, a.expected_revision, &a.settings) {
+                        (None, None, None) => true,
+                        (Some(id), Some(rev), Some(_)) => valid_id(id) && rev >= 0,
+                        _ => false,
+                    }
+            }
+            Self::Decide(a) => {
+                valid_id(&a.session_id) && valid_id(&a.turn_id) && valid_id(&a.approval_id)
+            }
             Self::Followup(a) => {
                 valid_id(&a.session_id)
                     && valid_id(&a.turn_id)
@@ -161,7 +218,11 @@ impl Action {
                         Delivery::Queue | Delivery::Immediate => {
                             a.prompt.as_deref().is_some_and(valid_prompt)
                         }
-                        _ => a.prompt.is_none(),
+                        _ => {
+                            a.prompt.is_none()
+                                && a.profile.is_none()
+                                && a.options == Options::default()
+                        }
                     }
             }
             Self::List(a) => {
@@ -218,7 +279,7 @@ fn build_tools() -> Vec<Tool> {
             name,
             "workspace_capabilities" | "session_list" | "turn_read"
         );
-        let coding = matches!(name, "turn_start" | "turn_followup");
+        let coding = matches!(name, "turn_start" | "turn_followup" | "approval_respond");
         let hints = ToolAnnotations::default()
             .read_only(reads)
             .idempotent(true)
@@ -241,7 +302,7 @@ fn build_tools() -> Vec<Tool> {
         ),
         spec::<Start>(
             "turn_start",
-            "Start one instruction. On a lost reply use turn_read with the same session_id and request_id. Retries must keep the exact prompt. Never replay an unknown outcome.",
+            "Start one instruction. On a lost reply use turn_read with the same session_id and request_id. Check workspace_capabilities for profile and options. Retries must keep the same prompt and options. Never replay an unknown outcome.",
         ),
         spec::<Check>(
             "check_start",
@@ -262,6 +323,14 @@ fn build_tools() -> Vec<Tool> {
         spec::<Close>(
             "session_close",
             "Close an idle conversation. Recorded results remain readable.",
+        ),
+        spec::<Settings>(
+            "session_settings",
+            "Get the current settings with session_id. To replace them for future turns, include settings, expected_revision and a fresh request_id. Use workspace_capabilities for allowed options.",
+        ),
+        spec::<Decide>(
+            "approval_respond",
+            "Only an authorized reviewer may allow or deny this pending tool call once. Use the original approval_id, session_id and turn_id.",
         ),
     ]
 }

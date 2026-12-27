@@ -149,6 +149,15 @@ pub(super) fn turn(db: &Connection, a: Read) -> Result<Value> {
         .db()?
         .ok_or("turn_not_found")?;
     let id = result["turn_id"].as_str().ok_or(STORAGE)?.to_owned();
+    if matches!(a.view, Some(View::Status) | None) {
+        if let Some(execution) = super::settings::turn(db, &id)? {
+            result["execution"] = execution;
+        }
+        if let Some(approval) = super::approval::pending(db, &id)? {
+            result["approval"] = approval;
+            result["phase"] = json!("waiting_for_approval");
+        }
+    }
     if let Some(check) = super::check_info(db, &id)? {
         result["check"] = check;
     }

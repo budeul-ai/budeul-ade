@@ -1,15 +1,17 @@
 //! SQLite is the authority for request replay, cancellation and terminal races.
 //! Mutations use IMMEDIATE transactions. Read-only views share a WAL snapshot.
+mod approval;
 pub mod dashboard;
 pub mod export;
 mod followup;
 mod read;
+mod settings;
 
 use crate::{
     Result,
     config::{Config, Grant, digest, now},
     evidence::Evidence,
-    protocol::{Action, Start},
+    protocol::{Action, Choice, Start},
     runner,
 };
 use nix::libc;
@@ -206,6 +208,7 @@ impl Store {
         if let Some(id) = lost {
             tx.execute("UPDATE turns SET status='unknown', error='supervisor_lost',finished_at=?2 WHERE id=?1",
                 params![id, now()]).db()?;
+            approval::close(&tx, &id)?;
             event(&tx, &id, "state", "unknown")?;
             followup::complete(&tx, cfg, &id, false)?;
             record(
@@ -236,10 +239,16 @@ impl Store {
         authorize(&tx, cfg, &grant)?;
         let mut start = None;
         let reply = match action {
+            Action::Settings(a) => settings::configure(&tx, cfg, a)?,
+            Action::Decide(a) => approval::decide(&tx, &grant, a)?,
             Action::Followup(a) => followup::call(&tx, cfg, &grant, a)?,
             Action::List(a) => read::sessions(&tx, a)?,
             Action::Capabilities(_) => cfg.capabilities(quarantined(&tx)?),
             Action::Open(a) => {
+                let choice = Choice {
+                    profile: a.profile,
+                    options: a.options,
+                };
                 if let Some(value) = tx
                     .query_row(
                         "SELECT id,closed FROM sessions WHERE request_id=?1",
@@ -249,6 +258,13 @@ impl Store {
                     .optional()
                     .db()?
                 {
+                    settings::open(
+                        &tx,
+                        cfg,
+                        value["session_id"].as_str().ok_or(STORAGE)?,
+                        &choice,
+                        true,
+                    )?;
                     value
                 } else {
                     if quarantined(&tx)? {
@@ -270,6 +286,7 @@ impl Store {
                         )
                         .db()?;
                     }
+                    settings::open(&tx, cfg, &id, &choice, false)?;
                     session(&id, false)
                 }
             }
@@ -291,7 +308,7 @@ impl Store {
                 session(&a.session_id, true)
             }
             Action::Start(a) => {
-                let (reply, pending) = reserve_turn(&tx, a, false)?;
+                let (reply, pending) = reserve_turn(&tx, cfg, a, false)?;
                 start = pending;
                 reply
             }
@@ -302,7 +319,10 @@ impl Store {
                 }
                 let (reply, pending) = reserve_turn(
                     &tx,
+                    cfg,
                     Start {
+                        profile: None,
+                        options: Default::default(),
                         session_id: a.session_id,
                         request_id: a.request_id,
                         prompt: a.target,
@@ -481,6 +501,7 @@ impl Store {
             "UPDATE turns SET status=?2,answer=?3,error=?4,exit_code=?5,cost_usd=?6,finished_at=?7 WHERE id=?1",
             params![id,outcome.status,outcome.answer,outcome.error,outcome.exit_code,outcome.cost_usd,now()]
         ).db()?;
+        approval::close(&tx, id)?;
         event(&tx, id, "state", outcome.status)?;
         record(&tx, cfg, id, evidence)?;
         let next = followup::complete(&tx, cfg, id, outcome.status == "succeeded")?;
@@ -494,12 +515,20 @@ pub struct PendingTurn {
     pub prompt: String,
 }
 
-fn reserve_turn(db: &Connection, args: Start, check: bool) -> Result<(Value, Option<PendingTurn>)> {
+fn reserve_turn(
+    db: &Connection,
+    cfg: &Config,
+    args: Start,
+    check: bool,
+) -> Result<(Value, Option<PendingTurn>)> {
     let Start {
+        profile,
+        options,
         session_id,
         request_id,
         prompt,
     } = args;
+    let choice = Choice { profile, options };
     let prior: Option<(String, String, String)> = db
         .query_row(
             "SELECT id,prompt_hash,status FROM turns WHERE session_id=?1 AND request_id=?2",
@@ -512,6 +541,7 @@ fn reserve_turn(db: &Connection, args: Start, check: bool) -> Result<(Value, Opt
         if original != digest(&prompt) || check != check_target(db, &id)?.is_some() {
             return Err("request_conflict");
         }
+        settings::replay(db, &id, &choice)?;
         return Ok((reference(&session_id, &id, &request_id, &status), None));
     }
 
@@ -553,6 +583,10 @@ fn reserve_turn(db: &Connection, args: Start, check: bool) -> Result<(Value, Opt
     }
 
     let pending = insert_turn(db, &session_id, &request_id, prompt)?;
+    if !check {
+        let resolved = settings::resolve(db, cfg, &session_id, &choice)?;
+        settings::reserve(db, &pending.id, &choice.fingerprint()?, &resolved)?;
+    }
     let reply = reference(&session_id, &pending.id, &request_id, "queued");
     Ok((reply, Some(pending)))
 }
@@ -649,6 +683,7 @@ fn record(db: &Connection, cfg: &Config, id: &str, evidence: Evidence) -> Result
         "patch"
     };
     let check = check_info(db, id)?;
+    let execution = settings::turn(db, id)?;
     let receipt = db.query_row(
         "SELECT session_id,status,created_at,finished_at,error,exit_code,answer FROM turns WHERE id=?1",[id],
         |r| Ok(json!({
@@ -658,7 +693,8 @@ fn record(db: &Connection, cfg: &Config, id: &str, evidence: Evidence) -> Result
             "check":check,"capture":capture,"before_sha256":evidence.before,"after_sha256":evidence.after,
             "initial_sha256":cfg.expected_snapshot_sha256.as_ref().filter(|_|verified),
             "model":{"requested":evidence.requested_model, "observed":evidence.observed_model,
-                "requested_effort":null,"observed_effort":null},
+                "requested_effort":execution.as_ref().map(|v|&v["options"]["effort"]),"observed_effort":null},
+            "execution":execution,
             "base_revision":cfg.base_revision,"artifacts":artifacts,"evidence_withheld":evidence.withheld
         }))
     ).db()?;

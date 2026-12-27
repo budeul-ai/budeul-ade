@@ -26,6 +26,9 @@ use tempfile::TempDir;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
+#[path = "mcp/execution.rs"]
+mod execution;
+
 type Client = RunningService<RoleClient, ClientConfig>;
 const BIN: &str = env!("CARGO_BIN_EXE_budeul-ade");
 const SETUP_TOKEN: &str = "CANARY_offline_subscription_fixture";
@@ -317,7 +320,9 @@ async fn two_conversations_resume_by_exact_id_across_both_mcp_revisions() {
                 "turn_read",
                 "turn_followup",
                 "turn_cancel",
-                "session_close"
+                "session_close",
+                "session_settings",
+                "approval_respond"
             ]
         );
     }
