@@ -119,6 +119,9 @@ pub struct List {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Discovery {
+    /// Only a trusted operator or settings client can force a CLI refresh.
+    #[serde(default)]
+    pub refresh_models: bool,
     /// Preview the effective settings and allowed modes without saving or launching.
     pub preview: Option<Choice>,
 }

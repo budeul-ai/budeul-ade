@@ -65,6 +65,30 @@ def demo_output(prompt, workspace):
 
 def main():
     argv = sys.argv[1:]
+    if "--no-session-persistence" in argv:
+        assert all(arg in argv for arg in ("--safe-mode", "--restricted", "--strict-mcp-config", "--disable-slash-commands"))
+        assert argv[argv.index("--tools")+1]==""
+        assert Path.cwd().name.startswith("catalog-")
+        requests=[json.loads(line) for line in sys.stdin]
+        assert [r["request"]["subtype"] for r in requests]==["list_models","get_settings","initialize"]
+        assert all(r["type"]=="control_request" for r in requests)
+        state=Path.cwd().parent
+        with (state/"probe-count").open("a") as log:
+            log.write("1\n")
+        if (state/"unsupported").exists():
+            print("older CLI unsupported CANARY")
+            return
+        rows=[
+            {"value":"default","resolvedModel":"claude-sonnet-5-6","displayName":"Default (recommended)"},
+            {"value":"sonnet","resolvedModel":"claude-sonnet-5-6","supportsEffort":True,"supportedEffortLevels":["low","medium"]},
+            {"value":"claude-fable-5-2[1m]","resolvedModel":"claude-fable-5-2","supportsEffort":True,"supportedEffortLevels":["low","xhigh","max"],"supportsAutoMode":False},
+            {"value":"future","resolvedModel":"claude-future-8-3","supportsEffort":False},
+            {"value":"private-route-CANARY","resolvedModel":"/private/route"},
+            {"value":"disabled","resolvedModel":"claude-disabled-8-2","disabled":True},
+        ]
+        for name,body in [("list_models",{"models":rows}),("get_settings",{"applied":{"model":"claude-sonnet-5-6","effort":"medium","apiProvider":"firstParty"}}),("initialize",{"account":"CANARY","claude_code_version":"2.1.354"})]:
+            emit("control_response",response={"subtype":"success","request_id":name,"response":body})
+        return
     token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
     assert argv.count("--safe-mode") == int(token is not None)
     native = "--setting-sources" in argv

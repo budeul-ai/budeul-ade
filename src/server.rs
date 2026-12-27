@@ -53,11 +53,27 @@ struct Ade {
     slots: Arc<Semaphore>,
     readers: Arc<Semaphore>,
     hub: Arc<subscriptions::Hub>,
+    models: Arc<crate::integrations::claude::catalog::Cache>,
 }
 
 impl Ade {
     fn execute(&self, grant: &Grant, action: Action) -> Result<Value> {
-        let result = crate::application::execute(&self.db, &self.cfg, grant, action)?;
+        let refresh = matches!(&action,Action::Capabilities(a) if a.refresh_models);
+        if refresh && !grant.can_manage() {
+            return Err(crate::Error::WorkspaceSettingsForbidden);
+        }
+        // Discovery may start a short-lived trusted CLI. It never holds the
+        // writer lock or delays cancellation, review or result reads.
+        let cfg = match &action {
+            Action::Open(_)
+            | Action::Start(_)
+            | Action::Capabilities(_)
+            | Action::Settings(_)
+            | Action::Workspace(_) => self.models.current(&self.cfg, refresh)?,
+            Action::Followup(f) if f.prompt.is_some() => self.models.current(&self.cfg, false)?,
+            _ => self.cfg.clone(),
+        };
+        let result = crate::application::execute(&self.db, &cfg, grant, action)?;
         let response = protocol::render(result)?;
         if !self.cfg.permits(grant)? {
             return Err(crate::Error::LeaseChanged);
@@ -367,6 +383,7 @@ pub async fn serve(cfg: Config, interface: Interface<'_>) -> Result<()> {
     let db = Arc::new(Mutex::new(db));
     let service = Ade {
         hub: subscriptions::Hub::start(cfg.clone(), db.clone())?,
+        models: Default::default(),
         snapshots,
         settings_key,
         cfg,

@@ -135,6 +135,8 @@ wire_errors! {
     ListenerAlreadyRunning => "listener_already_running",
     LiveInputUnsupported => "live_input_unsupported",
     LoopbackListenerRequired => "loopback_listener_required",
+    EffortUnavailable => "effort_unavailable",
+    ModelDiscoveryDisabled => "model_discovery_disabled",
     ModelUnavailable => "model_unavailable",
     OperatorDisabled => "operator_disabled",
     OutputInterrupted => "output_interrupted",

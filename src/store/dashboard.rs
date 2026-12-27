@@ -119,6 +119,7 @@ impl Reader {
             .db()?;
         let query = digest(
             json!([
+                cfg.model_catalog,
                 args["format"],
                 args["session_id"],
                 args["session_ids"],

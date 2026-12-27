@@ -298,6 +298,32 @@ Existing sessions, request IDs, recorded evidence and legacy reads remain
 usable. Older binaries cannot open version 4. Drain work and back up state,
 including SQLite WAL data and session homes, before changing binaries. Use fresh assignments when enabling strict snapshots, independent checks or follow-up queueing. Changes to these policies affect assignment binding. Do not reset the database to bypass a binding error.
 
+## Claude Code model discovery
+
+Operators can opt into `"model_discovery":true`. A trusted launcher receives
+control requests for `list_models`, `get_settings` and `initialize` in a
+temporary directory with tools, project configuration and MCP servers
+disabled. There is no user prompt or ADE turn. An older CLI can provide
+the list through initialization alone. Only projected fields from validated
+responses reach `workspace_capabilities.execution.model_catalog`. Its
+`models` entries have a selectable `value`, a display label, a resolved
+model, known Effort values and optional Auto support. `default_model` and
+`applied_model` describe CLI initialization, not a completed provider turn.
+Use `execution.models` for the public selection keys. The special default row
+describes the CLI fallback. Omit an override to inherit a selection.
+
+Only a local first-party configuration without a fixed list can discover
+new public choices. An explicit list remains authoritative. Private provider
+routing is never probed or added automatically. The listener caches a result
+for five minutes and an unavailable result for 15 seconds. A changed
+environment or launcher invalidates reuse. A changed executable requires
+re-approval. A settings client or owner may force refresh with
+`workspace_capabilities({"refresh_models":true})`. An unavailable listing
+keeps operator-defined choices and reports `available:false`. It never
+guesses another named model. Unsupported selections can return
+`effort_unavailable` or `permission_mode_unavailable`. The operator can run
+`budeul-ade models --config FILE` to inspect the same projection.
+
 ## Execution settings and permissions
 
 `workspace_capabilities.execution` lists public model names, modes, effort values,

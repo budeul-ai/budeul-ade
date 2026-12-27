@@ -19,7 +19,7 @@ fn ok(c: &mut Command) -> Value {
     assert!(!text.contains("token") && !text.contains("hash"));
     serde_json::from_str(&text).unwrap()
 }
-fn issue(h: &Host, id: &str, role: &str, until: Option<u64>) -> String {
+pub(super) fn issue(h: &Host, id: &str, role: &str, until: Option<u64>) -> String {
     let path = h.root.path().join(format!("{id}.token"));
     let mut c = admin(h, "issue", &["--client", id, "--role", role, "--token-out"]);
     c.arg(&path);
