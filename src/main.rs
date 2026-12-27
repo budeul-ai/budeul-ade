@@ -144,7 +144,7 @@ fn start() -> Result<()> {
             if cmd == "check" {
                 cfg.owner_grant()?;
                 store::check_start(&cfg)?;
-                println!("Configuration and lease are valid.");
+                println!("Configuration and access policy are valid.");
                 return Ok(());
             }
             tokio::runtime::Builder::new_multi_thread()

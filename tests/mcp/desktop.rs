@@ -264,3 +264,62 @@ async fn focused_pages_reconstruct_history_revalidate_outputs_and_stream_new_eve
         done["answer"]
     );
 }
+
+#[tokio::test]
+async fn persistent_owner_reopens_without_a_clock_or_an_implicit_http_identity() {
+    let mut host = Host::local();
+    assert!(!host.root.path().join("lease.json").exists());
+    assert_eq!(
+        post(&host.url, &host.token).send().await.unwrap().status(),
+        401
+    );
+    let (scope, sid, turn);
+    {
+        let mut pipe = Pipe::start(&mut host);
+        scope = pipe.call("identity", json!({}));
+        assert!(scope["scope"].is_string());
+        assert_eq!(
+            pipe.call("workspace_capabilities", json!({}))["authorization"],
+            "local"
+        );
+        sid = pipe.call("session_open", json!({"request_id":"a"}))["session_id"].clone();
+        turn = pipe.call(
+            "turn_start",
+            json!({"session_id":sid,"request_id":"t","prompt":"first"}),
+        )["turn_id"]
+            .clone();
+        assert!(turn.is_string());
+        for _ in 0..150 {
+            if pipe.call("turn_read", json!({"session_id":sid,"turn_id":turn}))["status"]
+                == "succeeded"
+            {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            pipe.call("turn_read", json!({"session_id":sid,"turn_id":turn}))["answer"],
+            "first"
+        );
+    }
+    // An unrelated managed lease has no effect on this owner.
+    host.issue(42, 0);
+    let mut pipe = Pipe::start(&mut host);
+    assert_eq!(pipe.call("identity", json!({})), scope);
+    assert_eq!(
+        pipe.call("session_open", json!({"request_id":"a"}))["session_id"],
+        sid
+    );
+    assert_eq!(
+        pipe.call(
+            "turn_start",
+            json!({"session_id":sid,"request_id":"t","prompt":"first"})
+        )["turn_id"],
+        turn
+    );
+    assert_eq!(host.launches(), 1);
+    assert_eq!(
+        post(&host.url, &host.token).send().await.unwrap().status(),
+        401
+    );
+}

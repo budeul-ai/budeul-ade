@@ -252,16 +252,31 @@ Each turn has a subdirectory named by its ID with the usual receipt, patch and t
 
 For independent review, verify the upstream revision outside ADE, prepare a clean tree, compare its approved-file hash and verify each receipt and artifact digest. Apply each recorded patch in manifest order from the root of that checkout using `git apply --check` followed by `git apply`. Compare the approved files after each step with the receipt. Rerun the same checks in a separate trusted environment. Completeness covers only the selected text bytes, with no claim about other files, executable modes, attribution outside ADE or provider statements. Approval and publication stay with the host.
 
+## Workspace lifetime
+
+The `authorization` field in `workspace_capabilities` identifies `local` or
+`managed` operation independently of read and edit permissions. A local owner
+uses the private desktop pipe or the separately issued local console.
+A local workspace and its controller-independent execution slot carry no
+clock deadline. Loopback HTTP still requires an authorized bearer. Existing
+configurations containing `lease_file` retain the managed epoch, expiration,
+revocation, and handoff rules. A malformed or missing grant fails closed.
+
 ## Upgrades
 
-The listener upgrades schema versions 1 and 2 to version 3 with additive
+The listener upgrades schema versions 1, 2 and 3 to version 4 with additive
 tables and indexes. Both pre-profile and profile-enabled version 2 databases
 are supported. The assignment binding, schema changes and version number are
 checked or written in the same transaction. A binding mismatch rolls back the
 upgrade. A newer schema returns `unsupported_database_version`.
 
+Existing managed databases are never promoted to local by deleting the lease
+field. Local ownership has a different binding. Reinterpreting an existing
+assignment fails with `workspace_replaced`. Upgrading creates an empty
+client registry, without importing any prior access credential.
+
 Existing sessions, request IDs, recorded evidence and legacy reads remain
-usable. Older binaries cannot open version 3. Drain work and back up state,
+usable. Older binaries cannot open version 4. Drain work and back up state,
 including SQLite WAL data and session homes, before changing binaries. Use fresh assignments when enabling strict snapshots, independent checks or follow-up queueing. Changes to these policies affect assignment binding. Do not reset the database to bypass a binding error.
 
 ## Execution settings and permissions

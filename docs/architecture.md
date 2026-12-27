@@ -95,7 +95,7 @@ A confirmed denial terminates its turn and discards queued work. A separately
 submitted instruction can continue the verified conversation. A closed session
 from an older installation needs an eligible `session_resume` with a matching
 receipt. [Migrations](../src/store/migrations.rs) handle both historical shapes
-of schema 2 and check the assignment binding before committing schema 3. Future
+of schema 2 and check the assignment binding before committing schema 4. Future
 versions are rejected. Back up a stopped assignment before upgrading. See
 the [protocol guide](protocol.md) for recovery and compatibility.
 

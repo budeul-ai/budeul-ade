@@ -30,6 +30,13 @@ impl Host {
         Self::with_timeout(20)
     }
 
+    pub(super) fn local() -> Self {
+        Self::configured(|cfg| {
+            cfg.as_object_mut().unwrap().remove("lease_file");
+            cfg["access"] = json!("local");
+        })
+    }
+
     pub(super) fn with_timeout(seconds: u64) -> Self {
         Self::configured(|config| config["timeout_seconds"] = json!(seconds))
     }
@@ -79,7 +86,9 @@ impl Host {
             url: String::new(),
             process: None,
         };
-        host.issue(1, now() + 300);
+        if config["access"] != "local" {
+            host.issue(1, now() + 300);
+        }
         host.start();
         host
     }

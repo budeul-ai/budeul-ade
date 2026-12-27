@@ -78,7 +78,7 @@ pub fn command(args: &[OsString]) -> Result<()> {
         return Err(USAGE);
     }
     let cfg = Config::inspect(Path::new(config))?;
-    let path = destination(&cfg, &cfg.lease_file, false)?;
+    let path = destination(&cfg, cfg.managed_file()?, false)?;
     let _guard = store::lock(&cfg, "lease.lock")?.ok_or(crate::Error::LeaseUpdateBusy)?;
     let mut lease = cfg.inspect_lease()?;
     let last = store::execution_status(&cfg)?;

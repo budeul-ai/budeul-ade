@@ -352,6 +352,7 @@ pub async fn serve(cfg: Config, interface: Interface<'_>) -> Result<()> {
         .local_addr()
         .map_err(|_| crate::Error::ListenFailed)?;
     let settings_key = match &interface {
+        Interface::Headless(Some(_)) if cfg.local() => return Err(crate::Error::ManagedOnly),
         Interface::Headless(Some(path)) => {
             Some(Arc::new(crate::lease::SettingsKey::issue(&cfg, path)?))
         }

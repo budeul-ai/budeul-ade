@@ -8,6 +8,14 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
+#[derive(Clone, Copy, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    #[default]
+    Managed,
+    Local,
+}
+
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub enum Role {
     #[default]
@@ -80,6 +88,13 @@ impl Lease {
 }
 
 impl Config {
+    pub fn local(&self) -> bool {
+        self.access == Access::Local
+    }
+    pub fn managed_file(&self) -> Result<&std::path::Path> {
+        self.lease_file.as_deref().ok_or(Error::ManagedOnly)
+    }
+
     pub fn authenticate(&self, bearer: &str, settings_key: Option<&SettingsKey>) -> Option<Grant> {
         let lease = self.lease().ok()?;
         if let Some(primary) = lease.authenticate(bearer) {
@@ -108,15 +123,33 @@ impl Config {
     }
 
     pub fn owner_grant(&self) -> Result<Grant> {
+        if self.local() {
+            return Ok(Grant {
+                role: Role::Operator,
+                epoch: 1,
+                proof: digest(format!("local-owner-v1:{}", self.binding()?)),
+            });
+        }
         Ok(self.lease()?.operator_grant())
     }
     pub fn permits(&self, grant: &Grant) -> Result<bool> {
+        if self.local() {
+            let owner = self.owner_grant()?;
+            return Ok(grant.epoch == owner.epoch
+                && bool::from(owner.proof.as_bytes().ct_eq(grant.proof.as_bytes())));
+        }
         Ok(self.lease()?.permits(grant))
     }
     pub fn runtime_epoch(&self) -> Result<i64> {
+        if self.local() {
+            return Ok(1);
+        }
         Ok(self.lease()?.worker_epoch)
     }
     pub fn approval_deadline(&self, deadline: i64) -> Result<i64> {
+        if self.local() {
+            return Ok(deadline);
+        }
         Ok(deadline.min(self.lease()?.expires_at))
     }
     pub fn running_grant(&self, grant: &Grant) -> Result<bool> {
