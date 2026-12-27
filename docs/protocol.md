@@ -25,6 +25,60 @@ Start with these authenticated calls. Neither operation launches the CLI.
 
 A replacement worker should match the returned session with its own assignment records before reading or cancelling it. The list omits prompts, request IDs, answers, private paths and provider session identifiers. A quarantined assignment still supports inspection.
 
+## Workspace events and approval alerts
+
+A workspace exposes two application resources. Advertised URIs are local to
+the authenticated MCP endpoint. They have no embedded credential or private
+file path.
+
+| URI | Read result | Invalidation |
+| --- | --- | --- |
+| `ade://workspace/events` | Current turn journal cursor | A committed turn event advances the journal. |
+| `ade://workspace/approvals` | Number of pending approvals | The set of active, unexpired decision IDs changes. |
+
+With [MCP 2026-07-28 subscriptions](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/subscriptions)
+open `subscriptions/listen` with the desired `notifications.resourceSubscriptions`
+list. Verify the acknowledged URIs, then read the current checkpoint or
+resume your saved cursor. This is a POST event stream. It needs no server
+session or GET request. Notifications use `notifications/resources/updated`
+and the accepted URI. They can coalesce and carry no file contents, prompts,
+tool arguments or answers. The stream closes on authority loss, cancellation
+or listener shutdown. Closing it never cancels a turn. Up to eight active
+subscription streams are allowed per listener. A saturated stream returns
+`subscription_limit`. Settings credentials cannot inspect activity.
+
+A native client using either protocol version can read the same journal
+through `workspace_events`. Legacy initialize clients can use its bounded
+wait without maintaining a stream. Example MCP tool parameters
+
+```json
+{"name":"workspace_events","arguments":{}}
+{"name":"workspace_events","arguments":{"cursor":"<next_cursor>","limit":64,"max_bytes":16384,"wait_ms":4000}}
+{"name":"workspace_events","arguments":{"from_start":true}}
+```
+
+- With no cursor, return the current `next_cursor`, pending count and no
+  historical events. Use `from_start` for the oldest available event.
+- Each page contains `events`, `next_cursor`, `has_more` and
+  `pending_approvals`. An event has a session ID, turn ID, per-turn sequence
+  and a kind of `state`, `progress` or `approval`. State and approval signals
+  may include a short `state` value. No output is in the journal projection.
+- Use `turn_read` for details and `approval_list` to identify live requests.
+  The count is current even while replaying older pages. Inspect it when
+  connecting. Decisions require the existing separate review authority.
+- Accept each page before saving its cursor. Drain `has_more` before waiting
+  for the next signal. After reconnect, repeat with the last durable cursor.
+  Deduplicate by workspace, turn ID and sequence. A new lease epoch, foreign
+  selection or malformed cursor returns `invalid_cursor`. Re-establish
+  assignment ownership before taking a fresh checkpoint.
+- The default limit is 64 and the maximum is 128 events. Use the same
+  serialized budgets as `session_history`. A bounded wait accepts 0–5000 ms
+  and requires a cursor or `from_start`. Excess waiters get an immediate page.
+  The wait can end without new data. No listener stores a client's cursor.
+
+See [the multi-workspace StoneTread client](../examples/stonetread/README.md#watch-multiple-workspaces)
+for credential isolation and listener replacement.
+
 ## Batched history
 
 ```json

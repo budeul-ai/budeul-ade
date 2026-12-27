@@ -133,12 +133,16 @@ impl Policy {
     }
 }
 
-pub async fn run(port: u16, path: &str, status_only: bool) -> Result<()> {
+pub(super) fn private_input(path: &str) -> Result<String> {
     let meta = fs::symlink_metadata(path)?;
-    if !meta.is_file() || meta.mode() & 0o077 != 0 || meta.nlink() != 1 || meta.len() > 1024 {
-        return Err("use a private reviewer token file".into());
+    if !meta.is_file() || meta.mode() & 0o077 != 0 || meta.nlink() != 1 || meta.len() > 32768 {
+        return Err("use a private input file".into());
     }
-    let token = fs::read_to_string(path)?;
+    Ok(fs::read_to_string(path)?)
+}
+
+pub async fn run(port: u16, path: &str, status_only: bool) -> Result<()> {
+    let token = private_input(path)?;
     let policy = Arc::new(Policy {
         proposed: OnceLock::new(),
         rejected: OnceLock::new(),

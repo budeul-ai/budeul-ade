@@ -212,7 +212,23 @@ pub fn valid_sessions(ids: &[String]) -> bool {
         && ids.iter().collect::<std::collections::BTreeSet<_>>().len() == ids.len()
 }
 
+#[derive(Clone, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Events {
+    /// Last delivered event. With no cursor, return the current position.
+    pub cursor: Option<String>,
+    /// Start at the first recorded turn event. Mutually exclusive with cursor.
+    pub from_start: bool,
+    #[schemars(range(min = 1, max = 128))]
+    pub limit: Option<u16>,
+    #[schemars(range(max = 5000))]
+    pub wait_ms: u16,
+    #[schemars(range(max = 65536))]
+    pub max_bytes: Option<u32>,
+}
+
 pub enum Action {
+    Events(Events),
     History(History),
     Approvals(PendingApprovals),
     Review(Review),

@@ -22,6 +22,7 @@ look up the original turn, and send a follow-up in the same session. The
 | Tool | Current behavior |
 | --- | --- |
 | `workspace_capabilities` | Inspect policy and supported operations without a model call. |
+| `workspace_events` | Resume a workspace event cursor or wait for activity and pending approvals. |
 | `session_history` | Read bounded pages across selected conversations with optional verified answers. |
 | `session_list` | Discover sessions and their latest turns within an assignment. |
 | `session_settings` | Inspect allowed modes and replace future defaults using a revision check. |
@@ -48,7 +49,7 @@ Try the [two-turn demo](README.md#try-two-turns-offline) without a model account
 
 **Next**
 
-- Evaluate native event streaming alongside cursor reads and bounded waits.
+- Measure reconnect latency and alert delivery with longer-lived multi-workspace subscriptions.
 - Evaluate immediate input only with provider confirmation of delivery.
 - Extend handoff and disconnect tests to longer, resource-limited deployments.
 

@@ -1,5 +1,6 @@
 //! Stateless MCP transport. Session ownership lives in the workspace, not HTTP.
 mod operator;
+mod subscriptions;
 mod ui;
 
 use crate::{
@@ -21,9 +22,12 @@ use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, Icon, Implementation,
-        ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+        InitializeRequestParams, InitializeResult, ListResourcesResult, ListToolsResult,
+        PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse,
+        ReadResourceResult, Resource, ResourceContents, ServerCapabilities, ServerConfig,
+        SubscriptionFilter, Tool,
     },
-    service::RequestContext,
+    service::{RequestContext, SubscriptionContext},
     transport::streamable_http_server::{
         StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
     },
@@ -48,6 +52,7 @@ struct Ade {
     snapshots: Option<Arc<Mutex<store::dashboard::Reader>>>,
     slots: Arc<Semaphore>,
     readers: Arc<Semaphore>,
+    hub: Arc<subscriptions::Hub>,
 }
 
 impl Ade {
@@ -70,6 +75,10 @@ impl Ade {
         let mut action = Action::parse(request.name.as_ref(), args)?;
         // Only read operations can wait. Never put a mutation in a retry loop.
         let wait = match &action {
+            Action::Events(a) if a.wait_ms > 0 => Some((
+                Action::Events(a.clone()),
+                tokio::time::Instant::now() + Duration::from_millis(u64::from(a.wait_ms)),
+            )),
             Action::Read(a) if a.wait_ms > 0 => Some((
                 Action::Read(a.clone()),
                 tokio::time::Instant::now() + Duration::from_millis(u64::from(a.wait_ms)),
@@ -82,6 +91,8 @@ impl Ade {
         };
         // Reserve room for cancellations. Excess readers get a normal immediate page.
         let permit = wait.as_ref().and_then(|_| self.readers.try_acquire().ok());
+        // Register before taking the snapshot so commits in the gap wake us.
+        let mut changes = permit.as_ref().map(|_| self.hub.subscribe());
         loop {
             let ade = self.clone();
             let current = grant.clone();
@@ -97,6 +108,7 @@ impl Ade {
                 || now >= *deadline
                 || match read {
                     Action::Approvals(_) => page["count"] != 0,
+                    Action::Events(_) => false,
                     _ => !matches!(
                         page["status"].as_str(),
                         Some("running" | "queued" | "cancelling")
@@ -108,8 +120,18 @@ impl Ade {
             {
                 return Ok(page);
             }
-            tokio::time::sleep_until((*deadline).min(now + Duration::from_millis(200))).await;
+            let Some(rx) = changes.as_mut() else {
+                return Ok(page);
+            };
+            if self.hub.stopping() {
+                return Ok(page);
+            }
+            tokio::select! {
+                _=rx.changed()=>(),
+                _=tokio::time::sleep_until((*deadline).min(now+Duration::from_secs(1)))=>(),
+            }
             action = match read {
+                Action::Events(a) => Action::Events(a.clone()),
                 Action::Approvals(a) => Action::Approvals(a.clone()),
                 Action::Read(a) => Action::Read(a.clone()),
                 _ => return Err(crate::Error::InvalidArguments),
@@ -123,11 +145,91 @@ impl ServerHandler for Ade {
         let icon = Icon::new(include_str!("dashboard/ade-32.uri"))
             .with_mime_type("image/png")
             .with_sizes(vec!["32x32".into()]);
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .enable_resources_subscribe()
+                .build(),
+        )
+        .with_server_info(
             Implementation::new("budeul-ade", env!("CARGO_PKG_VERSION"))
                 .with_title("budeul ADE")
                 .with_icons(vec![icon]),
         )
+    }
+
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> std::result::Result<InitializeResult, ErrorData> {
+        context.peer.set_peer_info(request.clone());
+        let mut info = self.negotiate_initialize(&request)?;
+        // Legacy initialize clients use workspace_events. Only modern
+        // discovery advertises the POST subscriptions/listen transport.
+        if let Some(resources) = &mut info.capabilities.resources {
+            resources.subscribe = None;
+        }
+        Ok(info)
+    }
+
+    async fn list_resources(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> std::result::Result<ListResourcesResult, ErrorData> {
+        Ok(ListResourcesResult::with_all_items(vec![
+            Resource::new(subscriptions::EVENTS, "Workspace events")
+                .with_mime_type("application/json"),
+            Resource::new(subscriptions::APPROVALS, "Pending approvals")
+                .with_mime_type("application/json"),
+        ]))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> std::result::Result<ReadResourceResponse, ErrorData> {
+        if !matches!(
+            request.uri.as_str(),
+            subscriptions::EVENTS | subscriptions::APPROVALS
+        ) {
+            return Err(ErrorData::resource_not_found("unknown_resource", None));
+        }
+        let grant = extract_grant(&context)
+            .ok_or_else(|| ErrorData::invalid_request("lease_changed", None))?;
+        let ade = self.clone();
+        let head = tokio::task::spawn_blocking(move || {
+            ade.execute(&grant, Action::Events(Default::default()))
+        })
+        .await
+        .map_err(|_| ErrorData::internal_error("internal_error", None))?
+        .map_err(|e| ErrorData::invalid_request(e.code(), None))?;
+        let body = if request.uri == subscriptions::EVENTS {
+            json!({"cursor":head["next_cursor"]})
+        } else {
+            json!({"pending_approvals":head["pending_approvals"]})
+        };
+        Ok(ReadResourceResponse::Complete(ReadResourceResult::new(
+            vec![
+                ResourceContents::text(body.to_string(), request.uri)
+                    .with_mime_type("application/json"),
+            ],
+        )))
+    }
+
+    fn accepted_subscription_filter(
+        &self,
+        requested: &SubscriptionFilter,
+    ) -> Option<SubscriptionFilter> {
+        Some(subscriptions::accepted(requested))
+    }
+    async fn listen(&self, context: SubscriptionContext) -> std::result::Result<(), ErrorData> {
+        let grant = extract_grant(context.request_context())
+            .ok_or_else(|| ErrorData::invalid_request("lease_changed", None))?;
+        self.observe(context, grant).await
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
@@ -150,17 +252,20 @@ impl ServerHandler for Ade {
         request: CallToolRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> std::result::Result<CallToolResponse, ErrorData> {
-        let grant = ctx
-            .extensions
-            .get::<Parts>()
-            .and_then(|p| p.extensions.get::<Grant>())
-            .cloned();
+        let grant = extract_grant(&ctx);
         let outcome = self.dispatch(request, grant).await;
         Ok(CallToolResponse::Complete(match outcome {
             Ok(value) => CallToolResult::structured(value),
             Err(code) => CallToolResult::structured_error(json!({"error":code})),
         }))
     }
+}
+
+fn extract_grant(ctx: &RequestContext<RoleServer>) -> Option<Grant> {
+    ctx.extensions
+        .get::<Parts>()
+        .and_then(|parts| parts.extensions.get::<Grant>())
+        .cloned()
 }
 
 async fn guard(State(ade): State<Ade>, mut request: Request, next: Next) -> Response {
@@ -280,10 +385,12 @@ pub async fn serve(cfg: Config, interface: Interface<'_>) -> Result<()> {
     } else {
         Some(Arc::new(Mutex::new(store::dashboard::Reader::open(&cfg)?)))
     };
+    let cfg = Arc::new(cfg);
     let service = Ade {
+        hub: subscriptions::Hub::start(cfg.clone())?,
         snapshots,
         settings_key,
-        cfg: Arc::new(cfg),
+        cfg,
         db: Arc::new(Mutex::new(db)),
         slots: Arc::new(Semaphore::new(16)),
         readers: Arc::new(Semaphore::new(6)),
@@ -315,6 +422,7 @@ pub async fn serve(cfg: Config, interface: Interface<'_>) -> Result<()> {
         .layer(middleware::from_fn_with_state(service.clone(), guard));
     let mut stop = signal(SignalKind::terminate()).map_err(|_| crate::Error::SignalInitFailed)?;
     println!("listening on http://{address}/mcp");
+    let closing = service.hub.clone();
     let mcp = async {
         axum::serve(listener, router)
             .with_graceful_shutdown(async move {
@@ -322,6 +430,7 @@ pub async fn serve(cfg: Config, interface: Interface<'_>) -> Result<()> {
                     _ = tokio::signal::ctrl_c() => (),
                     _ = stop.recv() => (),
                 }
+                closing.stop();
             })
             .await
             .map_err(|_| crate::Error::ServeFailed)

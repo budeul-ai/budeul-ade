@@ -53,7 +53,7 @@ python3 scripts/smoke.py
 The script starts the actual server on a random loopback port. It negotiates MCP, lists the available tools, opens one conversation and asks a deterministic CLI to remember its previous input. It removes the disposable workspace on exit.
 
 ```text
-Connected: workspace_capabilities, session_list, session_open, turn_start, check_start, turn_read, turn_followup, turn_cancel, session_close, session_settings, approval_respond, workspace_settings, session_resume, approval_list, session_history, approval_read
+Connected: workspace_capabilities, session_list, session_open, turn_start, check_start, turn_read, turn_followup, turn_cancel, session_close, session_settings, approval_respond, workspace_settings, session_resume, approval_list, workspace_events, session_history, approval_read
 Turn a: first
 Turn b: first -> second
 ```
@@ -136,6 +136,11 @@ In the operator configuration, point `claude_path` at the trusted CLI, set `mode
 Claude Code [ignores the token in bare mode](https://code.claude.com/docs/en/headless#start-faster-with-bare-mode). ADE selects `--safe-mode` for this file and uses `--bare` for existing API and isolated relay setups. A client cannot select authentication. The token cannot be combined with endpoint overrides, other credentials, custom headers, any other model environment setting or named test commands. See [Linux deployment](docs/linux.md#subscription-token) for the isolation requirements.
 
 ## Review a change
+
+[Subscribe to workspace activity](docs/protocol.md#workspace-events-and-approval-alerts)
+for progress and pending approval alerts. Call `workspace_events` after reconnect
+to recover changes. The [StoneTread watcher](examples/stonetread/README.md#watch-multiple-workspaces)
+supports several authenticated listeners.
 
 Use [`session_history`](docs/protocol.md#batched-history) to read turns from up to 50 selected sessions. The [StoneTread reviewer](examples/stonetread/README.md#human-approval-over-mcp) can ask a person to allow or deny one pending edit and recover its recorded decision on reconnect.
 
