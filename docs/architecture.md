@@ -13,10 +13,10 @@ conversation between assignments.
 | --- | --- | --- |
 | HTTP and MCP | [server](../src/server.rs) and [protocol](../src/protocol.rs) | Check the lease on admission and authorize again when reading or committing. |
 | Private operator | [operator](../src/server/operator.rs) and [desktop connection](../desktop/src/connection.rs) | Validate the connection instance and keep credentials out of the webview. |
-| Settings | [execution](../src/execution.rs), [extensions](../src/extensions.rs) and [settings store](../src/store/settings.rs) | Resolve public selections against the operator catalog. Never accept arbitrary CLI flags or program paths. |
+| Settings | [execution](../src/execution.rs), [extensions](../src/integrations/claude/extensions.rs) and [settings store](../src/store/settings.rs) | Resolve public selections against the operator catalog. Never accept arbitrary CLI flags or program paths. |
 | Reservation | [store](../src/store.rs) and [schema](../src/schema.sql) | An immediate transaction reserves the sole execution slot. Only a new committed request can trigger a supervisor. |
-| Execution | [runner](../src/runner.rs) and [CLI stream](../src/runner/stream.rs) | The detached supervisor owns the process group and validates the provider session ID. |
-| Decisions | [approval store](../src/store/approval.rs) and [permission frames](../src/runner/permissions.rs) | Bind decisions to one request, turn and epoch. Only the supervisor holds the full tool input. |
+| Execution | [runner](../src/runner.rs) and [CLI stream](../src/integrations/claude/stream.rs) | The detached supervisor owns the process group and validates the provider session ID. |
+| Decisions | [approval store](../src/store/approval.rs) and [permission frames](../src/integrations/claude/permissions.rs) | Bind decisions to one request, turn and epoch. Only the supervisor holds the full tool input. |
 | Completion | [store](../src/store.rs), [evidence](../src/evidence.rs) and [queue](../src/store/followup.rs) | Record the terminal outcome, receipts and any queue promotion in one transaction. |
 
 ## Three independent identities

@@ -168,6 +168,8 @@ function drawControls() {
     draft.value = drafts.get(id) || "";
     resizeComposer();
   }
+  $("denialRecovery").hidden=!session?.resumeTurnId;
+  $("resumeDenied").disabled=!!(stopped||locked||retry);
   $("newSession").disabled = stopped || locked || !!retry;
   $("closeSession").hidden = !session || closingSession;
   $("closeSession").disabled = stopped || locked || !!mine || !!retry;
@@ -409,6 +411,9 @@ draft.onkeydown = (e) => {
   }
 };
 submit.onclick = send;
+$("resumeDenied").onclick=()=>{
+  if(session?.resumeTurnId) execute({name:"session_resume",args:{session_id:session.id,turn_id:session.resumeTurnId}});
+};
 $("closeSession").onclick = () => {
   closing = session.id;
   $("closeNote").textContent =

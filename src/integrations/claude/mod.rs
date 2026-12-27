@@ -1,0 +1,281 @@
+//! Claude Code wire protocol, command options, session homes and provider evidence.
+//! The supervisor owns timeouts, cancellation, leases and the process group.
+pub mod extensions;
+mod observations;
+mod permissions;
+mod stream;
+
+use crate::{
+    Result,
+    config::{Config, SETUP_TOKEN, Tools},
+    evidence::Capture,
+    execution::{Effort, Mode, ResolvedExecution},
+    runner::Job,
+    store::{Outcome, Store},
+};
+use serde_json::Value;
+use std::{
+    fs,
+    io::{self, Write},
+    os::unix::{
+        fs::{DirBuilderExt, MetadataExt},
+        process::CommandExt,
+    },
+    path::PathBuf,
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::mpsc,
+    thread,
+};
+
+impl ResolvedExecution {
+    pub fn apply(&self, cfg: &Config, cmd: &mut Command) -> Result<()> {
+        let readonly = self.read_only;
+        let mut tools = vec!["Read", "Grep", "Glob"];
+        if !readonly {
+            tools.extend(["Edit", "Write"]);
+        }
+        let mut allowed: Vec<String> = tools[..3].iter().map(|v| v.to_string()).collect();
+        // Mode-specific auto approval must never turn a named test rule into a shell.
+        let mode = self.permission_mode;
+        if mode == Mode::DontAsk {
+            allowed.extend(tools[3..].iter().map(|v| v.to_string()));
+        }
+        if mode == Mode::DontAsk
+            && !cfg.test_commands.is_empty()
+            && (!readonly || cfg.tools == Tools::Read)
+        {
+            tools.push("Bash");
+            allowed.extend(cfg.test_commands.iter().map(|name| format!("Bash({name})")));
+        }
+        if mode == Mode::Manual {
+            cmd.args([
+                "--input-format",
+                "stream-json",
+                "--permission-prompt-tool",
+                "stdio",
+            ]);
+        }
+        cmd.env("BUDEUL_ADE_ACCESS", if readonly { "read" } else { "edit" });
+        cmd.arg("--permission-mode")
+            .arg(match mode {
+                Mode::DontAsk => "dontAsk",
+                Mode::Plan => "plan",
+                Mode::AcceptEdits => "acceptEdits",
+                Mode::Auto => "auto",
+                Mode::Manual => "manual",
+            })
+            .arg("--max-turns")
+            .arg(self.max_turns.to_string());
+        if let Some(model) = &self.model {
+            cmd.arg("--model")
+                .arg(cfg.execution.models.get(model).ok_or("model_unavailable")?);
+        }
+        if let Some(e) = self.effort {
+            cmd.arg("--effort").arg(match e {
+                Effort::Low => "low",
+                Effort::Medium => "medium",
+                Effort::High => "high",
+                Effort::Xhigh => "xhigh",
+                Effort::Max => "max",
+            });
+        }
+        if let Some(amount) = self.max_budget_usd {
+            cmd.arg("--max-budget-usd").arg(amount.to_string());
+        }
+        let skills = self.skill_rules(cfg)?;
+        if skills.is_empty() {
+            cmd.arg("--disable-slash-commands");
+        } else {
+            cmd.env("ENABLE_TOOL_SEARCH", "false");
+            tools.push("Skill");
+            allowed.extend(skills);
+        }
+        allowed.extend(self.mcp_tools(cfg)?);
+        cmd.arg("--tools")
+            .arg(tools.join(","))
+            .arg("--allowedTools")
+            .args(allowed);
+        Ok(())
+    }
+}
+
+fn home(cfg: &Config, session: &str, resume: bool) -> Result<PathBuf> {
+    let path = cfg.runner_home.join(session);
+    if !resume {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .map_err(|_| "home_create_failed")?;
+    }
+    let meta = fs::symlink_metadata(&path).map_err(|_| "session_home_missing")?;
+    if !meta.is_dir()
+        || meta.mode() & 0o077 != 0
+        || meta.uid() != nix::unistd::Uid::effective().as_raw()
+    {
+        return Err("invalid_session_home");
+    }
+    Ok(path)
+}
+
+pub(crate) fn spawn_cli(
+    job: &Job,
+    session: &str,
+    resume: Option<&str>,
+    capture: &mut Capture,
+    options: &crate::execution::ResolvedExecution,
+) -> Result<(Child, extensions::Inputs)> {
+    let cfg = &job.cfg;
+    let home = home(cfg, session, resume.is_some())?;
+    let (file, program) = job.launcher.verified(&cfg.claude_path)?;
+    // Bare mode ignores setup tokens. Only the private operator file selects
+    // subscription auth. All tool, session and permission controls stay fixed.
+    let mode = if capture.model_env.contains_key(SETUP_TOKEN) {
+        "--safe-mode"
+    } else {
+        "--bare"
+    };
+    let mut cmd = Command::new(program);
+    cmd.current_dir(&cfg.workspace)
+        .env_clear()
+        .env("HOME", &home)
+        .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .env("LANG", "en_US.UTF-8")
+        .env("SHELL", "/bin/bash")
+        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+        .envs(&capture.model_env)
+        .args([
+            "-p",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--restricted",
+            "--strict-mcp-config",
+        ]);
+    if options.native(cfg)? {
+        cmd.args(["--setting-sources", ""]);
+    } else {
+        cmd.arg(mode);
+    }
+    let mut inputs = extensions::Inputs::default();
+    inputs.configure(cfg, options, &mut cmd)?;
+    options.apply(cfg, &mut cmd)?;
+    capture.model.requested = options.model.clone().or_else(|| {
+        capture
+            .model_env
+            .get("ANTHROPIC_MODEL")
+            .and_then(|m| cfg.public_models.get(m))
+            .filter(|label| capture.filter.safe(label))
+            .cloned()
+    });
+    capture.model.cli_selection = if options.model.is_some() {
+        Some("alias")
+    } else if capture.model_env.contains_key("ANTHROPIC_MODEL") {
+        Some("environment")
+    } else {
+        Some("provider_default")
+    };
+    if let Some(id) = resume {
+        // Claude Code remembers the previous turn's model on --resume. Clear a
+        // one-turn choice without overriding the operator's model environment.
+        if options.model.is_none()
+            && !cfg.execution.models.is_empty()
+            && !capture.model_env.contains_key("ANTHROPIC_MODEL")
+        {
+            cmd.args(["--model", "default"]);
+            capture.model.cli_selection = Some("reset_default");
+        }
+        cmd.args(["--resume", id]);
+    }
+    cmd.process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let child = cmd.spawn().map_err(|_| "cli_unavailable");
+    drop(file);
+    Ok((child?, inputs))
+}
+
+pub struct SessionIo {
+    pub events: mpsc::Receiver<Result<Value>>,
+    pipe: Option<mpsc::SyncSender<Value>>,
+    output: stream::Transcript,
+    channel: permissions::Channel,
+    observations: observations::Observations,
+    submitted: thread::JoinHandle<io::Result<()>>,
+}
+impl SessionIo {
+    pub fn attach(
+        child: &mut Child,
+        prompt: String,
+        resume: Option<&str>,
+        options: &ResolvedExecution,
+    ) -> Self {
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let (send, recv) = mpsc::sync_channel(8);
+        thread::spawn(move || stream::read(stdout, send));
+        let manual = options.permission_mode == crate::execution::Mode::Manual;
+        let channel = permissions::Channel::default();
+        let (writer, inputs) = mpsc::sync_channel::<serde_json::Value>(16);
+        let pipe = manual.then_some(writer);
+        let submitted = thread::spawn(move || -> io::Result<()> {
+            if !manual {
+                return stdin.write_all(prompt.as_bytes());
+            }
+            let user =
+                serde_json::json!({"type":"user","message":{"role":"user","content":prompt}});
+            for frame in std::iter::once(user).chain(inputs) {
+                serde_json::to_writer(&mut stdin, &frame)?;
+                stdin.write_all(b"\n")?;
+                stdin.flush()?;
+            }
+            Ok(())
+        });
+
+        Self {
+            events: recv,
+            pipe,
+            submitted,
+            output: stream::Transcript::new(resume),
+            channel,
+            observations: Default::default(),
+        }
+    }
+    pub fn flush(&mut self, job: &Job, db: &Store) -> Result<()> {
+        if let Some(writer) = &self.pipe {
+            self.channel.flush(job, db, writer)?;
+        }
+        Ok(())
+    }
+    pub fn accept(
+        &mut self,
+        job: &Job,
+        db: &Store,
+        frame: Value,
+        capture: &mut Capture,
+    ) -> Result<Option<(&'static str, String)>> {
+        if let Some(writer) = &self.pipe
+            && matches!(
+                frame["type"].as_str(),
+                Some("control_request" | "control_cancel_request")
+            )
+        {
+            self.channel
+                .accept(job, db, &capture.filter, &frame, writer)?;
+            return Ok(None);
+        }
+        if frame["type"] == "result" {
+            self.pipe.take();
+        }
+        self.observations.observe(&job.cfg, &frame, capture);
+        self.output.accept(frame, &capture.filter)
+    }
+    pub fn finish(mut self, status: ExitStatus) -> Outcome {
+        self.pipe.take();
+        if !matches!(self.submitted.join(), Ok(Ok(()))) {
+            return Outcome::error("unknown", "input_interrupted");
+        }
+        self.output.finish(status)
+    }
+}

@@ -215,6 +215,7 @@ function details(s, t) {
   return `<div class="details"><h3>Session</h3>${fact("ID", copy(s.id, "Copy session ID", s.id.slice(0, 12) + "…"))}${fact("Status", s.closed ? "Closed" : "Open")}${fact("Generation", data.generation)}
  <h3>Turn ${t.number}</h3>${fact("ID", copy(t.id, "Copy turn ID", t.id.slice(0, 12) + "…"))}${fact("State", escapeText(t.states.join(" → ")))}${fact("Started", dateTime(t.start))}${fact("Finished", t.end ? dateTime(t.end) : "—")}${fact("Exit code", t.exit ?? "—")}${fact("Reported cost", t.cost == null ? "—" : "$" + t.cost.toFixed(4))}
  ${t.target ? fact("Target", escapeText(t.target)) : fact("Reported model", escapeText(t.output?.model?.observed || "Unavailable"))}
+ ${t.output?.model?.cli_selection ? fact("CLI model selection",escapeText(t.output.model.cli_selection)) : ""}
  ${choices}
  ${t.followup ? fact("Follow-up", escapeText(t.followup)) : ""}
  <h3>Evidence · SHA-256</h3>${fact("File capture", escapeText(t.capture || "Pending"))}
@@ -286,7 +287,8 @@ function transcript(t, files, logs) {
     cancelling: "Waiting for termination confirmation.",
     failed: t.error === "permission_denied"
       ? "Permission denied. Check the workspace, allowed tools and any partial edits." +
-        (snapshot.desktop ? " Use New Session to choose another folder." : "")
+        (!session?.closed ? " Continue with a new instruction in this session." :
+        session.resumeTurnId ? " You can resume the earlier conversation without repeating this turn." : " Use New Session to start over.")
       : "Execution failed. Inspect any partial changes before continuing.",
     queued: "Waiting for the supervisor.",
     running: "Waiting for output…",

@@ -171,13 +171,18 @@ fn snapshot(
     };
     let cfg = runtime.as_ref();
     let mut remaining = if metadata_only { 0 } else { OUTPUT_LIMIT };
+    let resume = if revision.is_some() {
+        "(SELECT turn_id FROM denied_sessions WHERE session_id=s.id AND consumed=0)"
+    } else {
+        "NULL"
+    };
     let mut stmt = db
-        .prepare(
-            "SELECT s.id,s.closed,s.rowid,l.label,
+        .prepare(&format!(
+            "SELECT s.id,s.closed,s.rowid,l.label,{resume},
         (SELECT max(rowid) FROM turns WHERE session_id=s.id) AS latest
         FROM sessions s LEFT JOIN session_labels l ON s.id=l.session_id
-        ORDER BY (s.id=?1) DESC,latest DESC,s.rowid DESC LIMIT 50",
-        )
+        ORDER BY (s.id=?1) DESC,latest DESC,s.rowid DESC LIMIT 50"
+        ))
         .db()?;
     let mut sessions = Vec::new();
     let mut rows = stmt.query([pinned]).db()?;
@@ -190,6 +195,7 @@ fn snapshot(
         };
         sessions.push(
             json!({"id":id,"configuration":settings,"closed":row.get::<_,bool>(1).db()?,
+            "resumeTurnId":row.get::<_,Option<String>>(4).db()?,
             "number":row.get::<_,i64>(2).db()?,"label":row.get::<_,Option<String>>(3).db()?,
             "turns":turns(&db,&id,&mut remaining,revision.is_some())?}),
         );

@@ -49,6 +49,7 @@ pub(super) fn dispatch(ade: &Ade, grant: &Grant, bytes: &[u8]) -> Result<Option<
         | "workspace_capabilities"
         | "session_settings"
         | "approval_respond"
+        | "session_resume"
         | "session_open"
         | "session_close"
         | "turn_start"

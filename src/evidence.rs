@@ -278,16 +278,21 @@ fn patch(before: &Snapshot, after: &Snapshot) -> Result<String> {
     Ok(patch)
 }
 
+#[derive(Default)]
+pub struct ModelLabels {
+    pub requested: Option<String>,
+    pub cli_selection: Option<&'static str>,
+    pub observed: Option<String>,
+}
+
 pub struct Capture {
     binding: String,
     pub model_env: BTreeMap<String, String>,
     pub filter: Filter,
     baseline: Result<Snapshot>,
-    calls: BTreeMap<String, String>,
+    pub model: ModelLabels,
     tests: String,
-    blocked: bool,
-    observed_model: Option<String>,
-    ambiguous_model: bool,
+    pub blocked: bool,
 }
 
 #[derive(Default)]
@@ -295,8 +300,7 @@ pub struct Evidence {
     pub patch: String,
     pub tests: String,
     pub withheld: bool,
-    pub requested_model: Option<String>,
-    pub observed_model: Option<String>,
+    pub model: ModelLabels,
     pub before: Option<String>,
     pub after: Option<String>,
 }
@@ -310,11 +314,9 @@ impl Capture {
             model_env,
             baseline: snapshot(cfg, &filter),
             filter,
-            calls: BTreeMap::new(),
+            model: ModelLabels::default(),
             tests: String::new(),
             blocked: false,
-            observed_model: None,
-            ambiguous_model: false,
         })
     }
 
@@ -344,58 +346,18 @@ impl Capture {
         }
     }
 
-    pub fn observe(&mut self, cfg: &Config, frame: &Value) {
-        // An init frame can echo an alias before the provider has replied.
-        if frame["type"] == "assistant"
-            && let Some(model) = frame["message"]["model"].as_str()
-        {
-            if let Some(label) = cfg.public_models.get(model)
-                && self.observed_model.as_ref().is_none_or(|m| m == label)
-                && self.filter.safe(label)
-            {
-                self.observed_model = Some(label.clone());
-            } else {
-                self.ambiguous_model = true;
-            }
-        }
-        if self.blocked || cfg.test_commands.is_empty() {
+    pub fn test_excerpt(&mut self, cmd: &str, text: &str, error: Option<bool>) {
+        if !self.filter.safe(text) {
+            self.blocked = true;
             return;
         }
-        let Some(parts) = frame["message"]["content"].as_array() else {
-            return;
-        };
-        for part in parts {
-            if frame["type"] == "assistant"
-                && part["type"] == "tool_use"
-                && part["name"] == "Bash"
-                && let (Some(id), Some(cmd)) =
-                    (part["id"].as_str(), part["input"]["command"].as_str())
-                && cfg.test_commands.iter().any(|item| item == cmd)
-                && id.len() <= 128
-                && self.calls.len() < 64
-            {
-                self.calls.insert(id.into(), cmd.into());
-            }
-            if frame["type"] == "user"
-                && part["type"] == "tool_result"
-                && let Some(id) = part["tool_use_id"].as_str()
-                && let Some(cmd) = self.calls.remove(id)
-                && let Some(text) = part["content"].as_str()
-            {
-                if !self.filter.safe(text) {
-                    self.blocked = true;
-                    return;
-                }
-                let end = text.floor_char_boundary(4096);
-                let row = json!({"command":cmd,"reported_error":part["is_error"].as_bool(),
+        let end = text.floor_char_boundary(4096);
+        let row = json!({"command":cmd,"reported_error":error,
                     "text":&text[..end],"truncated":end<text.len()});
-                self.tests.push_str(&row.to_string());
-                self.tests.push('\n');
-                if self.tests.len() > LOG_LIMIT {
-                    self.blocked = true;
-                    return;
-                }
-            }
+        self.tests.push_str(&row.to_string());
+        self.tests.push('\n');
+        if self.tests.len() > LOG_LIMIT {
+            self.blocked = true;
         }
     }
 
@@ -425,13 +387,7 @@ impl Capture {
             patch,
             tests: self.tests,
             withheld: false,
-            requested_model: self
-                .model_env
-                .get("ANTHROPIC_MODEL")
-                .and_then(|alias| cfg.public_models.get(alias))
-                .filter(|label| self.filter.safe(label))
-                .cloned(),
-            observed_model: self.observed_model.filter(|_| !self.ambiguous_model),
+            model: self.model,
         }
     }
 }

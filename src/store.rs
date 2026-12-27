@@ -2,6 +2,7 @@
 //! Mutations use IMMEDIATE transactions. Read-only views share a WAL snapshot.
 mod approval;
 pub mod dashboard;
+mod denial;
 pub mod export;
 mod followup;
 mod read;
@@ -169,6 +170,9 @@ impl Store {
         tx.execute_batch(include_str!("schema.sql")).db()?;
         tx.execute_batch(include_str!("store/preferences.sql"))
             .db()?;
+        if version < 3 {
+            denial::upgrade(&tx)?;
+        }
         tx.pragma_update(None, "user_version", VERSION).db()?;
         tx.execute(
             "INSERT OR IGNORE INTO assignment VALUES(1,?1,0)",
@@ -311,7 +315,13 @@ impl Store {
                     session(&id, false)
                 }
             }
+            Action::Resume(a) => denial::resume(&tx, a)?,
             Action::Close(a) => {
+                tx.execute(
+                    "DELETE FROM denied_sessions WHERE session_id=?1 AND consumed=0",
+                    [&a.session_id],
+                )
+                .db()?;
                 let busy: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM turns WHERE session_id=?1 AND status IN ('queued','running','cancelling','unknown'))",
                     [&a.session_id], |r| r.get(0)
@@ -505,9 +515,11 @@ impl Store {
         if status == "cancelling" && outcome.status != "unknown" {
             outcome = Outcome::error("cancelled", "cancelled");
         }
-        // Never silently start a fresh conversation under a failed or cancelled ID.
+        // Only a clean success or a verified refusal preserves an exact conversation.
         if check_target(&tx, id)?.is_none() {
-            if outcome.status == "succeeded" {
+            if outcome.status == "succeeded"
+                || (outcome.error == Some("permission_denied") && outcome.claude_id.is_some())
+            {
                 tx.execute(
                     "UPDATE sessions SET claude_id=?2 WHERE id=?1",
                     params![session, outcome.claude_id],
@@ -713,7 +725,7 @@ fn record(db: &Connection, cfg: &Config, id: &str, evidence: Evidence) -> Result
             "cli_exit_code":r.get::<_,Option<i32>>(5)?,"answer_sha256":r.get::<_,Option<String>>(6)?.map(digest),
             "check":check,"capture":capture,"before_sha256":evidence.before,"after_sha256":evidence.after,
             "initial_sha256":cfg.expected_snapshot_sha256.as_ref().filter(|_|verified),
-            "model":{"requested":evidence.requested_model, "observed":evidence.observed_model,
+            "model":{"requested":evidence.model.requested,"cli_selection":evidence.model.cli_selection, "observed":evidence.model.observed,
                 "requested_effort":execution.as_ref().map(|v|&v["options"]["effort"]),"observed_effort":null},
             "execution":execution,
             "base_revision":cfg.base_revision,"artifacts":artifacts,"evidence_withheld":evidence.withheld

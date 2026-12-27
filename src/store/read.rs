@@ -26,7 +26,8 @@ pub(super) fn sessions(db: &Connection, args: List) -> Result<Value> {
     let limit = args.limit.unwrap_or(32) as usize;
     let mut stmt = db
         .prepare(
-            "SELECT s.id,s.closed,t.id,t.status,(SELECT max(seq) FROM events WHERE turn_id=t.id)
+            "SELECT s.id,s.closed,t.id,t.status,(SELECT max(seq) FROM events WHERE turn_id=t.id),
+         (SELECT turn_id FROM denied_sessions WHERE session_id=s.id AND consumed=0)
          FROM sessions s LEFT JOIN turns t ON t.rowid=(
              SELECT rowid FROM turns WHERE session_id=s.id ORDER BY rowid DESC LIMIT 1)
          WHERE s.rowid>?1 ORDER BY s.rowid LIMIT ?2",
@@ -37,6 +38,7 @@ pub(super) fn sessions(db: &Connection, args: List) -> Result<Value> {
         if let Some(turn) = r.get::<_,Option<String>>(2)? {
             row["latest_turn"] = json!({"turn_id":turn,"status":r.get::<_,String>(3)?,"last_seq":r.get::<_,i64>(4)?});
         }
+        if let Some(id)=r.get::<_,Option<String>>(5)?{row["resume_turn_id"]=json!(id);}
         Ok(row)
     }).db()?.collect::<rusqlite::Result<Vec<_>>>().db()?;
     let next = (rows.len() > limit).then(|| rows[limit - 1]["session_id"].clone());
@@ -157,6 +159,16 @@ pub(super) fn turn(db: &Connection, a: Read) -> Result<Value> {
             result["approval"] = approval;
             result["phase"] = json!("waiting_for_approval");
         }
+    }
+    if result["error"] == "permission_denied" {
+        result["session_open"] = json!(
+            db.query_row(
+                "SELECT NOT closed FROM sessions WHERE id=?1",
+                [&a.session_id],
+                |r| r.get::<_, bool>(0)
+            )
+            .db()?
+        );
     }
     if let Some(check) = super::check_info(db, &id)? {
         result["check"] = check;

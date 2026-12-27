@@ -125,9 +125,7 @@ impl Transcript {
         let denied = result["permission_denials"]
             .as_array()
             .is_some_and(|items| !items.is_empty());
-        let mut outcome = if denied {
-            Outcome::error("failed", "permission_denied")
-        } else if result["is_error"] == true
+        let mut outcome = if result["is_error"] == true
             || result["subtype"]
                 .as_str()
                 .is_some_and(|s| s.starts_with("error"))
@@ -136,6 +134,13 @@ impl Transcript {
         } else if !status.success() || result["subtype"] != "success" || result["is_error"] != false
         {
             Outcome::error("unknown", "inconsistent_exit")
+        } else if denied {
+            // The CLI emitted a consistent terminal record with the exact
+            // conversation ID. Keep the failure visible. No answer or replay.
+            Outcome {
+                claude_id: self.expected,
+                ..Outcome::error("failed", "permission_denied")
+            }
         } else if let Some(text) = result["result"]
             .as_str()
             .filter(|s| !s.trim().is_empty() && s.len() <= ANSWER)

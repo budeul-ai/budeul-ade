@@ -9,3 +9,9 @@ CREATE TABLE IF NOT EXISTS workspace_updates (
     hash TEXT NOT NULL,
     result TEXT NOT NULL
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS denied_sessions (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+    turn_id TEXT NOT NULL UNIQUE REFERENCES turns(id),
+    consumed INTEGER NOT NULL DEFAULT 0 CHECK(consumed IN (0,1))
+) STRICT;

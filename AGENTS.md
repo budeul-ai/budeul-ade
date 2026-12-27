@@ -59,7 +59,7 @@ abstractions when multiple implementations need the same behavior.
 | MCP tools, schemas, and HTTP admission | [protocol.rs](src/protocol.rs), [server.rs](src/server.rs) |
 | Configuration, leases, and trusted executables | [config.rs](src/config.rs), [launcher.rs](src/launcher.rs) |
 | Request replay, cancellation, and recovery | [store.rs](src/store.rs), [schema.sql](src/schema.sql) |
-| Process supervision and Claude Code output | [runner.rs](src/runner.rs), [stream.rs](src/runner/stream.rs) |
+| Process supervision and Claude Code output | [runner.rs](src/runner.rs), [stream.rs](src/integrations/claude/stream.rs) |
 | Evidence capture and local export | [evidence.rs](src/evidence.rs), [main.rs](src/main.rs) |
 
 ## Before opening a pull request

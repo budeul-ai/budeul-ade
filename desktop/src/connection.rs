@@ -221,6 +221,7 @@ impl Connection {
                 | "workspace_capabilities"
                 | "session_settings"
                 | "approval_respond"
+                | "session_resume"
                 | "session_open"
                 | "session_close"
                 | "turn_start"
