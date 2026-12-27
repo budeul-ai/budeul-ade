@@ -7,7 +7,7 @@ use crate::{
     Result,
     config::{Config, Grant},
     evidence::{Capture, Evidence},
-    operation::{Job, Outcome},
+    operation::{Conversation, Job, Outcome},
     store::{self, Store},
 };
 use nix::{
@@ -81,7 +81,7 @@ pub fn supervise() -> Result<()> {
     };
     let mut db = Store::connect(&job.cfg)?;
     loop {
-        let (session, resume) = db.claim(&job.cfg, &job.grant, &job.id, &job.prompt)?;
+        let conversation = db.claim(&job.cfg, &job.grant, &job.id, &job.prompt)?;
         let id = &job.id;
         let cfg = &job.cfg;
         let mut capture = match Capture::begin(cfg) {
@@ -102,7 +102,7 @@ pub fn supervise() -> Result<()> {
         let mut outcome = if let Some(target) = check.as_deref() {
             check::run(&job, target, &db, &mut capture)
         } else {
-            run(&job, prompt, &db, &session, resume.as_deref(), &mut capture)
+            run(&job, prompt, &db, &conversation, &mut capture)
         };
         if outcome
             .answer
@@ -133,8 +133,7 @@ fn run(
     job: &Job,
     prompt: String,
     db: &Store,
-    session: &str,
-    resume: Option<&str>,
+    conversation: &Conversation,
     capture: &mut Capture,
 ) -> Outcome {
     if db.should_stop(&job.cfg, &job.id) != Ok(false)
@@ -146,12 +145,17 @@ fn run(
         Ok(o) => o,
         Err(e) => return Outcome::error("failed", e),
     };
-    let (child, _inputs) = match claude::spawn_cli(job, session, resume, capture, &options) {
+    let (child, _inputs) = match claude::spawn_cli(job, conversation, capture, &options) {
         Ok(child) => child,
         Err(code) => return Outcome::error("failed", code),
     };
     let mut group = Group::new(child);
-    let mut io = claude::SessionIo::attach(&mut group.child, prompt, resume, &options);
+    let mut io = claude::SessionIo::attach(
+        &mut group.child,
+        prompt,
+        conversation.resume.as_deref(),
+        &options,
+    );
     let deadline = Instant::now() + Duration::from_secs(options.timeout_seconds);
     let mut next_check = Instant::now();
 
