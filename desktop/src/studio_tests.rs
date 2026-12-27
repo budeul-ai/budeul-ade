@@ -681,3 +681,61 @@ fn external_restart_keeps_the_pin_only_for_the_same_scope() {
     assert_eq!(studio.list(dir).unwrap()[0]["instance"], fresh["instance"]);
     studio.shutdown();
 }
+
+#[test]
+#[ignore = "requires the standalone daemon binary"]
+fn background_reviews_expose_only_counts_until_the_operator_switches() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let studio = Studio::default();
+    let cfg = setup(dir, "first").path;
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg).unwrap()).unwrap();
+    data["tools"] = json!("edit");
+    fs::write(&cfg, serde_json::to_vec(&data).unwrap()).unwrap();
+    let a = Profile::new(cfg, false).unwrap();
+    let b = setup(dir, "other");
+    let first = studio.connect(dir, &binary(), |_| Ok(a.clone())).unwrap();
+    let url = text(&first, "mcp");
+    let token = fs::read_to_string(dir.join("first/client.token")).unwrap();
+    let sid = call(url, &token, "session_open", json!({"request_id":"s"}))["session_id"].clone();
+    let tid=call(url,&token,"turn_start",json!({"session_id":sid,"request_id":"r","prompt":"write","options":{"permission_mode":"manual"}}))["turn_id"].clone();
+    let pending = call(url, &token, "approval_list", json!({"wait_ms":3000}));
+    assert_eq!(pending["count"], 1);
+    let other = studio.connect(dir, &binary(), |_| Ok(b.clone())).unwrap();
+    let notices = studio.pending_reviews(dir, text(&other, "id")).unwrap();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0]["instance"], first["instance"]);
+    assert_eq!(notices[0]["count"], 1);
+    assert!(!notices[0].to_string().contains("review.txt"));
+    assert_eq!(
+        studio.pending_reviews(dir, text(&first, "id")),
+        Err("stale_connection")
+    );
+    let back = studio.connect(dir, &binary(), |_| Ok(a)).unwrap();
+    let mut args =
+        json!({"turn_id":tid,"session_id":sid,"approval_id":pending["pending"][0]["approval_id"]});
+    let preview = studio
+        .operation(text(&back, "id"), "approval_read", args.clone())
+        .unwrap();
+    assert_eq!(preview["preview"], "available");
+    args["decision"] = json!("deny");
+    studio
+        .operation(text(&back, "id"), "approval_respond", args)
+        .unwrap();
+    let last = studio.connect(dir, &binary(), |_| Ok(b)).unwrap();
+    assert!(
+        studio
+            .pending_reviews(dir, text(&last, "id"))
+            .unwrap()
+            .is_empty()
+    );
+    let result = call(
+        url,
+        &token,
+        "turn_read",
+        json!({"session_id":sid,"turn_id":tid,"view":"status","wait_ms":3000}),
+    );
+    assert_eq!(result["status"], "succeeded");
+    assert!(!dir.join("first/work/review.txt").exists());
+    studio.shutdown();
+}

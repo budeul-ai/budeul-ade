@@ -435,7 +435,7 @@ impl Config {
             "check_timeout_seconds":self.checks.as_ref().map(|c|c.timeout_seconds),
             "named_test_commands": !self.test_commands.is_empty(),
             "input_modes": if self.allow_followups {vec!["turn_start","queue"]} else {vec!["turn_start"]},
-            "live_input":false,
+            "live_input":false, "approval_views":["approval_list","approval_read"],
             "evidence": {"patch":!self.evidence_files.is_empty(), "test_excerpts":!self.test_commands.is_empty()},
             "limits":{"active_turns":1,"timeout_seconds":self.timeout_seconds,
                 "prompt_bytes":MAX_PROMPT,"compact_result_bytes":65536},

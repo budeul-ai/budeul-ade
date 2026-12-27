@@ -33,6 +33,15 @@ fn workspaces(app: AppHandle) -> Result<Vec<Value>> {
 }
 
 #[tauri::command]
+async fn pending_reviews(app: AppHandle, id: String) -> Result<Vec<Value>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Studio>().pending_reviews(&data_dir(&app)?, &id)
+    })
+    .await
+    .map_err(|_| "offline")?
+}
+
+#[tauri::command]
 fn edit_workspace(app: AppHandle, key: String, alias: Option<String>) -> Result<()> {
     app.state::<Studio>()
         .edit(&data_dir(&app)?, &key, alias.as_deref())
@@ -163,6 +172,7 @@ fn main() {
             answer_approval,
             disconnect,
             operation,
+            pending_reviews,
             workspaces,
             edit_workspace,
             remember_selection

@@ -16,7 +16,7 @@ Their order reflects current priorities and can change with user feedback.
 
 An MCP client can open a conversation, submit an instruction, disconnect,
 look up the original turn, and send a follow-up in the same session. The
-[protocol guide](docs/protocol.md) covers all eleven tools. The
+[protocol guide](docs/protocol.md) lists the supported tools. The
 [architecture guide](docs/architecture.md) describes current ownership and proposed boundaries.
 
 | Tool | Current behavior |
@@ -24,6 +24,10 @@ look up the original turn, and send a follow-up in the same session. The
 | `workspace_capabilities` | Inspect policy and supported operations without a model call. |
 | `session_list` | Discover sessions and their latest turns within an assignment. |
 | `session_settings` | Inspect allowed modes and replace future defaults using a revision check. |
+| `workspace_settings` | Configure public profiles with dedicated operator authority. |
+| `session_resume` | Explicitly reopen eligible historical denials. |
+| `approval_list` | Discover waiting decisions on one authenticated endpoint. |
+| `approval_read` | Inspect a pending proposed edit with reviewer authority. |
 | `approval_respond` | Allow or deny a pending edit with separate reviewer authority. |
 | `session_open` | Open a conversation or recover its ID after a lost response. |
 | `turn_start` | Queue one instruction and recognize retries by request ID. |

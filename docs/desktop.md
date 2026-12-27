@@ -101,7 +101,7 @@ ignores credentials, env, hooks, executable definitions and unsupported
 choices. Review the fields and save explicitly. Manage selected [extension
 IDs](linux.md#operator-extension-catalog) from the same dialog.
 
-Manual file requests show the tool, relative target and expiry above the
+Manual file requests show the tool, relative target, available diff and expiry above the
 composer. Allow one operation or deny it. Open the active session to review
 a request. A background workspace can continue waiting until the deadline.
 For unattended operation see the [reviewer channel](protocol.md#one-use-approval).

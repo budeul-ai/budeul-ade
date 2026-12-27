@@ -259,6 +259,8 @@ def check_operator(browser, root):
         page.select_option("#runMode","manual")
         send("request a write")
         page.locator("#toolApproval", has_text="review.txt").wait_for()
+        page.locator(".review-diff .added", has_text="PRIVATE_INPUT").wait_for()
+        assert not page.locator("#transcript",has_text="PRIVATE_INPUT").count()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         if screenshots:
             page.screenshot(path=Path(screenshots)/"approval.png")

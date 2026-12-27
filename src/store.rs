@@ -195,7 +195,7 @@ impl Store {
         if let Some(id) = lost {
             tx.execute("UPDATE turns SET status='unknown', error='supervisor_lost',finished_at=?2 WHERE id=?1",
                 params![id, now()]).db()?;
-            approval::close(&tx, &id)?;
+            approval::close(&tx, cfg, &id)?;
             event(&tx, &id, "state", "unknown")?;
             followup::complete(&tx, cfg, &id, false)?;
             record(
@@ -217,7 +217,11 @@ impl Store {
         // block the independent supervisor while sizing a large result page.
         let tx = if matches!(
             action,
-            Action::List(_) | Action::Read(_) | Action::Capabilities(_)
+            Action::List(_)
+                | Action::Read(_)
+                | Action::Capabilities(_)
+                | Action::Approvals(_)
+                | Action::Review(_)
         ) {
             self.0.transaction().db()?
         } else {
@@ -237,7 +241,9 @@ impl Store {
         let reply = match action {
             Action::Workspace(a) => workspace::configure(&tx, cfg, grant, a)?,
             Action::Settings(a) => settings::configure(&tx, cfg, a)?,
-            Action::Decide(a) => approval::decide(&tx, grant, a)?,
+            Action::Approvals(_) => approval::list(&tx, grant)?,
+            Action::Review(a) => approval::inspect(&tx, cfg, grant, a)?,
+            Action::Decide(a) => approval::decide(&tx, cfg, grant, a)?,
             Action::Followup(a) => followup::call(&tx, cfg, grant, a)?,
             Action::List(a) => read::sessions(&tx, a)?,
             Action::Capabilities(a) => {
@@ -513,7 +519,7 @@ impl Store {
             "UPDATE turns SET status=?2,answer=?3,error=?4,exit_code=?5,cost_usd=?6,finished_at=?7 WHERE id=?1",
             params![id,outcome.status,outcome.answer,outcome.error,outcome.exit_code,outcome.cost_usd,now()]
         ).db()?;
-        approval::close(&tx, id)?;
+        approval::close(&tx, cfg, id)?;
         event(&tx, id, "state", outcome.status)?;
         record(&tx, cfg, id, evidence)?;
         let next = followup::complete(&tx, cfg, id, outcome.status == "succeeded")?;

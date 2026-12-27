@@ -14,7 +14,12 @@ pub fn execute(db: &Mutex<Store>, cfg: &Config, grant: &Grant, action: Action) -
     if grant.role == crate::config::Role::Reviewer
         && !matches!(
             action,
-            Action::Decide(_) | Action::Read(_) | Action::Capabilities(_) | Action::List(_)
+            Action::Review(_)
+                | Action::Approvals(_)
+                | Action::Decide(_)
+                | Action::Read(_)
+                | Action::Capabilities(_)
+                | Action::List(_)
         )
     {
         return Err("reviewer_read_only");

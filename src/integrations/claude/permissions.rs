@@ -1,6 +1,7 @@
 //! Claude's stream-json control channel stays in the supervisor. The database
 //! never stores CLI request IDs, edits, or arbitrary tool arguments.
 use super::Job;
+use crate::review::{Preview, PrivateCopy};
 use crate::{Result, config::now, evidence::Filter, store::Store};
 use serde_json::{Value, json};
 use std::{
@@ -12,6 +13,9 @@ use std::{
 struct Pending {
     id: String,
     input: Value,
+    target: String,
+    preview: Option<Preview>,
+    _file: Option<PrivateCopy>,
 }
 
 #[derive(Default)]
@@ -47,6 +51,33 @@ fn target<'a>(root: &Path, input: &'a Value, filter: &Filter) -> Option<&'a str>
         }
     }
     Some(name)
+}
+
+fn proposed(input: &Value, tool: &str, old: &str) -> Option<String> {
+    if tool == "Write" {
+        return input["content"]
+            .as_str()
+            .filter(|text| text.len() <= 65536)
+            .map(str::to_owned);
+    }
+    let from = input["old_string"].as_str()?;
+    let to = input["new_string"].as_str()?;
+    let all = match input.get("replace_all") {
+        None => false,
+        Some(v) => v.as_bool()?,
+    };
+    if from.is_empty() {
+        return None;
+    }
+    let count = old.matches(from).count();
+    if count == 0 || (!all && count != 1) {
+        return None;
+    }
+    let size = old.len() - count * from.len();
+    if size.checked_add(count.checked_mul(to.len())?)? > 65536 {
+        return None;
+    }
+    Some(old.replace(from, to))
 }
 
 fn reply(pipe: &SyncSender<Value>, request: &str, input: Option<Value>) -> Result<()> {
@@ -96,11 +127,22 @@ impl Channel {
         };
         let expires = (now() + i64::from(job.cfg.execution.approval_seconds))
             .min(job.cfg.lease()?.expires_at);
-        let id = db.request_permission(&job.id, &job.grant, tool, path, expires)?;
+        let preview = Preview::build(&job.cfg, filter, path, |old| proposed(input, tool, old));
+        let (id, file) = db.request_permission(
+            &job.id,
+            &job.grant,
+            tool,
+            path,
+            expires,
+            preview.as_ref().map(|v| (&job.cfg, v)),
+        )?;
         self.pending.insert(
             request.into(),
             Pending {
                 id,
+                target: path.to_string(),
+                preview,
+                _file: file,
                 input: input.clone(),
             },
         );
@@ -116,7 +158,11 @@ impl Channel {
                 if db.should_stop(&job.cfg, &job.id)? || !job.cfg.lease()?.permits(&job.grant) {
                     return Err("lease_changed");
                 }
-                reply(pipe, request, (answer == "allow").then(|| p.input.clone()))?;
+                let allow = answer == "allow"
+                    && p.preview
+                        .as_ref()
+                        .is_none_or(|v| v.unchanged(&job.cfg, &p.target));
+                reply(pipe, request, allow.then(|| p.input.clone()))?;
                 completed.push(request.clone());
             }
         }

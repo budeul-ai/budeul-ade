@@ -79,7 +79,9 @@ async fn two_conversations_resume_by_exact_id_across_both_mcp_revisions() {
                 "session_settings",
                 "approval_respond",
                 "workspace_settings",
-                "session_resume"
+                "session_resume",
+                "approval_list",
+                "approval_read"
             ]
         );
     }
@@ -831,6 +833,8 @@ mod followup;
 #[path = "mcp/operator.rs"]
 mod operator;
 
+#[path = "mcp/approvals.rs"]
+mod approvals;
 #[path = "mcp/denial.rs"]
 mod denial;
 #[path = "mcp/upgrade.rs"]

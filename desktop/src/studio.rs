@@ -92,6 +92,63 @@ impl Studio {
             .ok_or("invalid_selection")
     }
 
+    /// Snapshot handles while holding the registry lock. Only verified,
+    /// still-open instances contribute a count. Never forward another
+    /// workspace's diff, target path, or operator credential to the view.
+    pub fn pending_reviews(&self, dir: &Path, id: &str) -> Result<Vec<Value>> {
+        let links = {
+            let open = self.state()?;
+            let active = open.active(id)?;
+            open.links
+                .iter()
+                .filter(|(_, w)| !Arc::ptr_eq(w, &active))
+                .map(|(k, w)| (k.clone(), w.clone()))
+                .collect::<Vec<_>>()
+        };
+        let mut results = Vec::new();
+        if !links.is_empty() {
+            let labels = Registry::load(dir)?.summaries();
+            for (key, workspace) in links {
+                let Ok(mut link) = workspace.link.try_lock() else {
+                    continue;
+                };
+                if workspace.profile.verify().is_err() {
+                    continue;
+                }
+                let Ok(response) = link.call("approval_list", json!({})) else {
+                    continue;
+                };
+                let Some(count) = response["count"].as_u64().filter(|n| (1..=16).contains(n))
+                else {
+                    continue;
+                };
+                if workspace.profile.verify().is_err() {
+                    continue;
+                }
+                let open = self.state()?;
+                open.active(id)?;
+                if open
+                    .links
+                    .get(&key)
+                    .is_some_and(|live| Arc::ptr_eq(&workspace, live))
+                    && let Some(row) = labels.iter().find(|row| row["key"] == key)
+                {
+                    results.push(json!({"key":key,"instance":workspace.instance,"count":count,"name":row["name"]}));
+                }
+            }
+        }
+        let open = self.state()?;
+        open.active(id)?;
+        results.retain(|v| {
+            v["key"]
+                .as_str()
+                .and_then(|key| open.links.get(key))
+                .is_some_and(|live| v["instance"] == live.instance)
+        });
+        results.sort_by(|a, b| a["key"].as_str().cmp(&b["key"].as_str()));
+        Ok(results)
+    }
+
     pub fn edit(&self, dir: &Path, key: &str, alias: Option<&str>) -> Result<()> {
         let _change = self.changing.try_lock().map_err(|_| "connection_busy")?;
         let open = self.state()?;

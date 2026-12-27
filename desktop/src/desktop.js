@@ -167,6 +167,8 @@ async function showRecent() {
         open.querySelector("span").append(endpoint);
       }
       if (active && online && !problem) open.insertAdjacentHTML("beforeend",icon("done"));
+      open.dataset.reviewKey=item.key;
+      window.decorateReview?.(open,item);
       open.onclick = () => openConnection("recent", item.key);
       const edit = document.createElement("button");
       edit.setAttribute("aria-label",item.name + " 관리");
@@ -202,6 +204,7 @@ window.desktopReady = () => !!connection && !connecting && performance.now() >= 
 function mountWorkspace(next) {
   $("executionDialog").close();
   editingSettings=null;
+  window.clearReviewAlerts?.();
   ++serial;
   polling = false;
   if (connection && !expired) {

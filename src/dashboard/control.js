@@ -38,6 +38,8 @@ document.body.classList.add("no-review");
 const sessionDialogBusy = setupNewSession();
 const errors = {
   model_unavailable: "Model unavailable. Choose a model allowed by this workspace.",
+  approval_stale: "The target changed. Deny this request and ask for a new edit.",
+  preview_unavailable: "The preview is unavailable. Inspect the file before continuing.",
   approval_inactive: "This approval request has already ended.",
   approval_not_found: "The approval request expired or the workspace changed.",
   execution_policy_changed: "실행 정책이 바뀌었습니다. 현재 작업이 끝난 후 새 설정으로 지시를 보내세요.",

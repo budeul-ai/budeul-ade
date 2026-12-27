@@ -46,7 +46,9 @@ pub(super) fn dispatch(ade: &Ade, grant: &Grant, bytes: &[u8]) -> Result<Option<
             let result = ade.execute(grant, action)?;
             Some(json!({"delivery":result["delivery"]}).to_string())
         }
-        "workspace_settings"
+        "approval_list"
+        | "approval_read"
+        | "workspace_settings"
         | "workspace_capabilities"
         | "session_settings"
         | "approval_respond"

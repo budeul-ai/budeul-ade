@@ -33,7 +33,45 @@ function drawExecution(id, disabled, fresh, active) {
         <button class="primary" data-choice="allow">Allow once</button></div>`;
       gate.querySelector("code").textContent = pending.tool+" · "+pending.target;
       gate.querySelector("small").textContent = "Expires at "+new Date(pending.expires_at*1000).toLocaleTimeString()+" · One edit to this file";
-      for (const button of gate.querySelectorAll("button")) {
+      const box=document.createElement("div");
+      box.className="review-diff";
+      box.textContent="Loading proposed change…";
+      gate.append(box);
+      const renderPreview=async()=>{
+        const request={session_id:sid,turn_id:tid,approval_id:pending.approval_id};
+        delete gate.dataset.ready;
+        try {
+          const result=await api("approval_read",request);
+          if (!box.isConnected || gate.dataset.id!==request.approval_id) return;
+          if (result.approval_id!==request.approval_id || result.target!==pending.target) throw Error("approval_inactive");
+          box.replaceChildren();
+          if (result.stale) box.textContent="File changed since the request. Deny it and review a new edit.";
+          else {
+            if (result.preview==="available") {
+              const pre=document.createElement("pre");
+              for (const line of result.diff.split("\n")){
+                const el=document.createElement("span");
+                if (line.startsWith("+")) el.className="added";
+                if (line.startsWith("-")) el.className="removed";
+                el.textContent=line;
+                pre.append(el);
+              }
+              box.append(pre);
+            } else box.textContent="Preview withheld. The edit may be sensitive, ambiguous, or too large. Review the target independently.";
+            gate.dataset.ready=request.approval_id;
+          }
+        } catch (error) {
+          if (!box.isConnected || gate.dataset.id!==request.approval_id) return;
+          box.textContent=error.message==="approval_stale"?"File changed. Deny and request a new edit.":"Preview unavailable. ";
+          const again=document.createElement("button");
+          again.textContent="Retry preview";
+          again.onclick=renderPreview;
+          box.append(again);
+        }
+        if (box.isConnected) drawControls();
+      };
+      void renderPreview();
+      for (const button of gate.querySelectorAll("button[data-choice]")) {
         button.onclick = () => {
           if (session?.id !== sid || currentJob().active?.approval?.approval_id !== pending.approval_id) return;
           execute({name:"approval_respond",args:{session_id:sid,turn_id:tid,
@@ -42,7 +80,7 @@ function drawExecution(id, disabled, fresh, active) {
       }
     }
     for (const button of gate.querySelectorAll("button"))
-      button.disabled = locked || !online || !!retry || expired || Date.now()>=pending.expires_at*1000;
+      button.disabled = locked || !online || !!retry || expired || Date.now()>=pending.expires_at*1000 || (button.dataset.choice==="allow" && gate.dataset.ready!==pending.approval_id);
   }
   if (!policy) return;
   const base = (!fresh && session?.configuration?.effective) || policy.defaults;

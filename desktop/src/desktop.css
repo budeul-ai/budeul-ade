@@ -48,3 +48,8 @@ body.hide-sidebar header .toolbar{padding-left:88px}
 #approvalSheet #approvalNote{font-size:12px}
 .recent-entry.attention small{color:var(--warn)}
 .recent-entry .recent-address{font:11px/1.4 var(--mono);overflow-wrap:anywhere}
+
+#workspaceApprovals{margin:0 12px;max-height:134px;overflow:auto;flex-shrink:0}
+#workspaceApprovals button{padding:9px 10px;width:100%;background:color-mix(in srgb,var(--warn) 9%,var(--rail));color:var(--warn);margin-top:5px;text-align:left}
+#workspaceApprovals b{margin-left:auto;color:inherit;flex:none;font-size:11px}
+.waiting-count{background:color-mix(in srgb,var(--warn) 12%,var(--pane));color:var(--warn);padding:3px 7px;border-radius:6px;font-size:11px;white-space:nowrap}

@@ -37,6 +37,20 @@ pub struct Settings {
     pub settings: Option<Choice>,
 }
 
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PendingApprovals {
+    #[serde(default)]
+    #[schemars(range(max = 5000))]
+    pub wait_ms: u16,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Review {
+    pub session_id: String,
+    pub turn_id: String,
+    pub approval_id: String,
+}
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Decide {
@@ -45,7 +59,7 @@ pub struct Decide {
     pub approval_id: String,
     pub decision: Decision,
 }
-#[derive(Deserialize, JsonSchema)]
+#[derive(PartialEq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Decision {
     Allow,
@@ -172,6 +186,8 @@ pub struct Followup {
 }
 
 pub enum Action {
+    Approvals(PendingApprovals),
+    Review(Review),
     Workspace(WorkspaceSettings),
     Settings(Settings),
     Decide(Decide),
