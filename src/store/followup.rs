@@ -104,6 +104,10 @@ pub(super) fn call(db: &Connection, cfg: &Config, grant: &Grant, a: Followup) ->
     {
         return Err("followup_pending");
     }
+    // Replays, status and withdrawal above stay available after a policy change.
+    if !super::settings::matches_policy(db, cfg, &a.turn_id)? {
+        return Err("execution_policy_changed");
+    }
     db.execute(
         "INSERT INTO followups(session_id,parent_id,request_id,prompt_hash,status)
         VALUES(?1,?2,?3,?4,'pending')",
@@ -147,13 +151,22 @@ pub(super) fn complete(
     let path = spool(cfg, parent);
     let saved = private_json_bounded::<(Grant, String)>(&path, 512 * 1024);
     let _ = fs::remove_file(path);
+    let queued: Option<(String, String)> = db
+        .query_row(
+            "SELECT hash,effective FROM followup_settings WHERE session_id=?1 AND request_id=?2
+            AND json_extract(effective,'$.policy_revision')=?3",
+            params![session, request, cfg.policy_revision()?],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .db()?;
     let next = if success
+        && let Some((key, settings)) = queued
         && let Ok((grant, prompt)) = saved
         && digest(&prompt) == hash
         && authorize(db, cfg, &grant).is_ok()
     {
         let pending = insert_turn(db, &session, &request, prompt)?;
-        let (key,settings):(String,String)=db.query_row("SELECT hash,effective FROM followup_settings WHERE session_id=?1 AND request_id=?2",params![session,request],|r|Ok((r.get(0)?,r.get(1)?))).db()?;
         super::settings::reserve(db, &pending.id, &key, &settings)?;
         Some((grant, pending))
     } else {

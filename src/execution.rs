@@ -175,10 +175,60 @@ impl Options {
 }
 
 impl Config {
+    /// A running supervisor owns its launch policy. Never mix its aliases,
+    /// plugin definitions or pinned executable with a replacement listener.
+    /// This fingerprint is private and independent of the assignment binding.
+    pub fn policy_revision(&self) -> Result<String> {
+        serde_json::to_vec(&(
+            "execution-v1",
+            &self.execution,
+            self.timeout_seconds,
+            self.tools,
+            &self.test_commands,
+            &self.claude_path,
+            &self.launcher,
+            &self.model_env_file,
+        ))
+        .map(crate::config::digest)
+        .map_err(|_| "invalid_execution_policy")
+    }
+
+    /// Evaluate each candidate against the same unresolved options as a real
+    /// turn. Plan temporarily removes write tools without changing inheritance.
+    pub fn preview(&self, profile: Option<&str>, options: &Options) -> serde_json::Value {
+        let effective = self.resolve(profile, options);
+        let mut allowed = Vec::new();
+        let mut restricted = serde_json::Map::new();
+        let mut candidate = options.clone();
+        for mode in [
+            Mode::DontAsk,
+            Mode::Plan,
+            Mode::AcceptEdits,
+            Mode::Manual,
+            Mode::Auto,
+        ] {
+            candidate.permission_mode = Some(mode);
+            match self.resolve(profile, &candidate) {
+                Ok(_) => allowed.push(mode),
+                Err(reason) => {
+                    let key = serde_json::json!(mode);
+                    restricted.insert(
+                        key.as_str().expect("mode string").to_string(),
+                        serde_json::json!(reason),
+                    );
+                }
+            }
+        }
+        serde_json::json!({"effective":effective.as_ref().ok(),"unavailable":effective.err(),
+            "permission_modes":allowed,"restricted_modes":restricted})
+    }
+
     pub fn catalog(&self) -> serde_json::Value {
         let p = &self.execution;
         serde_json::json!({"extensions":self.extension_catalog(),"models":p.models.keys().collect::<Vec<_>>(),"profiles":p.profiles,
             "defaults":self.resolve(None,&Options::default()).ok(),
+            "default_settings":self.preview(None,&Options::default()),
+            "default_read_only":self.tools==Tools::Read || p.defaults.read_only==Some(true),
             "permission_modes":self.modes(),"efforts":["low","medium","high","xhigh","max"],
             "max_turns":p.max_turns,"max_budget_usd":p.max_budget_usd,"timeout_seconds":self.timeout_seconds,
             "approval_seconds":p.approval_seconds,"mcp_review":p.approval_sha256.is_some()})
@@ -223,7 +273,7 @@ impl Config {
 
     pub fn modes(&self) -> Vec<Mode> {
         if self.execution.require_approval {
-            return vec![Mode::Manual, Mode::Plan];
+            return vec![Mode::Plan, Mode::Manual];
         }
         let mut modes = vec![Mode::DontAsk, Mode::Plan];
         if self.tools == Tools::Edit {
@@ -248,11 +298,15 @@ impl Config {
         {
             return Err("model_unavailable");
         }
-        let mode = *o.permission_mode.get_or_insert(if p.require_approval {
-            Mode::Manual
-        } else {
-            Mode::DontAsk
-        });
+        let mode =
+            *o.permission_mode
+                .get_or_insert(if p.require_approval && o.read_only == Some(true) {
+                    Mode::Plan
+                } else if p.require_approval {
+                    Mode::Manual
+                } else {
+                    Mode::DontAsk
+                });
         let read = self.tools == Tools::Read || mode == Mode::Plan || o.read_only == Some(true);
         if !self.modes().contains(&mode)
             || (read

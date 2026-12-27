@@ -257,3 +257,25 @@ return `extension_conflict`. Applications may translate an operator-selected
 Claude settings document to public option fields locally. Never send the
 whole document or an import path through MCP. Registration, program
 installation and credential provisioning stay with the operator.
+
+### Preview and policy changes
+
+`workspace_capabilities` optionally accepts a public `preview` with the same
+shape as session settings. For example, pass
+`{"preview":{"profile":"explore","options":{"effort":"low"}}}`.
+The `preview` result reports `effective`, `unavailable`, `permission_modes`
+and error codes by mode in `restricted_modes`. No settings or turns are written.
+`session_settings` includes the same projection for the saved selection.
+A plan can switch back to editing when the underlying policy permits it.
+An inherited read-only constraint still excludes write modes.
+
+A new queue request must match the execution policy of its running parent.
+Changing the model behind an alias, an extension definition, the pinned
+launcher or an execution limit can cause `execution_policy_changed`.
+The request has not been queued. Wait for the original turn and inspect its
+outcome before submitting a new turn under the new policy. The same workspace
+and session remain available. Status, withdrawal and replay of previously
+accepted requests continue to work. Promotion discards a missing or mismatched
+settings snapshot without undoing the parent's result. To revoke an already
+accepted operation, use cancellation or a lease handoff. Changing configuration
+alone does not revoke work.

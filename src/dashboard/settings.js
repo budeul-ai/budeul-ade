@@ -18,6 +18,33 @@ function settingsHint() {
   $("permissionHint").textContent = modeHints[mode] || "";
   $("extensionCount").textContent = extensionChecks().length + "개 선택";
 }
+async function previewModes() {
+  const scope=editingSettings;
+  const version=++scope.version;
+  const options={extensions:extensionChecks().map(el=>el.value)};
+  if ($("cfgRead").checked && !$("cfgRead").disabled) options.read_only=true;
+  const preview={options};
+  if ($("cfgProfile").value) preview.profile=$("cfgProfile").value;
+  $("saveSettings").disabled=true;
+  $("settingsMessage").textContent="";
+  try {
+    const info=(await api("workspace_capabilities",{preview})).preview;
+    if (scope!==editingSettings || version!==scope.version) return;
+    if (!info) { $("saveSettings").disabled=false; return; }
+    const modes=info.permission_modes;
+    const selected=$("cfgMode").value;
+    const fallback=scope.base.permission_mode;
+    const values=modes.map(v=>[v,modeNames[v]||v]);
+    if (modes.includes(fallback)) values.unshift(["",modeNames[fallback]+" · 기본"]);
+    fillChoice($("cfgMode"),values,modes.includes(selected)?selected:values[0]?.[0],!values.length);
+    $("saveSettings").disabled=!values.length;
+    if (!values.length) $("settingsMessage").textContent="현재 설정으로 실행 가능한 권한 모드가 없습니다. 읽기 전용 설정과 선택한 확장을 확인하세요.";
+    settingsHint();
+  } catch {
+    if(scope===editingSettings && version===scope.version)
+      $("settingsMessage").textContent="권한을 확인하지 못했습니다. 설정을 다시 여세요.";
+  }
+}
 function renderSettings(settings) {
   const {policy} = editingSettings;
   const profile = settings.profile || "";
@@ -38,8 +65,9 @@ function renderSettings(settings) {
     $(el).placeholder=String(base[key] ?? "미지정");
     $(el).max=policy[key] || (el==="cfgBudget"?1000000:"");
   }
-  $("cfgRead").checked=editingSettings.readonly || (options.read_only ?? !!policy.profiles[profile]?.read_only);
-  $("cfgRead").disabled=editingSettings.readonly || !!policy.profiles[profile]?.read_only || !!policy.defaults?.read_only;
+  const inherited=policy.profiles[profile]?.read_only ?? policy.default_read_only;
+  $("cfgRead").checked=editingSettings.readonly || (options.read_only ?? inherited);
+  $("cfgRead").disabled=editingSettings.readonly || !!inherited;
   const chosen = options.extensions ?? base.extensions ?? [];
   const list=$("extensionList");
   list.replaceChildren();
@@ -49,8 +77,6 @@ function renderSettings(settings) {
     box.type="checkbox";
     box.value=ext.id;
     box.checked=chosen.includes(ext.id);
-    box.dataset.kind=ext.kind;
-    box.dataset.native=ext.isolated?"yes":"no";
     const name=document.createElement("small");
     name.textContent=featureNames[ext.kind]+(ext.isolated?" · 격리 실행":"");
     label.append(box,document.createTextNode(ext.id),name);
@@ -59,10 +85,11 @@ function renderSettings(settings) {
   if (!list.childElementCount) list.textContent="등록된 확장이 없습니다.";
   $("settingsMessage").textContent="";
   settingsHint();
+  void previewModes();
 }
 function setupExecutionDialog() {
   const config = !session?.closed && session?.configuration;
-  editingSettings = {policy:data.execution,readonly:data.access==="read",
+  editingSettings = {version:0,policy:data.execution,readonly:data.access==="read",
     id:config?.session_id,revision:config?.revision};
   $("settingsScope").textContent = (config ? title(session) : "새 세션") + " · 실행 중인 턴은 유지됩니다";
   $("saveSettings").textContent = config ? "세션에 저장" : "이 설정으로 세션 열기";
@@ -74,7 +101,11 @@ $("executionSettings").onclick=setupExecutionDialog;
 $("cfgProfile").onchange=()=>renderSettings({profile:$("cfgProfile").value});
 $("resetSettings").onclick=()=>renderSettings({});
 $("cancelSettings").onclick=()=>settingsDialog.close();
-$("executionForm").onchange=()=>{if(editingSettings)settingsHint();};
+$("executionForm").onchange=e=>{
+  if (!editingSettings) return;
+  settingsHint();
+  if (e.target.id==="cfgRead" || e.target.closest("#extensionList")) void previewModes();
+};
 $("importSettings").onclick=()=>$("chooseSettings").click();
 $("chooseSettings").onchange=async event=>{
   const file=event.target.files?.[0], scope=editingSettings;
@@ -101,7 +132,7 @@ $("chooseSettings").onchange=async event=>{
 $("executionForm").onsubmit=event=>{
   event.preventDefault();
   const {id,revision,base}=editingSettings;
-  if (!online || locked || retry || expired) return;
+  if (!online || locked || retry || expired || $("saveSettings").disabled) return;
   if (id && (session?.id!==id || session.configuration?.revision!==revision)) {
     $("settingsMessage").textContent="다른 곳에서 설정을 변경했습니다. 닫고 최신 설정을 다시 확인하세요.";
     return;
@@ -115,13 +146,6 @@ $("executionForm").onsubmit=event=>{
   const selected=extensionChecks();
   const ids=selected.map(e=>e.value);
   if (JSON.stringify(ids)!==JSON.stringify(base.extensions||[])) options.extensions=ids;
-  const mode=options.permission_mode||base.permission_mode;
-  if ((options.read_only && ["manual","acceptEdits"].includes(mode)) ||
-      selected.filter(e=>e.dataset.kind==="agent").length>1 ||
-      (selected.some(e=>e.dataset.native==="yes") && (mode!=="dontAsk" || options.read_only))){
-    $("settingsMessage").textContent="에이전트는 하나만 선택하세요. 격리 실행 확장은 편집 가능한 사전 허용 모드에서만 동작합니다. 읽기 전용 설정도 확인하세요.";
-    return;
-  }
   const settings={options};
   if ($("cfgProfile").value) settings.profile=$("cfgProfile").value;
   settingsDialog.close();

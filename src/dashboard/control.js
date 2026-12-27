@@ -38,6 +38,7 @@ document.body.classList.add("no-review");
 const errors = {
   approval_inactive: "이 승인 요청은 이미 종료됐습니다.",
   approval_not_found: "승인 요청이 만료됐거나 작업 공간이 변경됐습니다.",
+  execution_policy_changed: "실행 정책이 바뀌었습니다. 현재 작업이 끝난 후 새 설정으로 지시를 보내세요.",
   execution_limit_exceeded: "작업 공간이 허용한 실행 한도를 확인하세요.",
   permission_mode_unavailable: "이 설정에서는 선택한 권한 모드를 사용할 수 없습니다.",
   settings_changed: "다른 곳에서 설정을 변경했습니다. 최신 설정을 확인하세요.",
