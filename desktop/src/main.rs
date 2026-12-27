@@ -1,5 +1,7 @@
 //! Native desktop shell. Only the local bundled page can issue these IPC commands.
 mod approval;
+#[path = "../../src/channels.rs"]
+mod channels;
 mod connection;
 #[path = "../../src/desktop_approval.rs"]
 mod desktop_approval;

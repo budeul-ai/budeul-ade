@@ -214,24 +214,7 @@ impl Connection {
     }
 
     pub fn call(&mut self, name: &str, args: Value) -> Result<Value> {
-        if !matches!(
-            name,
-            "state"
-                | "approval_list"
-                | "approval_read"
-                | "workspace_settings"
-                | "workspace_capabilities"
-                | "session_settings"
-                | "approval_respond"
-                | "session_resume"
-                | "session_open"
-                | "session_close"
-                | "turn_start"
-                | "turn_read"
-                | "turn_cancel"
-                | "turn_followup"
-                | "withdraw"
-        ) {
+        if !crate::channels::operator(name) {
             return Err("unknown_tool");
         }
         self.request(name, args)

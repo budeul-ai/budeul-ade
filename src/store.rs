@@ -5,6 +5,7 @@ pub mod dashboard;
 mod denial;
 pub mod export;
 mod followup;
+mod migrations;
 mod read;
 mod settings;
 mod workspace;
@@ -26,7 +27,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const STORAGE: &str = "storage_unavailable";
+const STORAGE: crate::Error = crate::Error::StorageUnavailable;
 
 trait Db<T> {
     fn db(self) -> Result<T>;
@@ -82,7 +83,7 @@ fn ensure_binding(db: &Connection, cfg: &Config) -> Result<i64> {
         )
         .db()?;
     if cfg.binding()? != binding {
-        return Err("workspace_replaced");
+        return Err(crate::Error::WorkspaceReplaced);
     }
     Ok(epoch)
 }
@@ -90,7 +91,7 @@ fn ensure_binding(db: &Connection, cfg: &Config) -> Result<i64> {
 fn authorize(db: &Connection, cfg: &Config, grant: &Grant) -> Result<()> {
     let epoch = ensure_binding(db, cfg)?;
     if grant.epoch < epoch || !cfg.lease()?.permits(grant) {
-        return Err("lease_changed");
+        return Err(crate::Error::LeaseChanged);
     }
     if grant.epoch > epoch {
         db.execute(
@@ -119,7 +120,7 @@ impl Store {
     pub fn admit(&mut self, cfg: &Config, grant: &Grant) -> Result<()> {
         let current = ensure_binding(&self.0, cfg)?;
         if grant.epoch < current {
-            return Err("lease_changed");
+            return Err(crate::Error::LeaseChanged);
         }
         if grant.epoch > current {
             let tx = self.tx()?;
@@ -137,23 +138,10 @@ impl Store {
 
     pub fn initialize(cfg: &Config) -> Result<Self> {
         let mut store = Self::connect(cfg)?;
-        let version: i64 = store
-            .0
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .db()?;
-        const VERSION: i64 = 3;
-        if !(0..=VERSION).contains(&version) {
-            return Err("unsupported_database_version");
-        }
+        let previous = migrations::version(&store.0)?;
         store.0.execute_batch("PRAGMA journal_mode=WAL;").db()?;
         let tx = store.tx()?;
-        tx.execute_batch(include_str!("schema.sql")).db()?;
-        tx.execute_batch(include_str!("store/preferences.sql"))
-            .db()?;
-        if version < 3 {
-            denial::upgrade(&tx)?;
-        }
-        tx.pragma_update(None, "user_version", VERSION).db()?;
+        migrations::run(&tx, previous)?;
         tx.execute(
             "INSERT OR IGNORE INTO assignment VALUES(1,?1,0)",
             [cfg.binding()?],
@@ -279,7 +267,7 @@ impl Store {
                     value
                 } else {
                     if quarantined(&tx)? {
-                        return Err("workspace_quarantined");
+                        return Err(crate::Error::WorkspaceQuarantined);
                     }
                     let id = Uuid::new_v4().to_string();
                     tx.execute(
@@ -289,7 +277,7 @@ impl Store {
                     .db()?;
                     if let Some(label) = a.label {
                         if !crate::evidence::Filter::new(cfg, &cfg.model_env()?).safe(&label) {
-                            return Err("invalid_arguments");
+                            return Err(crate::Error::InvalidArguments);
                         }
                         tx.execute(
                             "INSERT INTO session_labels (session_id,label) VALUES(?1,?2)",
@@ -313,14 +301,14 @@ impl Store {
                     [&a.session_id], |r| r.get(0)
                 ).db()?;
                 if busy {
-                    return Err("session_busy");
+                    return Err(crate::Error::SessionBusy);
                 }
                 if tx
                     .execute("UPDATE sessions SET closed=1 WHERE id=?1", [&a.session_id])
                     .db()?
                     == 0
                 {
-                    return Err("session_not_found");
+                    return Err(crate::Error::SessionNotFound);
                 }
                 session(&a.session_id, true)
             }
@@ -330,9 +318,9 @@ impl Store {
                 reply
             }
             Action::Check(a) => {
-                let checks = cfg.checks.as_ref().ok_or("checks_disabled")?;
+                let checks = cfg.checks.as_ref().ok_or(crate::Error::ChecksDisabled)?;
                 if !checks.targets.contains(&a.target) {
-                    return Err("unknown_target");
+                    return Err(crate::Error::UnknownTarget);
                 }
                 let (reply, pending) = reserve_turn(
                     &tx,
@@ -373,7 +361,7 @@ impl Store {
                     )
                     .optional()
                     .db()?
-                    .ok_or("turn_not_found")?;
+                    .ok_or(crate::Error::TurnNotFound)?;
                 let next = match status.as_str() {
                     "queued" => "cancelled",
                     "running" => "cancelling",
@@ -411,9 +399,9 @@ impl Store {
         let (session, resume, hash): (String, Option<String>, String) = tx.query_row(
             "SELECT s.id,s.claude_id,t.prompt_hash FROM turns t JOIN sessions s ON s.id=t.session_id
              WHERE t.id=?1 AND t.status='queued' AND s.closed=0", [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))
-        ).optional().db()?.ok_or("turn_not_queued")?;
+        ).optional().db()?.ok_or(crate::Error::TurnNotQueued)?;
         if digest(prompt) != hash {
-            return Err("request_conflict");
+            return Err(crate::Error::RequestConflict);
         }
         if authorize(&tx, cfg, grant).is_err() {
             tx.execute(
@@ -424,7 +412,7 @@ impl Store {
             event(&tx, id, "state", "failed")?;
             record(&tx, cfg, id, Evidence::default())?;
             tx.commit().db()?;
-            return Err("lease_changed");
+            return Err(crate::Error::LeaseChanged);
         }
         tx.execute("UPDATE turns SET status='running' WHERE id=?1", [id])
             .db()?;
@@ -438,7 +426,7 @@ impl Store {
             && !prepared(&self.0, expected)?
         {
             if capture.before().as_ref() != Some(expected) {
-                return Err("snapshot_mismatch");
+                return Err(crate::Error::SnapshotMismatch);
             }
             self.0
                 .execute("INSERT INTO preparation VALUES(1,?1)", [expected])
@@ -449,7 +437,7 @@ impl Store {
 
     pub fn should_stop(&self, cfg: &Config, id: &str) -> Result<bool> {
         if cfg.lease()?.worker_epoch < ensure_binding(&self.0, cfg)? {
-            return Err("lease_changed");
+            return Err(crate::Error::LeaseChanged);
         }
         self.0
             .query_row(
@@ -500,12 +488,13 @@ impl Store {
             return Ok(None);
         }
         if status == "cancelling" && outcome.status != "unknown" {
-            outcome = Outcome::error("cancelled", "cancelled");
+            outcome = Outcome::error("cancelled", crate::Error::Cancelled);
         }
         // Only a clean success or a verified refusal preserves an exact conversation.
         if check_target(&tx, id)?.is_none() {
             if outcome.status == "succeeded"
-                || (outcome.error == Some("permission_denied") && outcome.claude_id.is_some())
+                || (outcome.error == Some(crate::Error::PermissionDenied)
+                    && outcome.claude_id.is_some())
             {
                 tx.execute(
                     "UPDATE sessions SET claude_id=?2 WHERE id=?1",
@@ -519,7 +508,7 @@ impl Store {
         }
         tx.execute(
             "UPDATE turns SET status=?2,answer=?3,error=?4,exit_code=?5,cost_usd=?6,finished_at=?7 WHERE id=?1",
-            params![id,outcome.status,outcome.answer,outcome.error,outcome.exit_code,outcome.cost_usd,now()]
+            params![id,outcome.status,outcome.answer,outcome.error.map(crate::Error::code),outcome.exit_code,outcome.cost_usd,now()]
         ).db()?;
         approval::close(&tx, cfg, id)?;
         event(&tx, id, "state", outcome.status)?;
@@ -554,7 +543,7 @@ fn reserve_turn(
         .db()?;
     if let Some((id, original, status)) = prior {
         if original != digest(&prompt) || check != check_target(db, &id)?.is_some() {
-            return Err("request_conflict");
+            return Err(crate::Error::RequestConflict);
         }
         settings::replay(db, &id, &choice)?;
         return Ok((reference(&session_id, &id, &request_id, &status), None));
@@ -568,7 +557,7 @@ fn reserve_turn(
         )
         .db()?
     {
-        return Err("request_conflict");
+        return Err(crate::Error::RequestConflict);
     }
 
     let closed: bool = db
@@ -579,12 +568,12 @@ fn reserve_turn(
         )
         .optional()
         .db()?
-        .ok_or("session_not_found")?;
+        .ok_or(crate::Error::SessionNotFound)?;
     if closed {
-        return Err("session_closed");
+        return Err(crate::Error::SessionClosed);
     }
     if quarantined(db)? {
-        return Err("workspace_quarantined");
+        return Err(crate::Error::WorkspaceQuarantined);
     }
     let busy: bool = db
         .query_row(
@@ -594,7 +583,7 @@ fn reserve_turn(
         )
         .db()?;
     if busy {
-        return Err("workspace_busy");
+        return Err(crate::Error::WorkspaceBusy);
     }
 
     let pending = insert_turn(db, &session_id, &request_id, prompt)?;
@@ -741,7 +730,7 @@ fn prepared(db: &Connection, expected: &str) -> Result<bool> {
     match hash {
         None => Ok(false),
         Some(hash) if hash == expected => Ok(true),
-        _ => Err("snapshot_mismatch"),
+        _ => Err(crate::Error::SnapshotMismatch),
     }
 }
 
@@ -759,7 +748,7 @@ pub fn check_start(cfg: &Config) -> Result<()> {
         }
     }
     if crate::evidence::inspect_snapshot(cfg)?["sha256"] != *expected {
-        return Err("snapshot_mismatch");
+        return Err(crate::Error::SnapshotMismatch);
     }
     Ok(())
 }

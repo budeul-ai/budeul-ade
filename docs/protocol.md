@@ -164,7 +164,15 @@ For independent review, verify the upstream revision outside ADE, prepare a clea
 
 ## Upgrades
 
-The listener upgrades schema version 1 to 2 with additive tables and indexes. Existing default bindings, sessions, request IDs, single-turn evidence and legacy reads remain usable. The old binary refuses schema 2. Drain work and back up state, including SQLite WAL data and session homes, before changing binaries. Use fresh assignments when enabling strict snapshots, independent checks or follow-up queueing. Changes to these policies affect assignment binding. Do not reset the database to bypass a binding error.
+The listener upgrades schema versions 1 and 2 to version 3 with additive
+tables and indexes. Both pre-profile and profile-enabled version 2 databases
+are supported. The assignment binding, schema changes and version number are
+checked or written in the same transaction. A binding mismatch rolls back the
+upgrade. A newer schema returns `unsupported_database_version`.
+
+Existing sessions, request IDs, recorded evidence and legacy reads remain
+usable. Older binaries cannot open version 3. Drain work and back up state,
+including SQLite WAL data and session homes, before changing binaries. Use fresh assignments when enabling strict snapshots, independent checks or follow-up queueing. Changes to these policies affect assignment binding. Do not reset the database to bypass a binding error.
 
 ## Execution settings and permissions
 

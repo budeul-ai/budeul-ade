@@ -62,7 +62,7 @@ impl Extension {
                 || cfg.execution.require_approval
                 || !cfg.test_commands.is_empty())
         {
-            return Err("isolated_launcher_required");
+            return Err(crate::Error::IsolatedLauncherRequired);
         }
         let text = |s: &str| !s.trim().is_empty() && !s.contains('\0') && s.len() <= 16384;
         let ok = match self {
@@ -102,18 +102,18 @@ impl Extension {
                     })
             }
         };
-        ok.then_some(()).ok_or("invalid_extension")
+        ok.then_some(()).ok_or(crate::Error::InvalidExtension)
     }
 }
 
 impl Config {
     pub fn validate_extensions(&self) -> Result<()> {
         if self.execution.extensions.len() > 32 {
-            return Err("invalid_extension");
+            return Err(crate::Error::InvalidExtension);
         }
         for (name, ext) in &self.execution.extensions {
             if !label(name) || name.contains("__") {
-                return Err("invalid_extension");
+                return Err(crate::Error::InvalidExtension);
             }
             ext.validate(self)?;
         }
@@ -147,12 +147,12 @@ impl Config {
                 .execution
                 .extensions
                 .get(name)
-                .ok_or("extension_unavailable")?;
+                .ok_or(crate::Error::ExtensionUnavailable)?;
             if !seen.insert(name)
                 || (matches!(ext, Extension::Agent { .. }) && std::mem::replace(&mut agent, true))
                 || (ext.native() && (options.read_only || options.permission_mode != Mode::DontAsk))
             {
-                return Err("extension_conflict");
+                return Err(crate::Error::ExtensionConflict);
             }
             chosen.push((name.as_str(), ext));
         }
@@ -174,10 +174,10 @@ impl Inputs {
             .create_new(true)
             .mode(0o600)
             .open(&path)
-            .map_err(|_| "extension_io")?;
+            .map_err(|_| crate::Error::ExtensionIo)?;
         self.0.push(path.clone());
         file.write_all(content.as_bytes())
-            .map_err(|_| "extension_io")?;
+            .map_err(|_| crate::Error::ExtensionIo)?;
         Ok(path)
     }
 

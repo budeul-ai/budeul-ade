@@ -54,36 +54,49 @@ If the listener loses a response, look up the original request ID. If the
 supervisor disappears without a verified terminal state, reconciliation
 quarantines the assignment. Never retry uncertain work automatically.
 
-## Proposed refactoring order
+## Boundaries in the daemon
 
-1. Extract reusable integration fixtures and record protocol, migration,
-   latency and snapshot baselines. Check tool discovery against each
-   transport's allowlist before moving dispatch.
-2. Separate request overrides from validated execution values. Keep a single
-   resolver for preview, admission and persisted choices. Keep secrets and
-   private launch definitions outside public types.
-3. Move Claude flags, stream decoding, authentication mode selection and
-   permission framing into a Claude integration module. Leave deadlines,
-   process groups, cancellation and lease checks in the supervisor. Introduce
-   shared provider interfaces when a second implementation needs them.
-4. Return a committed reply and optional launch instruction from storage.
-   The application layer dispatches committed work once. Keep evidence and
-   queue promotion in the same transaction. Move MCP result sizing behind a
-   transport boundary with exact serialized-size tests.
-5. Measure read contention, batch summaries and load details for the selected
-   turn on demand. Keep a bounded legacy snapshot adapter. Evaluate separate
-   WAL readers after measuring the batched implementation. Recheck authority
-   after every read and verify receipts before exposing content.
-6. Isolate workspace, session and view state, including drafts, overrides,
-   stale replies and uncertain retries. Use small modules with a shared
-   operator adapter. Preserve a standalone Linux build without Node or Tauri.
-7. Test the full upgrade and recovery matrix again. Remove obsolete paths
-   only after their callers and supported data versions are accounted for.
+[Commands](../src/command.rs) represent typed operations. The MCP
+[decoder](../src/protocol.rs) validates arguments, and its [page
+encoder](../src/protocol/page.rs) measures the entire serialized MCP result,
+including both structured data and escaped text. The local HTTP adapter and
+desktop pipe share an [allowlist](../src/channels.rs). The desktop identity
+handshake stays private. An explicit [error mapping](../src/error.rs) keeps
+the same public codes across CLI, JSON and persisted outcomes.
 
-These are proposed boundaries. The [application](../src/application.rs) consumes a committed launch once
-after dropping the store lock. The [MCP page encoder](../src/protocol/page.rs)
-enforces wire-size limits outside SQLite. The [protocol guide](protocol.md) defines the external
-contract.
+The [application](../src/application.rs) checks the caller's role and consumes
+the optional launch instruction from a successful transaction after dropping
+the writer lock. A duplicate request can recover the reply but cannot obtain
+a second launch. A crash between commit and dispatch is reconciled as
+`unknown`. Starting a replacement listener never authorizes a replay.
+
+The [resolver](../src/execution.rs) turns profile, session and turn
+`ExecutionOverrides` into a validated `ResolvedExecution`. Preview uses the
+same resolver with each candidate mode. A plan can temporarily restrict writes
+without permanently making the session read-only. The private
+[Claude integration](../src/integrations/claude/mod.rs) selects the executable
+arguments, authentication mode, resume behavior and permission protocol.
+Keep a requested alias, the CLI routing decision and an allowlisted observed
+model distinct. An observed model can be absent.
+
+A confirmed denial terminates its turn and discards queued work. A separately
+submitted instruction can continue the verified conversation. A closed session
+from an older installation needs an eligible `session_resume` with a matching
+receipt. [Migrations](../src/store/migrations.rs) handle both historical shapes
+of schema 2 and check the assignment binding before committing schema 3. Future
+versions are rejected. Back up a stopped assignment before upgrading. See
+the [protocol guide](protocol.md) for recovery and compatibility.
+
+## Client state
+
+The native [workspace manager](../desktop/src/studio.rs) keeps a listener
+connected when its window switches workspaces. The shared [operator
+API](../src/dashboard/api.js) and [state helpers](../src/dashboard/state.js)
+keep pending responses, uncertain retries, drafts and turn overrides tied to
+the originating connection and session. Pending decision badges refer to the
+workspace that owns the request. Each MCP endpoint needs its own authorization.
+The daemon embeds JavaScript modules directly and builds on Linux without
+Node or Tauri.
 
 ## Operator read path
 

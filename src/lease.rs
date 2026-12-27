@@ -15,8 +15,8 @@ use std::{
 };
 use uuid::Uuid;
 
-const USAGE: &str = "invalid_lease_arguments";
-const IO: &str = "lease_publish_failed";
+const USAGE: crate::Error = crate::Error::InvalidLeaseArguments;
+const IO: crate::Error = crate::Error::LeasePublishFailed;
 
 fn number(s: &OsString) -> Result<i64> {
     s.to_str().and_then(|v| v.parse().ok()).ok_or(USAGE)
@@ -24,7 +24,7 @@ fn number(s: &OsString) -> Result<i64> {
 
 fn destination(cfg: &Config, path: &Path, private: bool) -> Result<PathBuf> {
     if !path.is_absolute() {
-        return Err("invalid_lease_destination");
+        return Err(crate::Error::InvalidLeaseDestination);
     }
     let parent = path.parent().ok_or(IO)?.canonicalize().map_err(|_| IO)?;
     let m = parent.metadata().map_err(|_| IO)?;
@@ -36,7 +36,7 @@ fn destination(cfg: &Config, path: &Path, private: bool) -> Result<PathBuf> {
             .is_some_and(|checks| parent.starts_with(&checks.root))
         || (private && (m.uid() != nix::unistd::Uid::effective().as_raw() || m.mode() & 0o077 != 0))
     {
-        return Err("invalid_lease_destination");
+        return Err(crate::Error::InvalidLeaseDestination);
     }
     Ok(parent.join(path.file_name().ok_or(IO)?))
 }
@@ -79,7 +79,7 @@ pub fn command(args: &[OsString]) -> Result<()> {
     }
     let cfg = Config::inspect(Path::new(config))?;
     let path = destination(&cfg, &cfg.lease_file, false)?;
-    let _guard = store::lock(&cfg, "lease.lock")?.ok_or("lease_update_busy")?;
+    let _guard = store::lock(&cfg, "lease.lock")?.ok_or(crate::Error::LeaseUpdateBusy)?;
     let mut lease = cfg.inspect_lease()?;
     let last = store::execution_status(&cfg)?;
     if operation != "status" {
@@ -92,10 +92,10 @@ pub fn command(args: &[OsString]) -> Result<()> {
             || number(epoch)? != lease.worker_epoch
             || number(expiry)? != lease.expires_at
         {
-            return Err("stale_lease");
+            return Err(crate::Error::StaleLease);
         }
         if lease.expires_at == 0 {
-            return Err("lease_revoked");
+            return Err(crate::Error::LeaseRevoked);
         }
         match (operation.to_str(), options) {
             (Some("revoke"), []) => {
@@ -105,7 +105,7 @@ pub fn command(args: &[OsString]) -> Result<()> {
             (Some("renew"), [until, end]) if until == "--until" => {
                 let end = number(end)?;
                 if lease.expires_at <= now() || end <= lease.expires_at {
-                    return Err("invalid_renewal");
+                    return Err(crate::Error::InvalidRenewal);
                 }
                 lease.expires_at = end;
             }
@@ -114,15 +114,18 @@ pub fn command(args: &[OsString]) -> Result<()> {
             {
                 let end = number(end)?;
                 if end <= now() {
-                    return Err("invalid_expiry");
+                    return Err(crate::Error::InvalidExpiry);
                 }
-                lease.worker_epoch = lease.worker_epoch.checked_add(1).ok_or("epoch_exhausted")?;
+                lease.worker_epoch = lease
+                    .worker_epoch
+                    .checked_add(1)
+                    .ok_or(crate::Error::EpochExhausted)?;
                 let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
                 lease.expires_at = end;
                 lease.token_sha256 = digest(&token);
                 let file = destination(&cfg, Path::new(file), true)?;
                 create(&file, format!("{token}\n").as_bytes())
-                    .map_err(|_| "credential_delivery_failed")?;
+                    .map_err(|_| crate::Error::CredentialDeliveryFailed)?;
             }
             _ => return Err(USAGE),
         }

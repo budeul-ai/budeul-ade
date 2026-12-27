@@ -22,17 +22,17 @@ pub fn execute(db: &Mutex<Store>, cfg: &Config, grant: &Grant, action: Action) -
                 | Action::List(_)
         )
     {
-        return Err("reviewer_read_only");
+        return Err(crate::Error::ReviewerReadOnly);
     }
     if grant.role == crate::config::Role::Settings
         && !matches!(action, Action::Workspace(_) | Action::Capabilities(_))
     {
-        return Err("settings_only");
+        return Err(crate::Error::SettingsOnly);
     }
 
     let Committed { reply, launch } = db
         .lock()
-        .map_err(|_| "storage_unavailable")?
+        .map_err(|_| crate::Error::StorageUnavailable)?
         .commit(cfg, grant, action)?;
     if let Some((effective, pending)) = launch {
         runner::launch(effective, grant.clone(), pending.id, pending.prompt)?;

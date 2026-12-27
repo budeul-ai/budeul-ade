@@ -34,7 +34,7 @@ pub(super) fn list(db: &Connection, grant: &Grant) -> Result<Value> {
 
 pub(super) fn inspect(db: &Connection, cfg: &Config, grant: &Grant, a: Review) -> Result<Value> {
     if !grant.can_review() {
-        return Err("approval_forbidden");
+        return Err(crate::Error::ApprovalForbidden);
     }
     let (tool,target,expires,hash):(String,String,i64,Option<String>)=db.query_row(
         "SELECT a.tool,a.target,a.expires_at,p.sha256 FROM approvals a JOIN turns t ON t.id=a.turn_id
@@ -42,7 +42,7 @@ pub(super) fn inspect(db: &Connection, cfg: &Config, grant: &Grant, a: Review) -
          WHERE a.id=?1 AND a.turn_id=?2 AND t.session_id=?3 AND a.epoch=?4 AND t.status='running'
          AND a.decision IS NULL AND a.expires_at>?5",
          params![a.approval_id,a.turn_id,a.session_id,grant.epoch,now()],
-         |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().db()?.ok_or("approval_inactive")?;
+         |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().db()?.ok_or(crate::Error::ApprovalInactive)?;
     let mut result = json!({"approval_id":a.approval_id,"tool":tool,"target":target,"expires_at":expires,
         "preview":"withheld","stale":false});
     if let Some(hash) = hash {
@@ -59,7 +59,7 @@ pub(super) fn inspect(db: &Connection, cfg: &Config, grant: &Grant, a: Review) -
 
 pub(super) fn decide(db: &Connection, cfg: &Config, grant: &Grant, a: Decide) -> Result<Value> {
     if !grant.can_review() {
-        return Err("approval_forbidden");
+        return Err(crate::Error::ApprovalForbidden);
     }
     let decision = match a.decision {
         Decision::Allow => "allow",
@@ -69,18 +69,18 @@ pub(super) fn decide(db: &Connection, cfg: &Config, grant: &Grant, a: Decide) ->
         "SELECT a.decision,a.expires_at,t.status='running' FROM approvals a JOIN turns t ON t.id=a.turn_id
          WHERE a.id=?1 AND a.turn_id=?2 AND t.session_id=?3 AND a.epoch=?4",
         params![a.approval_id,a.turn_id,a.session_id,grant.epoch],
-        |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().db()?.ok_or("approval_not_found")?;
+        |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().db()?.ok_or(crate::Error::ApprovalNotFound)?;
     if let Some(old) = prior {
         if old != decision {
             return Err(if old == "expired" || old == "cancelled" {
-                "approval_inactive"
+                crate::Error::ApprovalInactive
             } else {
-                "request_conflict"
+                crate::Error::RequestConflict
             });
         }
     } else {
         if !running || expires <= now() {
-            return Err("approval_inactive");
+            return Err(crate::Error::ApprovalInactive);
         }
         if a.decision == Decision::Allow {
             let review = inspect(
@@ -94,7 +94,7 @@ pub(super) fn decide(db: &Connection, cfg: &Config, grant: &Grant, a: Decide) ->
                 },
             )?;
             if review["stale"] == true {
-                return Err("approval_stale");
+                return Err(crate::Error::ApprovalStale);
             }
         }
         db.execute(
@@ -144,7 +144,7 @@ impl Store {
             )
             .db()?;
         if count != 1 {
-            return Err("approval_unavailable");
+            return Err(crate::Error::ApprovalUnavailable);
         }
         if let Some(saved) = &file {
             tx.execute(

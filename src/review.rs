@@ -68,27 +68,29 @@ impl Preview {
     }
     pub fn store(&self, cfg: &Config, id: &str) -> Result<PrivateCopy> {
         let path = location(cfg, id);
-        let bytes = serde_json::to_vec(self).map_err(|_| "preview_unavailable")?;
+        let bytes = serde_json::to_vec(self).map_err(|_| crate::Error::PreviewUnavailable)?;
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(&path)
-            .map_err(|_| "preview_unavailable")?;
+            .map_err(|_| crate::Error::PreviewUnavailable)?;
         let guard = PrivateCopy {
             path,
             hash: digest(&bytes),
         };
         file.write_all(&bytes)
             .and_then(|_| file.sync_all())
-            .map_err(|_| "preview_unavailable")?;
+            .map_err(|_| crate::Error::PreviewUnavailable)?;
         Ok(guard)
     }
     pub fn load(cfg: &Config, id: &str, expected: &str) -> Result<Self> {
-        let data: Self =
-            private_json_bounded(&location(cfg, id), 32768).map_err(|_| "preview_unavailable")?;
-        if digest(serde_json::to_vec(&data).map_err(|_| "preview_unavailable")?) != expected {
-            return Err("preview_unavailable");
+        let data: Self = private_json_bounded(&location(cfg, id), 32768)
+            .map_err(|_| crate::Error::PreviewUnavailable)?;
+        if digest(serde_json::to_vec(&data).map_err(|_| crate::Error::PreviewUnavailable)?)
+            != expected
+        {
+            return Err(crate::Error::PreviewUnavailable);
         }
         Ok(data)
     }

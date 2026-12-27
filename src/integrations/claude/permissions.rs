@@ -88,7 +88,7 @@ fn reply(pipe: &SyncSender<Value>, request: &str, input: Option<Value>) -> Resul
     pipe.try_send(json!({"type":"control_response","response":{
         "subtype":"success","request_id":request,"response":result
     }}))
-    .map_err(|_| "approval_channel_failed")
+    .map_err(|_| crate::Error::ApprovalChannelFailed)
 }
 
 impl Channel {
@@ -103,7 +103,7 @@ impl Channel {
         let request = frame["request_id"]
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= 256)
-            .ok_or("invalid_control")?;
+            .ok_or(crate::Error::InvalidControl)?;
         if frame["type"] == "control_cancel_request" {
             if let Some(old) = self.pending.remove(request) {
                 db.cancel_permission(&old.id)?;
@@ -111,7 +111,7 @@ impl Channel {
             return Ok(());
         }
         if self.pending.contains_key(request) || self.pending.len() >= 16 {
-            return Err("invalid_control");
+            return Err(crate::Error::InvalidControl);
         }
         let control = &frame["request"];
         let tool = control["tool_name"].as_str().unwrap_or_default();
@@ -153,10 +153,10 @@ impl Channel {
         for (request, p) in &self.pending {
             if let Some(answer) = db.decision(&p.id)? {
                 if answer == "expired" {
-                    return Err("approval_expired");
+                    return Err(crate::Error::ApprovalExpired);
                 }
                 if db.should_stop(&job.cfg, &job.id)? || !job.cfg.lease()?.permits(&job.grant) {
-                    return Err("lease_changed");
+                    return Err(crate::Error::LeaseChanged);
                 }
                 let allow = answer == "allow"
                     && p.preview

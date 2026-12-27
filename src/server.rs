@@ -55,7 +55,7 @@ impl Ade {
         let result = crate::application::execute(&self.db, &self.cfg, grant, action)?;
         let response = protocol::render(result)?;
         if !self.cfg.lease()?.permits(grant) {
-            return Err("lease_changed");
+            return Err(crate::Error::LeaseChanged);
         }
         Ok(response)
     }
@@ -65,7 +65,7 @@ impl Ade {
         request: CallToolRequestParams,
         grant: Option<Grant>,
     ) -> Result<Value> {
-        let grant = grant.ok_or("lease_changed")?;
+        let grant = grant.ok_or(crate::Error::LeaseChanged)?;
         let args = Value::Object(request.arguments.unwrap_or_default());
         let mut action = Action::parse(request.name.as_ref(), args)?;
         // Only read operations can wait. Never put a mutation in a retry loop.
@@ -87,7 +87,7 @@ impl Ade {
             let current = grant.clone();
             let page = tokio::task::spawn_blocking(move || ade.execute(&current, action))
                 .await
-                .map_err(|_| "internal_error")??;
+                .map_err(|_| crate::Error::InternalFailure)??;
             let Some((read, deadline)) = &wait else {
                 return Ok(page);
             };
@@ -112,7 +112,7 @@ impl Ade {
             action = match read {
                 Action::Approvals(a) => Action::Approvals(a.clone()),
                 Action::Read(a) => Action::Read(a.clone()),
-                _ => return Err("invalid_arguments"),
+                _ => return Err(crate::Error::InvalidArguments),
             };
         }
     }
@@ -260,12 +260,15 @@ pub enum Interface<'a> {
     Desktop,
 }
 pub async fn serve(cfg: Config, interface: Interface<'_>) -> Result<()> {
-    let _exclusive = store::lock(&cfg, "listener.lock")?.ok_or("listener_already_running")?;
+    let _exclusive =
+        store::lock(&cfg, "listener.lock")?.ok_or(crate::Error::ListenerAlreadyRunning)?;
     let db = Store::initialize(&cfg)?;
     let listener = TcpListener::bind(cfg.listen)
         .await
-        .map_err(|_| "listen_failed")?;
-    let address = listener.local_addr().map_err(|_| "listen_failed")?;
+        .map_err(|_| crate::Error::ListenFailed)?;
+    let address = listener
+        .local_addr()
+        .map_err(|_| crate::Error::ListenFailed)?;
     let settings_key = match &interface {
         Interface::Headless(Some(path)) => {
             Some(Arc::new(crate::lease::SettingsKey::issue(&cfg, path)?))
@@ -293,7 +296,7 @@ pub async fn serve(cfg: Config, interface: Interface<'_>) -> Result<()> {
             service
                 .db
                 .lock()
-                .map_err(|_| "storage_unavailable")?
+                .map_err(|_| crate::Error::StorageUnavailable)?
                 .admit(&service.cfg, &grant)?;
             (None, Some(grant))
         }
@@ -310,7 +313,7 @@ pub async fn serve(cfg: Config, interface: Interface<'_>) -> Result<()> {
     let router = Router::new()
         .route_service("/mcp", mcp)
         .layer(middleware::from_fn_with_state(service.clone(), guard));
-    let mut stop = signal(SignalKind::terminate()).map_err(|_| "signal_init_failed")?;
+    let mut stop = signal(SignalKind::terminate()).map_err(|_| crate::Error::SignalInitFailed)?;
     println!("listening on http://{address}/mcp");
     let mcp = async {
         axum::serve(listener, router)
@@ -321,7 +324,7 @@ pub async fn serve(cfg: Config, interface: Interface<'_>) -> Result<()> {
                 }
             })
             .await
-            .map_err(|_| "serve_failed")
+            .map_err(|_| crate::Error::ServeFailed)
     };
     tokio::select! {
         result=mcp=>result,

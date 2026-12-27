@@ -45,7 +45,8 @@ fn private_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
 }
 
 pub fn private_json_bounded<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<T> {
-    serde_json::from_slice(&private_bytes(path, limit)?).map_err(|_| "invalid_private_json")
+    serde_json::from_slice(&private_bytes(path, limit)?)
+        .map_err(|_| crate::Error::InvalidPrivateJson)
 }
 
 fn private_bytes(path: &Path, limit: u64) -> Result<Vec<u8>> {
@@ -53,36 +54,40 @@ fn private_bytes(path: &Path, limit: u64) -> Result<Vec<u8>> {
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
-        .map_err(|_| "cannot_open_private_file")?;
-    let meta = file.metadata().map_err(|_| "invalid_private_file")?;
+        .map_err(|_| crate::Error::CannotOpenPrivateFile)?;
+    let meta = file
+        .metadata()
+        .map_err(|_| crate::Error::InvalidPrivateFile)?;
     if !meta.is_file()
         || meta.uid() != Uid::effective().as_raw()
         || meta.mode() & 0o077 != 0
         || meta.nlink() != 1
     {
-        return Err("private_file_needs_owner_only_access");
+        return Err(crate::Error::PrivateFileNeedsOwnerOnlyAccess);
     }
     let mut bytes = Vec::new();
     file.take(limit + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| "private_file_read_failed")?;
+        .map_err(|_| crate::Error::PrivateFileReadFailed)?;
     if bytes.len() as u64 > limit {
-        return Err("private_file_too_large");
+        return Err(crate::Error::PrivateFileTooLarge);
     }
     Ok(bytes)
 }
 
 fn directory(path: &Path, private: bool) -> Result<PathBuf> {
     if !path.is_absolute() || path.parent().is_none() {
-        return Err("expected_absolute_directory");
+        return Err(crate::Error::ExpectedAbsoluteDirectory);
     }
-    let real = path.canonicalize().map_err(|_| "directory_missing")?;
-    let meta = fs::metadata(&real).map_err(|_| "directory_missing")?;
+    let real = path
+        .canonicalize()
+        .map_err(|_| crate::Error::DirectoryMissing)?;
+    let meta = fs::metadata(&real).map_err(|_| crate::Error::DirectoryMissing)?;
     if !meta.is_dir() || real.parent().is_none() {
-        return Err("invalid_directory");
+        return Err(crate::Error::InvalidDirectory);
     }
     if private && (meta.uid() != Uid::effective().as_raw() || meta.mode() & 0o077 != 0) {
-        return Err("private_directory_needs_owner_only_access");
+        return Err(crate::Error::PrivateDirectoryNeedsOwnerOnlyAccess);
     }
     Ok(real)
 }
@@ -231,18 +236,19 @@ impl Config {
     }
 
     fn inspect_bytes(path: &Path, bytes: &[u8]) -> Result<Self> {
-        let mut cfg: Self = serde_json::from_slice(bytes).map_err(|_| "invalid_private_json")?;
+        let mut cfg: Self =
+            serde_json::from_slice(bytes).map_err(|_| crate::Error::InvalidPrivateJson)?;
         if Uid::effective().is_root() {
-            return Err("run_as_an_unprivileged_user");
+            return Err(crate::Error::RunAsAnUnprivilegedUser);
         }
         if !cfg.listen.ip().is_loopback() {
-            return Err("loopback_listener_required");
+            return Err(crate::Error::LoopbackListenerRequired);
         }
         if !valid_id(&cfg.workspace_id)
             || cfg.generation < 1
             || !(1..=86400).contains(&cfg.timeout_seconds)
         {
-            return Err("invalid_workspace_or_timeout");
+            return Err(crate::Error::InvalidWorkspaceOrTimeout);
         }
         cfg.workspace = directory(&cfg.workspace, false)?;
         cfg.state_dir = directory(&cfg.state_dir, true)?;
@@ -254,20 +260,20 @@ impl Config {
                 .enumerate()
                 .any(|(j, b)| i != j && a.starts_with(b))
             {
-                return Err("overlapping_directories");
+                return Err(crate::Error::OverlappingDirectories);
             }
         }
         if path
             .canonicalize()
             .is_ok_and(|p| p.starts_with(&cfg.workspace) || p.starts_with(&cfg.runner_home))
         {
-            return Err("untrusted_configuration_location");
+            return Err(crate::Error::UntrustedConfigurationLocation);
         }
         if let Some(name) = &cfg.workspace_label
             && (!valid_label(name)
                 || !crate::evidence::Filter::new(&cfg, &BTreeMap::new()).safe(name))
         {
-            return Err("invalid_workspace_label");
+            return Err(crate::Error::InvalidWorkspaceLabel);
         }
         if cfg.public_models.len() > 32
             || cfg.public_models.iter().any(|(key, label)| {
@@ -281,10 +287,10 @@ impl Config {
                     || !crate::evidence::Filter::new(&cfg, &BTreeMap::new()).safe(label)
             })
         {
-            return Err("invalid_model_label");
+            return Err(crate::Error::InvalidModelLabel);
         }
         cfg.legacy_catalog = serde_json::from_slice::<serde_json::Value>(bytes)
-            .map_err(|_| "invalid_private_json")?
+            .map_err(|_| crate::Error::InvalidPrivateJson)?
             .get("execution")
             .is_none();
         cfg.validate_policy()?;
@@ -303,23 +309,29 @@ impl Config {
         fixed.extend(cfg.model_env_file.as_ref());
         for name in fixed {
             if !name.is_absolute() {
-                return Err("expected_absolute_file");
+                return Err(crate::Error::ExpectedAbsoluteFile);
             }
-            let real = name.canonicalize().map_err(|_| "configured_file_missing")?;
+            let real = name
+                .canonicalize()
+                .map_err(|_| crate::Error::ConfiguredFileMissing)?;
             if real.starts_with(&cfg.workspace) || real.starts_with(&cfg.runner_home) {
-                return Err("untrusted_configuration_location");
+                return Err(crate::Error::UntrustedConfigurationLocation);
             }
         }
         cfg.claude_path = cfg
             .claude_path
             .canonicalize()
-            .map_err(|_| "launcher_missing")?;
+            .map_err(|_| crate::Error::LauncherMissing)?;
         let launcher = crate::launcher::Launcher::pin(&cfg.claude_path)?;
         if let Some(expected) = approval {
-            let launch =
-                crate::desktop_approval::Launch::inspect(&cfg.workspace, &cfg.claude_path)?;
-            if launch.approval(&digest(&bytes))? != expected {
-                return Err("profile_changed");
+            let launch = crate::desktop_approval::Launch::inspect(&cfg.workspace, &cfg.claude_path)
+                .map_err(crate::Error::from_launch)?;
+            if launch
+                .approval(&digest(&bytes))
+                .map_err(crate::Error::from_launch)?
+                != expected
+            {
+                return Err(crate::Error::ProfileChanged);
             }
             launcher.verified(&cfg.claude_path)?;
         }
@@ -327,7 +339,7 @@ impl Config {
         // Only permit simple named commands without wildcard rules or arguments.
         if cfg.test_commands.len() > 8 || cfg.test_commands.iter().any(|cmd| !valid_test_name(cmd))
         {
-            return Err("invalid_test_command");
+            return Err(crate::Error::InvalidTestCommand);
         }
         if let Some(checks) = &cfg.checks {
             checks.validate(&cfg, path)?;
@@ -354,7 +366,7 @@ impl Config {
             ) || value.is_empty()
                 || value.contains('\0')
             {
-                return Err("invalid_model_environment");
+                return Err(crate::Error::InvalidModelEnvironment);
             }
         }
         // Never mix subscription auth with provider routing, credentials or custom trust.
@@ -362,10 +374,10 @@ impl Config {
         if let Some(token) = vars.get(SETUP_TOKEN)
             && (vars.len() != 1 || !token.bytes().all(|b| b.is_ascii_graphic()))
         {
-            return Err("invalid_setup_token_environment");
+            return Err(crate::Error::InvalidSetupTokenEnvironment);
         }
         if !self.test_commands.is_empty() && !vars.is_empty() {
-            return Err("test_commands_require_an_isolated_launcher_with_out_of_band_auth");
+            return Err(crate::Error::TestCommandsRequireAnIsolatedLauncherWithOutOfBandAuth);
         }
         Ok(vars)
     }
@@ -373,7 +385,7 @@ impl Config {
     pub fn lease(&self) -> Result<Lease> {
         let lease = self.inspect_lease()?;
         if lease.expires_at <= now() {
-            return Err("lease_invalid_or_expired");
+            return Err(crate::Error::LeaseInvalidOrExpired);
         }
         Ok(lease)
     }
@@ -390,7 +402,7 @@ impl Config {
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         {
-            return Err("lease_invalid_or_expired");
+            return Err(crate::Error::LeaseInvalidOrExpired);
         }
         Ok(lease)
     }
@@ -399,9 +411,9 @@ impl Config {
         // Replacement of a directory under the same name must not inherit old sessions.
         let mut key = format!("{}:{}", self.workspace_id, self.generation);
         for path in [&self.workspace, &self.runner_home] {
-            let m = fs::symlink_metadata(path).map_err(|_| "workspace_unavailable")?;
+            let m = fs::symlink_metadata(path).map_err(|_| crate::Error::WorkspaceUnavailable)?;
             if !m.is_dir() {
-                return Err("workspace_replaced");
+                return Err(crate::Error::WorkspaceReplaced);
             }
             key.push_str(&format!(":{}:{}", m.dev(), m.ino()));
         }
@@ -412,7 +424,7 @@ impl Config {
                 &self.test_commands,
                 self.tools,
             ))
-            .map_err(|_| "invalid_binding")?,
+            .map_err(|_| crate::Error::InvalidBinding)?,
         );
         // Preserve the original binding for assignments without optional features.
         if self.allow_followups {
@@ -423,7 +435,7 @@ impl Config {
             key.push_str(expected);
         }
         if let Some(checks) = &self.checks {
-            key.push_str(&serde_json::to_string(checks).map_err(|_| "invalid_binding")?);
+            key.push_str(&serde_json::to_string(checks).map_err(|_| crate::Error::InvalidBinding)?);
         }
         Ok(digest(key))
     }

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 use uuid::Uuid;
 
-const MISMATCH: &str = "artifact_mismatch";
+const MISMATCH: crate::Error = crate::Error::ArtifactMismatch;
 
 pub(super) struct Bundle {
     pub(super) files: Vec<(String, String, String)>,
@@ -31,7 +31,7 @@ pub(super) fn open(cfg: &Config) -> Result<Connection> {
 
 pub(super) fn load(db: &Connection, id: &str) -> Result<Bundle> {
     if Uuid::parse_str(id).is_err() {
-        return Err("invalid_turn");
+        return Err(crate::Error::InvalidTurn);
     }
     let mut stmt = db
         .prepare("SELECT kind,body,sha256 FROM artifacts WHERE turn_id=?1 ORDER BY kind")
@@ -46,12 +46,12 @@ pub(super) fn load(db: &Connection, id: &str) -> Result<Bundle> {
 
 pub(super) fn verified(id: &str, files: Vec<(String, String, String)>) -> Result<Bundle> {
     if Uuid::parse_str(id).is_err() {
-        return Err("invalid_turn");
+        return Err(crate::Error::InvalidTurn);
     }
     let (_, body, hash) = files
         .iter()
         .find(|(kind, _, _)| kind == "turn_receipt")
-        .ok_or("receipt_unavailable")?;
+        .ok_or(crate::Error::ReceiptUnavailable)?;
     if files
         .iter()
         .any(|(_, data, expected)| &digest(data) != expected)
@@ -95,7 +95,7 @@ pub fn single(cfg: &Config, id: &str, out: Option<&Path>) -> Result<()> {
 /// session appears to have made no changes. Neither clocks nor prompts order work.
 pub fn range(cfg: &Config, first: &str, last: &str, base: &str, out: &Path) -> Result<()> {
     if !evidence::valid_digest(base) {
-        return Err("invalid_digest");
+        return Err(crate::Error::InvalidDigest);
     }
     let db = open(cfg)?;
     let mut stmt=db.prepare("SELECT id,session_id,status FROM turns
@@ -109,13 +109,13 @@ pub fn range(cfg: &Config, first: &str, last: &str, base: &str, out: &Path) -> R
         .collect::<rusqlite::Result<Vec<(String, String, String)>>>()
         .db()?;
     let Some((_, session, _)) = rows.first() else {
-        return Err("invalid_range");
+        return Err(crate::Error::InvalidRange);
     };
     if rows.len() > 32 {
-        return Err("range_limit");
+        return Err(crate::Error::RangeLimit);
     }
     if rows.iter().any(|(_, sid, _)| sid != session) {
-        return Err("interleaved_session");
+        return Err(crate::Error::InterleavedSession);
     }
     let mut previous = Some(base.to_owned());
     let mut complete = true;
@@ -144,7 +144,7 @@ pub fn range(cfg: &Config, first: &str, last: &str, base: &str, out: &Path) -> R
         }
         let continuous = previous.is_some() && previous.as_deref() == before;
         if id == first && before.is_some() && !continuous {
-            return Err("base_snapshot_mismatch");
+            return Err(crate::Error::BaseSnapshotMismatch);
         }
         let partial = status != "succeeded";
         complete &= continuous && !partial && matches!(capture, "empty" | "patch");

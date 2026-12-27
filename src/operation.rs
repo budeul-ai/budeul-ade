@@ -22,7 +22,7 @@ pub struct PendingTurn {
 
 pub struct Outcome {
     pub status: &'static str,
-    pub error: Option<&'static str>,
+    pub error: Option<crate::Error>,
     pub answer: Option<String>,
     pub claude_id: Option<String>,
     pub exit_code: Option<i32>,
@@ -40,7 +40,7 @@ impl Outcome {
             cost_usd: None,
         }
     }
-    pub fn error(status: &'static str, error: &'static str) -> Self {
+    pub fn error(status: &'static str, error: crate::Error) -> Self {
         Self {
             status,
             error: Some(error),
