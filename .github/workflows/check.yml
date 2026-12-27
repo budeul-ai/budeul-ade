@@ -35,3 +35,22 @@ jobs:
       - name: Build and verify the native macOS disk image
         if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
         run: scripts/package-macos.sh aarch64
+  stonetread:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: budeul-ade
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: budeul-ai/stonetread
+          ref: 1f183e0901248b76d979b1f133a1eca1aa8beed7 # 0.3.11
+          path: stonetread
+          persist-credentials: false
+      - name: Check interrupted reviews and workspace subscriptions offline
+        working-directory: budeul-ade
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy
+          RUSTUP_TOOLCHAIN=1.100.0 scripts/check-stonetread.sh

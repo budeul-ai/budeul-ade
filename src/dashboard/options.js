@@ -38,9 +38,11 @@ export function drawExecution(controller,id, disabled, fresh, active) {
       box.className="review-diff";
       box.textContent="Loading proposed change…";
       gate.append(box);
+      let reviewId;
       const renderPreview=async()=>{
         const request={session_id:sid,turn_id:tid,approval_id:pending.approval_id};
         delete gate.dataset.ready;
+        reviewId=undefined;
         try {
           const result=await controller.api("approval_read",request);
           if (!box.isConnected || gate.dataset.id!==request.approval_id) return;
@@ -49,6 +51,7 @@ export function drawExecution(controller,id, disabled, fresh, active) {
           if (result.stale) box.textContent="File changed since the request. Deny it and review a new edit.";
           else {
             if (result.preview==="available") {
+              reviewId=result.review_id;
               const pre=document.createElement("pre");
               for (const line of result.diff.split("\n")){
                 const el=document.createElement("span");
@@ -76,7 +79,7 @@ export function drawExecution(controller,id, disabled, fresh, active) {
         button.onclick = () => {
           if (view.session?.id !== sid || controller.currentJob().active?.approval?.approval_id !== pending.approval_id) return;
           controller.execute({name:"approval_respond",args:{session_id:sid,turn_id:tid,
-            approval_id:pending.approval_id,decision:button.dataset.choice}});
+            approval_id:pending.approval_id,review_id:reviewId,decision:button.dataset.choice}});
         };
       }
     }

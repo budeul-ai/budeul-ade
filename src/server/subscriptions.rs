@@ -7,7 +7,10 @@ use crate::{
     store::events::{Head, Monitor},
 };
 use rmcp::{ErrorData, model::SubscriptionFilter, service::SubscriptionContext};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 use tokio::sync::{Semaphore, watch};
 
 pub const EVENTS: &str = "ade://workspace/events";
@@ -27,7 +30,7 @@ pub(super) struct Hub {
 }
 
 impl Hub {
-    pub fn start(cfg: Arc<Config>) -> Result<Arc<Self>> {
+    pub fn start(cfg: Arc<Config>, writer: Arc<Mutex<crate::store::Store>>) -> Result<Arc<Self>> {
         let mut db = Monitor::open(&cfg)?;
         let hub = Arc::new(Self {
             signal: watch::Sender::new(Signal::Idle),
@@ -35,6 +38,7 @@ impl Hub {
         });
         let worker = Arc::downgrade(&hub);
         tokio::spawn(async move {
+            let mut recovery = Instant::now();
             loop {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 let Some(hub) = worker.upgrade() else { break };
@@ -45,8 +49,22 @@ impl Hub {
                     continue;
                 }
                 let config = cfg.clone();
+                // A push-only client might never issue another read. Reuse
+                // reconciliation to surface a lost supervisor on the stream.
+                // Never wait for the writer when a mutation is in progress.
+                let inspect = (Instant::now() >= recovery).then(|| {
+                    recovery = Instant::now() + Duration::from_secs(1);
+                    writer.clone()
+                });
                 let sampled = tokio::task::spawn_blocking(move || {
-                    let result = db.sample(&config);
+                    let result = db.sample(&config).and_then(|head| {
+                        if let Some(writer) = inspect
+                            && let Ok(mut store) = writer.try_lock()
+                        {
+                            store.recover_if_needed(&config)?;
+                        }
+                        Ok(head)
+                    });
                     (db, result)
                 })
                 .await;

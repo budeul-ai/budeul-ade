@@ -386,12 +386,13 @@ pub async fn serve(cfg: Config, interface: Interface<'_>) -> Result<()> {
         Some(Arc::new(Mutex::new(store::dashboard::Reader::open(&cfg)?)))
     };
     let cfg = Arc::new(cfg);
+    let db = Arc::new(Mutex::new(db));
     let service = Ade {
-        hub: subscriptions::Hub::start(cfg.clone())?,
+        hub: subscriptions::Hub::start(cfg.clone(), db.clone())?,
         snapshots,
         settings_key,
         cfg,
-        db: Arc::new(Mutex::new(db)),
+        db,
         slots: Arc::new(Semaphore::new(16)),
         readers: Arc::new(Semaphore::new(6)),
     };

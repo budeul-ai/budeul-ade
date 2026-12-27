@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 from run import HERE, ROOT
 
@@ -179,6 +180,37 @@ def main():
         replay = wait("a", lambda r: r["event"] == "connected")
         assert "deny" in states(replay) and "succeeded" in states(replay)
         assert replay["page"]["pending_approvals"] == 0
+        # Inspect two chosen histories while retaining a third idle session.
+        second_a = recovered("session_open", request_id="next")["session_id"]
+        recovered(
+            "turn_start",
+            session_id=second_a,
+            request_id="next",
+            prompt="private-message",
+        )
+        assert finish(recovered, second_a, "next")["status"] == "succeeded"
+        excluded = recovered("session_open", request_id="excluded")["session_id"]
+        read_env = ENV | {
+            "ADE_TOKEN_FILE": str(a / "client.token"),
+            "ADE_PORT": str(urlparse(url).port),
+        }
+        for include in ["0", "1"]:
+            page = json.loads(
+                subprocess.check_output(
+                    [HOST, "--history", sid, second_a],
+                    env=read_env | {"ADE_INCLUDE_ANSWERS": include},
+                    text=True,
+                    timeout=12,
+                )
+            )
+            assert [turn["session_id"] for turn in page["turns"]] == [second_a, sid]
+            assert excluded not in str(page)
+            assert [turn.get("answer") for turn in page["turns"]] == (
+                ["private-message", "denied"] if include == "1" else [None, None]
+            )
+        print(
+            "PASS StoneTread reads selected histories with and without verified answers"
+        )
         ids = set()
         for record in seen:
             for item in record["page"].get("events", []):
@@ -189,8 +221,8 @@ def main():
                 assert seq not in ids
                 ids.add(seq)
         assert not (a / "work/review.txt").exists()
-        for root in [a, b]:
-            assert (root / "work/launches").read_text().splitlines() == ["launch"]
+        assert (a / "work/launches").read_text().splitlines() == ["launch", "launch"]
+        assert (b / "work/launches").read_text().splitlines() == ["launch"]
         print(
             "PASS two StoneTread workspaces, approval notification, listener replacement, replay without duplicate or cross-workspace events"
         )

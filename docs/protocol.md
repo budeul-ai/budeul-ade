@@ -102,7 +102,8 @@ sees new turns. Insertion order is stable across restarts, while an unfinished
 turn may complete between reads.
 
 Answers are opt-in. Only complete successful answers up to 8,192 UTF-8 bytes
-are included after checking the receipt and answer digest. For
+are included after checking the receipt and answer digest. If a single
+escaped answer would overflow a whole page it is also omitted. For
 `answer_omitted`, page the answer with `turn_read`. A missing or inconsistent
 receipt or digest sets `unverified` and withholds that answer. Inspect the
 operator's records before relying on that result. The receipt hash is a
