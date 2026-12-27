@@ -365,6 +365,33 @@ provider_default or reset_default) and `model.observed` (an unambiguous
 operator-mapped assistant model). Never infer the observed model from the
 requested alias. A provider can route an alias differently in plan mode.
 
+## Recover a human decision
+
+Check `workspace_capabilities.approval_recovery`. A reviewer can run
+`approval_read` with the three IDs from `approval_list`. The pending result
+also returns `state` and an opaque `review_id` for the exact proposal and
+lease. Store this identifier with the three IDs in the host's private
+approval record. Do not persist diff text or send the reviewer bearer to a model.
+
+Pass the same `review_id` in `approval_respond` alongside the IDs and
+`decision`. A mismatch returns `review_mismatch`. A bound allow requires
+a complete preview and an unchanged source. Withheld previews return
+`preview_unavailable` on a bound allow. Denial remains available.
+Older clients can omit this optional field and retain their prior behavior.
+
+After a disconnect, reconnect to the same assignment and call `approval_read`
+with the original three IDs and `status_only: true`. This reviewer-only
+lookup returns `state`, `approval_id`, `review_id` and `expires_at` without
+file content. The states are `pending`, `allow`, `deny`, `cancelled` and
+`expired`. A recorded decision describes authorization only. Use
+`turn_read` to verify what ran. If still pending, verify the same review
+before presenting it again. Never send a cached decision for a new request.
+A handoff invalidates access to old approvals. An ordinary `approval_read`
+on an inactive request still returns `approval_inactive`.
+
+[StoneTread's user flow](../examples/stonetread/README.md#human-approval-over-mcp)
+uses an interrupted tool call and a separate local reviewer account.
+
 ## Pending edits and workspace alerts
 
 Call `approval_list` on each authenticated workspace with `{}` or

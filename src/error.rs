@@ -31,6 +31,7 @@ wire_errors! {
     ApprovalForbidden => "approval_forbidden",
     ApprovalInactive => "approval_inactive",
     ApprovalNotFound => "approval_not_found",
+    ReviewMismatch => "review_mismatch",
     ApprovalStale => "approval_stale",
     ApprovalUnavailable => "approval_unavailable",
     ArtifactMismatch => "artifact_mismatch",

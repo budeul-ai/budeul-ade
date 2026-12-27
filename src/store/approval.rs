@@ -32,22 +32,111 @@ pub(super) fn list(db: &Connection, grant: &Grant) -> Result<Value> {
     Ok(json!({"count":pending.len(),"pending":pending,"can_review":grant.can_review()}))
 }
 
-pub(super) fn inspect(db: &Connection, cfg: &Config, grant: &Grant, a: Review) -> Result<Value> {
-    if !grant.can_review() {
-        return Err(crate::Error::ApprovalForbidden);
+struct Record {
+    tool: String,
+    target: String,
+    expires: i64,
+    preview: Option<String>,
+    decision: Option<String>,
+    running: bool,
+}
+
+impl Record {
+    fn load(
+        db: &Connection,
+        grant: &Grant,
+        sid: &str,
+        tid: &str,
+        aid: &str,
+    ) -> Result<Option<Self>> {
+        if !grant.can_review() {
+            return Err(crate::Error::ApprovalForbidden);
+        }
+        db.query_row(
+            "SELECT a.tool,a.target,a.expires_at,p.sha256,a.decision,t.status='running'
+             FROM approvals a JOIN turns t ON t.id=a.turn_id
+             LEFT JOIN preview_digests p ON p.approval_id=a.id
+             WHERE a.id=?1 AND a.turn_id=?2 AND t.session_id=?3 AND a.epoch=?4",
+            params![aid, tid, sid, grant.epoch],
+            |r| {
+                Ok(Self {
+                    tool: r.get(0)?,
+                    target: r.get(1)?,
+                    expires: r.get(2)?,
+                    preview: r.get(3)?,
+                    decision: r.get(4)?,
+                    running: r.get(5)?,
+                })
+            },
+        )
+        .optional()
+        .db()
     }
-    let (tool,target,expires,hash):(String,String,i64,Option<String>)=db.query_row(
-        "SELECT a.tool,a.target,a.expires_at,p.sha256 FROM approvals a JOIN turns t ON t.id=a.turn_id
-         LEFT JOIN preview_digests p ON p.approval_id=a.id
-         WHERE a.id=?1 AND a.turn_id=?2 AND t.session_id=?3 AND a.epoch=?4 AND t.status='running'
-         AND a.decision IS NULL AND a.expires_at>?5",
-         params![a.approval_id,a.turn_id,a.session_id,grant.epoch,now()],
-         |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().db()?.ok_or(crate::Error::ApprovalInactive)?;
-    let mut result = json!({"approval_id":a.approval_id,"tool":tool,"target":target,"expires_at":expires,
-        "preview":"withheld","stale":false});
-    if let Some(hash) = hash {
-        let content = Preview::load(cfg, &a.approval_id, &hash)?;
-        if content.unchanged(cfg, &target) {
+
+    fn state(&self) -> &str {
+        if let Some(decision) = &self.decision {
+            decision
+        } else if !self.running {
+            "cancelled"
+        } else if self.expires <= now() {
+            "expired"
+        } else {
+            "pending"
+        }
+    }
+
+    // An equality guard for one immutable proposal, never an authorization.
+    // Remains reconstructible after the temporary preview file is removed.
+    fn review_id(
+        &self,
+        cfg: &Config,
+        grant: &Grant,
+        sid: &str,
+        tid: &str,
+        aid: &str,
+    ) -> Result<String> {
+        Ok(crate::config::digest(
+            json!([
+                "review-v1",
+                grant.view_scope(cfg)?,
+                sid,
+                tid,
+                aid,
+                self.tool,
+                self.target,
+                self.expires,
+                self.preview
+            ])
+            .to_string(),
+        ))
+    }
+
+    fn content(&self, cfg: &Config, aid: &str) -> Result<Option<Preview>> {
+        self.preview
+            .as_deref()
+            .map(|hash| Preview::load(cfg, aid, hash))
+            .transpose()
+    }
+}
+
+pub(super) fn inspect(db: &Connection, cfg: &Config, grant: &Grant, a: Review) -> Result<Value> {
+    let record = Record::load(db, grant, &a.session_id, &a.turn_id, &a.approval_id)?
+        .ok_or(crate::Error::ApprovalInactive)?;
+    let state = record.state();
+    let id = record.review_id(cfg, grant, &a.session_id, &a.turn_id, &a.approval_id)?;
+    let mut result = json!({"approval_id":a.approval_id,"review_id":id,"state":state,"expires_at":record.expires});
+    if a.status_only {
+        return Ok(result);
+    }
+    if state != "pending" {
+        return Err(crate::Error::ApprovalInactive);
+    }
+    result["tool"] = json!(record.tool);
+    result["target"] = json!(record.target);
+    result["preview"] = json!("withheld");
+    result["stale"] = json!(false);
+    if let Some(content) = record.content(cfg, &a.approval_id)? {
+        if content.unchanged(cfg, &record.target) {
             result["preview"] = json!("available");
             result["diff"] = json!(content.diff);
         } else {
@@ -58,51 +147,42 @@ pub(super) fn inspect(db: &Connection, cfg: &Config, grant: &Grant, a: Review) -
 }
 
 pub(super) fn decide(db: &Connection, cfg: &Config, grant: &Grant, a: Decide) -> Result<Value> {
-    if !grant.can_review() {
-        return Err(crate::Error::ApprovalForbidden);
-    }
     let decision = match a.decision {
         Decision::Allow => "allow",
         Decision::Deny => "deny",
     };
-    let (prior,expires,running):(Option<String>,i64,bool)=db.query_row(
-        "SELECT a.decision,a.expires_at,t.status='running' FROM approvals a JOIN turns t ON t.id=a.turn_id
-         WHERE a.id=?1 AND a.turn_id=?2 AND t.session_id=?3 AND a.epoch=?4",
-        params![a.approval_id,a.turn_id,a.session_id,grant.epoch],
-        |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().db()?.ok_or(crate::Error::ApprovalNotFound)?;
-    if let Some(old) = prior {
-        if old != decision {
-            return Err(if old == "expired" || old == "cancelled" {
-                crate::Error::ApprovalInactive
-            } else {
-                crate::Error::RequestConflict
-            });
-        }
-    } else {
-        if !running || expires <= now() {
-            return Err(crate::Error::ApprovalInactive);
-        }
-        if a.decision == Decision::Allow {
-            let review = inspect(
-                db,
-                cfg,
-                grant,
-                Review {
-                    session_id: a.session_id,
-                    turn_id: a.turn_id.clone(),
-                    approval_id: a.approval_id.clone(),
-                },
-            )?;
-            if review["stale"] == true {
-                return Err(crate::Error::ApprovalStale);
+    let record = Record::load(db, grant, &a.session_id, &a.turn_id, &a.approval_id)?
+        .ok_or(crate::Error::ApprovalNotFound)?;
+    if let Some(expected) = &a.review_id
+        && *expected != record.review_id(cfg, grant, &a.session_id, &a.turn_id, &a.approval_id)?
+    {
+        return Err(crate::Error::ReviewMismatch);
+    }
+    match record.state() {
+        "pending" => {
+            if a.decision == Decision::Allow {
+                match record.content(cfg, &a.approval_id)? {
+                    Some(content) if !content.unchanged(cfg, &record.target) => {
+                        return Err(crate::Error::ApprovalStale);
+                    }
+                    None if a.review_id.is_some() => return Err(crate::Error::PreviewUnavailable),
+                    _ => (),
+                }
             }
+            // The review check can read files. Recheck expiry and current
+            // authorization just before publishing a decision.
+            if !cfg.lease()?.permits(grant) {
+                return Err(crate::Error::LeaseChanged);
+            }
+            if db.execute(
+                "UPDATE approvals SET decision=?1 WHERE id=?2 AND decision IS NULL AND expires_at>?3",
+                params![decision, a.approval_id, now()],
+            ).db()?!=1 {return Err(crate::Error::ApprovalInactive);}
+            event(db, &a.turn_id, "approval", decision)?;
         }
-        db.execute(
-            "UPDATE approvals SET decision=?1 WHERE id=?2",
-            params![decision, a.approval_id],
-        )
-        .db()?;
-        event(db, &a.turn_id, "approval", decision)?;
+        "allow" | "deny" if record.decision.as_deref() == Some(decision) => (),
+        "allow" | "deny" => return Err(crate::Error::RequestConflict),
+        _ => return Err(crate::Error::ApprovalInactive),
     }
     Ok(json!({"approval_id":a.approval_id,"decision":decision}))
 }
