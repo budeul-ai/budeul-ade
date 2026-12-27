@@ -174,3 +174,55 @@ Use `auto: true` only with a compatible provider and model. Plan removes write
 tools. Only dontAsk retains any configured named test commands. A budget limits
 the CLI estimate for one run and may be exceeded. The workspace timeout still
 applies. Operator model routing and authentication stay private.
+
+### Operator extension catalog
+
+Set `execution.extensions` to a map of public IDs to approved definitions.
+Example for an ordinary restricted runner
+
+```json
+{
+  "guide":{"kind":"context","text":"Check the public protocol guide for compatibility."},
+  "review-notes":{"kind":"skill","text":"Report a reproduction and the smallest regression test."},
+  "style":{"kind":"system_prompt","text":"Keep final reports under 200 words."}
+}
+```
+
+These are explicit instruction blocks appended via a private prompt file.
+A skill here is its reviewed text, without auto-discovery, scripts or slash
+commands. Copy only the reviewed instructions from a SKILL.md or CLAUDE.md.
+The CLI refreshes prompt sections each turn when a catalog is configured.
+Old messages remain in the conversation. Removing an extension cannot erase
+context already sent. Use a new session for a clean context.
+
+The following definitions may execute programs or connect to services.
+Use an independently isolated launcher with out-of-band authentication, no
+`model_env_file` or named tests, edit access and explicit
+`execution.isolated_extensions=true`. Example objects for an operator to
+adapt after reviewing the binaries, paths, data and network permissions
+
+```json
+{
+  "docs":{"kind":"mcp","server":{"command":"/opt/ade/docs-mcp"},"tools":["lookup"]},
+  "audit":{"kind":"hook","event":"PostToolUse","command":"/opt/ade/record-check"},
+  "reviewer":{"kind":"agent","description":"Review code","prompt":"Review the requested change."},
+  "local":{"kind":"plugin","directory":"/opt/ade/plugins/local"}
+}
+```
+
+The settings UI and MCP select IDs. The operator controls all definitions,
+including the MCP tool names to preapprove. Use one custom main agent per
+run. The accepted hook events are SessionStart, PreToolUse, PostToolUse and
+Stop. Enable executable entries only with dontAsk and an edit-capable
+profile. A native extension run keeps restricted mode, empty setting sources,
+strict MCP configuration and disabled slash commands. It omits bare and safe
+modes to allow explicit extensions. The isolation boundary must prevent all
+untrusted configuration, executable or plugin changes, including symlinks
+and plugin dependencies. Pin the external files outside the working tree.
+Validate with `budeul-ade check --config FILE` before starting the listener.
+The opt-in flag does not create an OS sandbox or verify third-party behavior.
+
+Keep secrets out of extension definitions, even static server arguments.
+The configuration is limited to 32 KiB. A turn uses temporary private
+`inputs-*.json` files in the state directory. The supervisor unlinks them
+after the CLI exits. Include orphaned files in cleanup after a crash.

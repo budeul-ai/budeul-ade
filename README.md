@@ -26,6 +26,15 @@ If the operator replaces a console file at the same location, select the recent 
 
 On Linux, use the standalone binary and `budeul-ade serve --config FILE`. The default daemon only exposes MCP. No window system, desktop dependencies or browser listener are required.
 
+### Configure Claude Code
+
+Use the composer to override model, effort or permissions once. Open the sliders
+to save a session profile, import selected fields from Claude settings, or
+choose registered extensions. For headless control see [MCP settings and one-use
+approvals](docs/protocol.md#execution-settings-and-permissions) and
+[operator policy](docs/linux.md#claude-code-execution-policy). Configure the
+model catalog before using model overrides on an existing assignment.
+
 ## Try two turns offline
 
 Use an unprivileged account on macOS or Linux with Rust 1.97+, a C compiler, Git and Python 3.9+. The fixture uses no provider credentials or network service.
@@ -38,7 +47,7 @@ python3 scripts/smoke.py
 The script starts the actual server on a random loopback port. It negotiates MCP, lists the available tools, opens one conversation and asks a deterministic CLI to remember its previous input. It removes the disposable workspace on exit.
 
 ```text
-Connected: workspace_capabilities, session_list, session_open, turn_start, check_start, turn_read, turn_followup, turn_cancel, session_close
+Connected: workspace_capabilities, session_list, session_open, turn_start, check_start, turn_read, turn_followup, turn_cancel, session_close, session_settings, approval_respond
 Turn a: first
 Turn b: first -> second
 ```
@@ -102,7 +111,7 @@ Each listener serves **one preassigned working tree**. Sessions have separate CL
 
 ## Use Claude Code
 
-Configure `claude_path` as an absolute trusted launcher. The launcher receives the Claude Code argument list and the prompt on stdin. The first turn uses print mode with verbose stream JSON. Later turns use the recorded session ID with `--resume`. ADE uses the [Claude Code CLI](https://code.claude.com/docs/en/cli-reference) with `--restricted`, `--strict-mcp-config`, `--disable-slash-commands` and noninteractive `dontAsk` permissions on every turn.
+Configure `claude_path` as an absolute trusted launcher. The launcher receives the Claude Code argument list and the prompt on stdin. The first turn uses print mode with verbose stream JSON. Later turns use the recorded session ID with `--resume`. ADE uses the [Claude Code CLI](https://code.claude.com/docs/en/cli-reference) with `--restricted`, `--strict-mcp-config`, `--disable-slash-commands` and noninteractive `dontAsk` permissions by default.
 
 The default profile allows file reads. Select `"tools": "edit"` for file changes. Named test entry points require a separate OS sandbox. The daemon enforces access and records outcomes. The launcher, VM, and operator enforce process isolation, network policy, resource quotas and cleanup. Do not attach a personal home, source-control credentials or deployment keys.
 

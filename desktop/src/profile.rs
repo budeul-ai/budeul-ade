@@ -307,7 +307,9 @@ fn new_project(dialogs: &Dialogs, dir: &Path, registry: &Registry) -> Result<Pro
     });
     write(&config,json!({"workspace_id":id,"generation":1,"workspace":workspace,"workspace_label":label,
         "state_dir":root.join("data"),"runner_home":root.join("homes"),"lease_file":lease,
-        "listen":"127.0.0.1:0","claude_path":launcher,"model_env_file":model,"tools":tools,"allow_followups":true})
+        "listen":"127.0.0.1:0","claude_path":launcher,"model_env_file":model,"tools":tools,"allow_followups":true,
+        "execution":{"models":{"sonnet":"sonnet","opus":"opus","haiku":"haiku"},"profiles":{
+        "review":{"permission_mode":"plan","effort":"high"},"explore":{"read_only":true,"effort":"low"}}}})
         .to_string().as_bytes())?;
     let profile = Profile::new(config, false)?;
     if profile.review.as_ref().is_none_or(|r| r.launch != launch) {

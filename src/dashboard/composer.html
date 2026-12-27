@@ -20,6 +20,7 @@
         <label><select id="runMode" aria-label="이번 실행 권한"></select><span data-icon="down"></span></label>
       </div>
       <span class="spacer"></span>
+      <button id="executionSettings" type="button" title="Claude Code 설정" aria-label="Claude Code 설정" data-icon="details" hidden></button>
       <span class="hint" id="keyboard">Shift + Enter 줄바꿈</span>
       <button id="submitTurn" class="primary" disabled>전송</button>
     </div>
@@ -37,4 +38,40 @@
   <h2 id="closeLabel">세션을 종료할까요?</h2>
   <p id="closeNote"></p>
   <div class="dialog-actions"><button id="backClose" autofocus>취소</button><button id="confirmClose" class="negative">세션 종료</button></div>
+</dialog>
+<dialog id="executionDialog" aria-labelledby="settingsHeading">
+  <form id="executionForm">
+    <header class="settings-head">
+      <span class="settings-icon" data-icon="details"></span>
+      <div><h2 id="settingsHeading">Claude Code 설정</h2><small id="settingsScope"></small></div>
+      <span class="spacer"></span><button type="button" id="cancelSettings" aria-label="설정 닫기">✕</button>
+    </header>
+    <div class="settings-body">
+      <label class="setting-key">실행 프로필<select id="cfgProfile"></select></label>
+      <div class="settings-grid">
+        <label>모델<select id="cfgModel"></select></label>
+        <label>추론 강도<select id="cfgEffort"></select></label>
+        <label>권한 모드<select id="cfgMode"></select></label>
+        <label>실행당 비용 한도 (USD)<input id="cfgBudget" type="number" min="0.000001" step="any" inputmode="decimal"></label>
+        <label>최대 턴 수<input id="cfgTurns" type="number" min="1" step="1"></label>
+        <label>실행 제한 시간 (초)<input id="cfgTime" type="number" min="1" step="1"></label>
+      </div>
+      <label class="readonly-setting"><input type="checkbox" id="cfgRead">이 세션의 파일 편집 도구 끄기</label>
+      <p id="permissionHint"></p>
+      <details id="extensionsPanel"><summary>확장 및 컨텍스트 <span id="extensionCount"></span></summary>
+        <div id="extensionList"></div>
+        <small>운영자가 등록한 항목을 선택합니다. 변경 사항은 다음 실행부터 적용됩니다.</small>
+      </details>
+      <div class="settings-import">
+        <button type="button" id="importSettings">Claude 설정 가져오기</button>
+        <input type="file" accept=".json,application/json" hidden id="chooseSettings">
+        <small>settings.json에서 허용된 모델, 추론 강도, 권한 모드만 가져옵니다.</small>
+      </div>
+      <p role="status" id="settingsMessage"></p>
+    </div>
+    <div class="dialog-actions">
+      <button id="resetSettings" type="button">기본값 복원</button><span class="spacer"></span>
+      <button class="primary" id="saveSettings">세션에 저장</button>
+    </div>
+  </form>
 </dialog>

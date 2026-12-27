@@ -207,9 +207,15 @@ function tests(logs, t) {
 }
 function details(s, t) {
   const fact = (k, v) => `<div class="fact"><span>${k}</span><span>${v}</span></div>`;
+  const run = t.execution?.options;
+  const choices=run ? [["Profile",t.execution.profile],["Model choice",run.model],["Effort",run.effort],
+    ["Permissions",run.permission_mode],["Step limit",run.max_turns],["Timeout (s)",run.timeout_seconds],
+    ["Budget (USD)",run.max_budget_usd],["Extensions",run.extensions?.join(", ")]]
+    .filter(([,v])=>v).map(([k,v])=>fact(k,escapeText(v))).join("") : "";
   return `<div class="details"><h3>Session</h3>${fact("ID", copy(s.id, "Copy session ID", s.id.slice(0, 12) + "…"))}${fact("Status", s.closed ? "Closed" : "Open")}${fact("Generation", data.generation)}
  <h3>Turn ${t.number}</h3>${fact("ID", copy(t.id, "Copy turn ID", t.id.slice(0, 12) + "…"))}${fact("State", escapeText(t.states.join(" → ")))}${fact("Started", dateTime(t.start))}${fact("Finished", t.end ? dateTime(t.end) : "—")}${fact("Exit code", t.exit ?? "—")}${fact("Reported cost", t.cost == null ? "—" : "$" + t.cost.toFixed(4))}
  ${t.target ? fact("Target", escapeText(t.target)) : fact("Reported model", escapeText(t.output?.model?.observed || "Unavailable"))}
+ ${choices}
  ${t.followup ? fact("Follow-up", escapeText(t.followup)) : ""}
  <h3>Evidence · SHA-256</h3>${fact("File capture", escapeText(t.capture || "Pending"))}
  ${t.artifacts.map((a) => fact(escapeText(a.kind), copy(a.sha256, "Copy digest", a.sha256.slice(0, 16) + "…"))).join("")}</div>`;

@@ -15,6 +15,9 @@ function fillChoice(el, entries, selected, disabled) {
 function drawExecution(id, disabled, fresh, active) {
   const policy = data.execution;
   $("runChoices").hidden = !policy;
+  $("executionSettings").hidden=!policy;
+  $("executionSettings").disabled=locked||!online||expired||!!retry||data.quarantined;
+  if(!policy && $("executionDialog").open) $("executionDialog").close();
   const gate = $("toolApproval");
   const pending = active?.approval;
   gate.hidden = !pending;

@@ -72,3 +72,23 @@ scripts/package-macos.sh
 ```
 
 For a single-architecture test build, pass `aarch64` or `x86_64` to the packaging script. The checks use only an isolated CLI fixture and do not need provider credentials.
+
+## Claude Code settings
+
+Use the controls under the prompt to override the next turn. Switching
+workspaces keeps unsent choices with the draft in this app instance.
+Use the sliders to save defaults in the session. Refreshing or restarting
+the app reads these settings from the daemon. Saving during execution affects
+future requests only. The Details panel shows the recorded choices for a turn.
+An older daemon without a catalog keeps the original composer.
+
+Choose a local settings.json (up to 256 KiB) to preview its model, effortLevel
+and permissions.defaultMode when they match this workspace. The import
+ignores credentials, env, hooks, executable definitions and unsupported
+choices. Review the fields and save explicitly. Manage selected [extension
+IDs](linux.md#operator-extension-catalog) from the same dialog.
+
+Manual file requests show the tool, relative target and expiry above the
+composer. Allow one operation or deny it. Open the active session to review
+a request. A background workspace can continue waiting until the deadline.
+For unattended operation see the [reviewer channel](protocol.md#one-use-approval).

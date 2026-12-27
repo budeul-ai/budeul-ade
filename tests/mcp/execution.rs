@@ -187,3 +187,67 @@ async fn manual_only_workspace_cannot_be_downgraded_and_late_grants_fail() {
     .await;
     assert!(!h.work("review.txt").exists());
 }
+
+#[tokio::test]
+async fn extension_selections_never_publish_operator_inputs() {
+    let h = Host::configured(|cfg| {
+        let plugin = Path::new(cfg["state_dir"].as_str().unwrap()).with_file_name("plugin");
+        fs::create_dir(&plugin).unwrap();
+        cfg["tools"] = json!("edit");
+        cfg["execution"] = json!({"isolated_extensions":true,"extensions":{
+            "guide":{"kind":"context","text":"PRIVATE_HINT"},
+            "prompt":{"kind":"system_prompt","text":"use concise answers"},
+            "notes":{"kind":"skill","text":"Read the docs first."},
+            "docs":{"kind":"mcp","server":{"command":"example-service"},"tools":["lookup"]},
+            "notify":{"kind":"hook","event":"SessionStart","command":"example-hook"},
+            "research":{"kind":"agent","description":"researcher","prompt":"Summarize."},
+            "sample":{"kind":"plugin","directory":plugin}
+        }});
+    });
+    let c = h.client(false).await;
+    let cap = call(&c, "workspace_capabilities", json!({})).await;
+    assert_eq!(cap["execution"]["extensions"].as_array().unwrap().len(), 7);
+    for key in [
+        "PRIVATE_HINT",
+        "example-hook",
+        "example-service",
+        "Summarize.",
+        h.root.path().to_str().unwrap(),
+    ] {
+        assert!(!cap.to_string().contains(key));
+    }
+    let sid = open(&c, "configured").await;
+    for (options, err) in [
+        (json!({"extensions":["unknown"]}), "extension_unavailable"),
+        (
+            json!({"extensions":["docs"],"permission_mode":"plan"}),
+            "extension_conflict",
+        ),
+        (
+            json!({"extensions":["docs"],"permission_mode":"manual"}),
+            "extension_conflict",
+        ),
+        (json!({"extensions":["docs","docs"]}), "extension_conflict"),
+        (
+            json!({"extensions":[{"command":"bad"}]}),
+            "invalid_arguments",
+        ),
+    ] {
+        rejected(&c,"turn_start",json!({"session_id":sid,"request_id":"e","prompt":"inspect-extensions","options":options}),err).await;
+    }
+    let args = json!({"session_id":sid,"request_id":"e","prompt":"inspect-extensions",
+        "options":{"extensions":["guide","prompt","notes","docs","notify","research","sample"]}});
+    call(&c, "turn_start", args).await;
+    let result = finish(&c, &sid, "e").await;
+    assert_eq!(result["answer"], "extensions loaded", "{result}");
+    assert!(!result.to_string().contains("PRIVATE_HINT"));
+    for file in fs::read_dir(h.root.path().join("data")).unwrap() {
+        assert!(
+            !file
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("inputs-")
+        );
+    }
+}

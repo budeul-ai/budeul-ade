@@ -234,3 +234,26 @@ A normal controller receives `approval_forbidden` when attempting a decision.
 Both clients still require the active lease. Without a reviewer secret, only
 the private local operator channel can respond. Isolate untrusted work with
 OS policy as described in the Linux guide.
+
+### Select operator extensions
+
+`workspace_capabilities.execution.extensions` lists public IDs, kinds and
+whether an isolated launcher is required. Use `options.extensions` on a
+session, turn or queued follow-up. Example settings replacement
+
+```json
+{
+  "session_id":"<session-id>",
+  "request_id":"settings-1",
+  "expected_revision":0,
+  "settings":{"profile":"review","options":{"extensions":["guide","review-notes"]}}
+}
+```
+
+Selection replaces the complete list. Use an empty array to clear it. Unknown
+IDs return `extension_unavailable`. Duplicates, multiple main agents, or
+executable extensions combined with manual, plan, auto or read-only operation
+return `extension_conflict`. Applications may translate an operator-selected
+Claude settings document to public option fields locally. Never send the
+whole document or an import path through MCP. Registration, program
+installation and credential provisioning stay with the operator.

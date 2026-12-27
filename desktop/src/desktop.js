@@ -200,6 +200,8 @@ const workspaceMemory = new Map();
 let offlineAttempts = 0, retryAt = 0;
 window.desktopReady = () => !!connection && !connecting && performance.now() >= retryAt;
 function mountWorkspace(next) {
+  $("executionDialog").close();
+  editingSettings=null;
   ++serial;
   polling = false;
   if (connection && !expired) {
