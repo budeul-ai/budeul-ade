@@ -67,10 +67,14 @@ impl Ade {
         let grant = grant.ok_or("lease_changed")?;
         let args = Value::Object(request.arguments.unwrap_or_default());
         let mut action = Action::parse(request.name.as_ref(), args)?;
-        // Only turn_read can wait. Never put a mutation in a retry loop.
+        // Only read operations can wait. Never put a mutation in a retry loop.
         let wait = match &action {
             Action::Read(a) if a.wait_ms > 0 => Some((
-                a.clone(),
+                Action::Read(a.clone()),
+                tokio::time::Instant::now() + Duration::from_millis(u64::from(a.wait_ms)),
+            )),
+            Action::Approvals(a) if a.wait_ms > 0 => Some((
+                Action::Approvals(a.clone()),
                 tokio::time::Instant::now() + Duration::from_millis(u64::from(a.wait_ms)),
             )),
             _ => None,
@@ -90,10 +94,13 @@ impl Ade {
             if page["approval"].is_object()
                 || permit.is_none()
                 || now >= *deadline
-                || !matches!(
-                    page["status"].as_str(),
-                    Some("running" | "queued" | "cancelling")
-                )
+                || match read {
+                    Action::Approvals(_) => page["count"] != 0,
+                    _ => !matches!(
+                        page["status"].as_str(),
+                        Some("running" | "queued" | "cancelling")
+                    ),
+                }
                 || page["events"]
                     .as_array()
                     .is_some_and(|events| !events.is_empty())
@@ -101,7 +108,11 @@ impl Ade {
                 return Ok(page);
             }
             tokio::time::sleep_until((*deadline).min(now + Duration::from_millis(200))).await;
-            action = Action::Read(read.clone());
+            action = match read {
+                Action::Approvals(a) => Action::Approvals(a.clone()),
+                Action::Read(a) => Action::Read(a.clone()),
+                _ => return Err("invalid_arguments"),
+            };
         }
     }
 }

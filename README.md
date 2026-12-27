@@ -54,7 +54,7 @@ python3 scripts/smoke.py
 The script starts the actual server on a random loopback port. It negotiates MCP, lists the available tools, opens one conversation and asks a deterministic CLI to remember its previous input. It removes the disposable workspace on exit.
 
 ```text
-Connected: workspace_capabilities, session_list, session_open, turn_start, check_start, turn_read, turn_followup, turn_cancel, session_close, session_settings, approval_respond, workspace_settings, session_resume
+Connected: workspace_capabilities, session_list, session_open, turn_start, check_start, turn_read, turn_followup, turn_cancel, session_close, session_settings, approval_respond, workspace_settings, session_resume, approval_list, approval_read
 Turn a: first
 Turn b: first -> second
 ```

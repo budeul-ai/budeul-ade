@@ -157,7 +157,7 @@ impl Filter {
 
 // Resolve every component relative to an already-open directory. No symlink,
 // device, FIFO, hardlink, binary, executable, or excessively large input.
-fn read_one(root: &Path, path: &str, filter: &Filter) -> Result<Option<String>> {
+pub(crate) fn read_one(root: &Path, path: &str, filter: &Filter) -> Result<Option<String>> {
     if !allowed_path(path) {
         return Err(UNSAFE);
     }

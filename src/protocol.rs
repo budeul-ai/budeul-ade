@@ -26,6 +26,8 @@ fn parse<T: DeserializeOwned>(args: Value) -> Result<T> {
 impl Action {
     pub fn parse(name: &str, args: Value) -> Result<Self> {
         let action = match name {
+            "approval_list" => Self::Approvals(parse(args)?),
+            "approval_read" => Self::Review(parse(args)?),
             "workspace_settings" => Self::Workspace(parse(args)?),
             "session_settings" => Self::Settings(parse(args)?),
             "approval_respond" => Self::Decide(parse(args)?),
@@ -43,6 +45,10 @@ impl Action {
         };
         let valid = match &action {
             Self::Capabilities(_) => true,
+            Self::Approvals(a) => a.wait_ms <= 5000,
+            Self::Review(a) => {
+                valid_id(&a.session_id) && valid_id(&a.turn_id) && valid_id(&a.approval_id)
+            }
             Self::Workspace(a) => match (&a.request_id, a.expected_revision, &a.settings) {
                 (None, None, None) => true,
                 (Some(key), Some(rev), Some(_)) => valid_id(key) && rev >= 0,
@@ -126,7 +132,11 @@ fn build_tools() -> Vec<Tool> {
         schema.remove("$schema");
         let reads = matches!(
             name,
-            "workspace_capabilities" | "session_list" | "turn_read"
+            "workspace_capabilities"
+                | "session_list"
+                | "turn_read"
+                | "approval_list"
+                | "approval_read"
         );
         let coding = matches!(name, "turn_start" | "turn_followup" | "approval_respond");
         let hints = ToolAnnotations::default()
@@ -188,6 +198,14 @@ fn build_tools() -> Vec<Tool> {
         spec::<Cancel>(
             "session_resume",
             "Reopen a legacy denial only when session_list advertises resume_turn_id. Supply that exact turn_id and session_id. Never starts a CLI or replays the turn.",
+        ),
+        spec::<PendingApprovals>(
+            "approval_list",
+            "List pending file approvals in this workspace. Optionally wait up to 5000 ms for a request. No diff, raw arguments or prompts.",
+        ),
+        spec::<Review>(
+            "approval_read",
+            "Reviewers only. Read the proposed file diff for a pending session_id, turn_id and approval_id. Check preview and stale before deciding.",
         ),
     ]
 }

@@ -144,12 +144,25 @@ def main():
         answer = json.dumps([option("--model"),option("--effort"),mode,access,option("--max-turns"),option("--max-budget-usd")])
     if mode == "manual":
         payload = {"file_path": str(workspace / "review.txt"), "content": "PRIVATE_INPUT"}
-        emit("control_request", request_id="private-request", request={"subtype":"can_use_tool","tool_name":"Write","input":payload})
+        tool = "Write"
+        if prompt in ("review-edit", "review-all"):
+            tool = "Edit"
+            payload = {"file_path":str(workspace / "review.txt"), "old_string":"before", "new_string":"after",
+                       "replace_all":prompt=="review-all"}
+        elif prompt == "review-redacted":
+            payload["content"]="Authorization: Bearer REDACTED_CANARY"
+        elif prompt == "review-large":
+            payload["content"]="a"*30000
+        emit("control_request", request_id="private-request", request={"subtype":"can_use_tool","tool_name":tool,"input":payload})
         reply = json.loads(sys.stdin.readline())["response"]
         assert reply["request_id"] == "private-request"
         if reply["response"]["behavior"] == "allow":
             assert reply["response"]["updatedInput"] == payload
-            (workspace / "review.txt").write_text("approved")
+            if tool=="Edit":
+                path = workspace / "review.txt"
+                path.write_text(path.read_text().replace("before", "after"))
+            else:
+                (workspace / "review.txt").write_text("approved")
             answer = "approved"
         else:
             answer = "denied"

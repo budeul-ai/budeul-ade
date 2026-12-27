@@ -15,3 +15,8 @@ CREATE TABLE IF NOT EXISTS denied_sessions (
     turn_id TEXT NOT NULL UNIQUE REFERENCES turns(id),
     consumed INTEGER NOT NULL DEFAULT 0 CHECK(consumed IN (0,1))
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS preview_digests (
+    approval_id TEXT PRIMARY KEY REFERENCES approvals(id),
+    sha256 TEXT NOT NULL
+) STRICT;

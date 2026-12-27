@@ -64,6 +64,7 @@ fn main() {
             asset("../src/dashboard/settings.js"),
             asset("src/approval.js"),
             asset("src/desktop.js"),
+            asset("src/alerts.js"),
         ]
         .join("\n"),
     )

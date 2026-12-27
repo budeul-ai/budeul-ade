@@ -107,3 +107,35 @@ async fn a_cli_announcing_live_input_cannot_enable_an_unconfirmed_delivery_mode(
     assert_eq!(done["answer"], "live-fixture");
     assert_eq!(host.launches(), 1);
 }
+
+#[tokio::test]
+async fn completion_racing_a_correction_never_redirects_or_starts_twice() {
+    for round in 0..4 {
+        let h = Host::configured(|cfg| cfg["allow_followups"] = json!(true));
+        let c = h.client(round % 2 == 0).await;
+        let sid = open(&c, "session").await;
+        let parent = start(&c, &sid, "job", "wait").await;
+        h.pids().await;
+        let args = json!({"session_id":sid,"turn_id":parent["turn_id"],"request_id":"correction","action":"queue","prompt":"correction"});
+        let client=post(&h.url,&h.token).json(&json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"turn_followup","arguments":args}}));
+        let release = async {
+            tokio::task::yield_now().await;
+            fs::write(h.work("release"), "go").unwrap();
+        };
+        let (response, _) = tokio::join!(client.send(), release);
+        let body: Value = response.unwrap().json().await.unwrap();
+        let result = &body["result"]["structuredContent"];
+        assert_eq!(finish(&c, &sid, "job").await["status"], "succeeded");
+        if result["error"] == "turn_not_running" {
+            assert_eq!(h.launches(), 1);
+            rejected(&c, "turn_followup", args, "turn_not_running").await;
+        } else {
+            assert_eq!(result["delivery"], "pending");
+            let child = finish(&c, &sid, "correction").await;
+            let replay = call(&c, "turn_followup", args).await;
+            assert_eq!(child["turn_id"], replay["next_turn_id"]);
+            assert_eq!(child["answer"], "wait -> correction");
+            assert_eq!(h.launches(), 2);
+        }
+    }
+}

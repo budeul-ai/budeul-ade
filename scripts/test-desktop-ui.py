@@ -30,6 +30,7 @@ const snapshotFor = key => {
 window.__TAURI__ = {core:{Channel:class {},invoke: async (name, args={}) => {
   fake.calls.push([name,args]);
   if(name==="workspaces") return fake.entries;
+  if(name==="pending_reviews") return fake.waiting || [];
   if(name==="discard_session_folder") return;
   if(name==="pick_session_folder") {
     if(fake.cancelPicker) throw "dismissed";
@@ -159,6 +160,10 @@ def verify(browser, width):
     switch(0)
     expect(title).to_have_text("Kanban")
     expect(draft).to_have_value("unsent for A")
+    page.evaluate("fake.waiting=[{key:'review',name:'Review repo',instance:fake.entries[1].instance,count:2}]")
+    expect(page.locator("#workspaceApprovals")).to_contain_text("Review repo",timeout=6000)
+    page.evaluate("fake.waiting=[]")
+    expect(page.locator("#workspaceApprovals")).to_be_hidden(timeout=6000)
     expect(page.locator("#runMode")).to_have_value("plan")
     page.click("#submitTurn")
     expect(draft).to_have_value("")

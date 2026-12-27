@@ -216,7 +216,7 @@ containing `approval_id`, tool, relative target and `expires_at` in Unix seconds
 Poll again after each decision. The only requests eligible for approval are
 Edit or Write in the prepared workspace. Hidden paths, traversal and symlinks
 are refused. The exact CLI input remains in the supervisor. An approval grants
-one operation on the displayed target, without a content preview.
+one operation on the displayed target. Review the proposed change with `approval_read`.
 
 A separately authorized host calls `approval_respond` with `session_id`,
 `turn_id`, `approval_id` and `decision` equal to `allow` or `deny`. Retry the
@@ -233,8 +233,7 @@ not impose this policy. Set `approval_seconds` (1–3600, default 120) and
 optionally `approval_sha256` to the lowercase SHA-256 of a separate random
 64-hex reviewer secret. Keep it outside all agent contexts. A trusted host
 can supply the current bearer, a dot and this secret as one HTTP bearer to
-a separate reviewer client. This client can inspect status, sessions and
-capabilities and answer requests. Other actions return `reviewer_read_only`.
+a separate reviewer client. This client can inspect status, sessions, pending requests, previews and capabilities, and answer requests. Other actions return `reviewer_read_only`.
 A normal controller receives `approval_forbidden` when attempting a decision.
 Both clients still require the active lease. Without a reviewer secret, only
 the private local operator channel can respond. Isolate untrusted work with
@@ -348,3 +347,34 @@ environment selection), `model.cli_selection` (alias, environment,
 provider_default or reset_default) and `model.observed` (an unambiguous
 operator-mapped assistant model). Never infer the observed model from the
 requested alias. A provider can route an alias differently in plan mode.
+
+## Pending edits and workspace alerts
+
+Call `approval_list` on each authenticated workspace with `{}` or
+`{"wait_ms":3000}`. Waits are bounded to 5,000 ms and may return early.
+The response has a count, a `pending` list (up to 16 concurrent requests)
+and `can_review`. A pending entry identifies the session, turn, approval,
+tool, relative target and expiry. A caller cannot enumerate other assignments.
+
+A separate reviewer can pass those three IDs to `approval_read`. The result
+includes a `preview` status, `stale`, and a unified `diff` when available.
+Only exact built-in Edit or Write operations on eligible text files are
+previewed. No surrounding unchanged lines are included. Ambiguous replacements,
+large or sensitive input, unsupported paths and unsafe files yield
+`preview=withheld`. A withheld preview leaves the original path-only decision
+available. Review the target independently or deny the request. A changed
+source invalidates its preview and an allow decision returns `approval_stale`.
+A missing or altered private copy returns `preview_unavailable`. Denial
+remains available. Recheck the actual result and resulting patch separately.
+
+Proposals are bounded to 8 KiB of diff text and kept in owner-only temporary
+files while awaiting a decision. Only a digest is stored in SQLite. They
+are excluded from the worker response, turn history, static dashboard and
+receipt. Keep the private state directory protected. The supervisor and
+reconciliation clean up pending files. Include orphaned `preview-*.json`
+files in post-crash cleanup. A final file comparison before replying to
+Claude reduces races. OS-level isolation is still required for untrusted code.
+
+The desktop polls only already-open workspace connections. Background notices
+show a workspace label and count. Switch to the matching workspace to inspect
+the file and answer. The old view loses its ability to respond.
