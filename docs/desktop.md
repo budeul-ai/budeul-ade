@@ -45,9 +45,18 @@ The foreground view retries status reads after a temporary interruption, with in
 
 Refusing an update never approves the new file. Reconnection does not resubmit a prompt. A running turn can be found with `session_list` and `turn_read` using its original identifiers.
 
+## Start a session in a specific folder
+
+1. Open **New Session** with **⌘N**. **Workspace** starts on the current connection. Select a recent workspace or click **Choose Folder…**. In the macOS folder picker, **⇧⌘G** accepts a path.
+2. Check the working directory under the selector. A local profile shows its reviewed project path. An external listener owns its directory and may only expose a workspace name. The browser console is bound to its current workspace.
+3. Enter an optional **Session name** and choose a **Model** when the workspace lists models. The name only labels the conversation. For a workspace whose catalog has yet to load, choose the model in settings after connecting.
+4. Select **Create Session**. A new folder follows the same model environment, launcher and access checks as **⌘O**. The desktop checks the folder again and opens the session through the selected connection. A failed connection never falls back to the old workspace.
+
+Choosing a folder alone does not switch projects. Cancelling discards the selection. The native picker keeps the path and directory identity for the current view. The app sends only a temporary selection ID back to the native connection manager. The MCP `session_open` request remains scoped to one assignment. Existing sessions keep their working directories.
+
 ## Operate sessions
 
-- **⌘N** opens a new conversation. **⌘K** finds a session. **⌘⇧D** toggles the review pane.
+- **⌘N** opens **New Session**. **⌘K** finds a session. **⌘⇧D** toggles the review pane.
 - Send with Enter, or use Shift+Enter for a newline. While a coding turn runs, **예약** queues a single instruction contingent on success. Withdraw it before promotion using **예약 철회**.
 - **실행 취소** requests cancellation. Wait for confirmation and inspect partial edits. Use History for earlier turns and Changes for approved patches. Never replay an unknown outcome.
 
@@ -74,6 +83,10 @@ scripts/package-macos.sh
 For a single-architecture test build, pass `aarch64` or `x86_64` to the packaging script. The checks use only an isolated CLI fixture and do not need provider credentials.
 
 ## Claude Code settings
+
+New folder workspaces offer `haiku`, `opus` and `sonnet`. Existing configurations keep the operator's [model catalog](linux.md#claude-code-execution-policy). When `execution.models` is empty, the model picker is disabled and Claude Code uses its configured default. Choosing an alias requires provider access to that model.
+
+**Permission mode** and **Effort** use the CLI spellings. Only allowed modes appear. Claude Code settings that use `default` for manual approval import as `manual`.
 
 Use the controls under the prompt to override the next turn. Switching
 workspaces keeps unsent choices with the draft in this app instance.

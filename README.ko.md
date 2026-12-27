@@ -28,11 +28,13 @@ budeul ADE는 에이전트가 준비된 작업 공간에서 Claude Code를 제�
 
 같은 위치에서 연결 파일이 교체되면 최근 작업 공간에서 [변경 내용을 확인한 뒤 다시 연결](docs/desktop.md#reconnect)하세요. 출력 폴더가 달라지면 새 `open.html`을 직접 선택합니다. 제어권이 변경되면 이전 선택과 초안은 가져오지 않습니다.
 
-⌘N으로 새 대화를 열고 ⌘K로 세션을 검색합니다. ⌘⇧D는 변경 검토 패널을 켜거나 끕니다. 앱이 관리하는 데몬의 MCP 주소는 ⌘O에서 확인합니다. **Linux**에서는 `budeul-ade serve --config FILE`만 실행하면 됩니다. GUI나 WebKit이 필요하지 않습니다.
+⌘N으로 **New Session**을 열고 **Workspace**에서 기존 작업 공간을 선택하거나 **Choose Folder…**로 프로젝트 경로를 지정합니다. 폴더 선택 창에서 ⇧⌘G로 경로를 입력할 수 있습니다. **Session name**은 대화 이름입니다. 기존 세션은 원래 폴더에 남습니다.
+
+⌘K로 세션을 검색합니다. ⌘⇧D는 변경 검토 패널을 켜거나 끕니다. 앱이 관리하는 데몬의 MCP 주소는 ⌘O에서 확인합니다. **Linux**에서는 `budeul-ade serve --config FILE`만 실행하면 됩니다. GUI나 WebKit이 필요하지 않습니다.
 
 ### Claude Code 실행 설정
 
-입력창에서 이번 실행의 모델, 추론 강도와 권한을 바꿀 수 있습니다. 조절 아이콘으로 세션 기본값을 저장하고 Claude 설정에서 허용된 항목을 가져오거나 등록된 확장을 선택하세요. 기존 작업 공간에서 모델을 선택하려면 운영자 설정에 모델 목록을 등록하세요. [MCP 설정과 승인](docs/protocol.md#execution-settings-and-permissions), [운영자 설정](docs/linux.md#claude-code-execution-policy)을 참고하세요.
+**New Session**에서 허용된 **Model**을 선택하면 세션의 기본값이 됩니다. 입력창의 **Model**, **Effort**, **Permission mode**는 이번 실행에만 적용됩니다. 메뉴에는 Claude Code의 `dontAsk`, `plan`, `acceptEdits`, `manual` 같은 값을 그대로 표시합니다. 조절 아이콘으로 세션 기본값을 저장하고 Claude 설정에서 허용된 항목을 가져오거나 등록된 확장을 선택하세요. **Model**이 비활성화된 기존 작업 공간은 운영자 설정의 `execution.models`를 확인하세요. 새 폴더로 만든 작업 공간에는 `haiku`, `opus`, `sonnet`이 등록됩니다. 실제 사용 가능 여부는 모델 제공자와 계정에 따라 달라집니다. [MCP 설정과 승인](docs/protocol.md#execution-settings-and-permissions), [운영자 설정](docs/linux.md#claude-code-execution-policy)을 참고하세요.
 
 ## 모델 없이 실행하기
 
@@ -63,7 +65,7 @@ target/debug/budeul-ade serve --config "$HOME/ade-demo/config.json" --ui "$HOME/
 
 `$HOME/ade-console/open.html`을 열면 별도 로컬 포트로 연결됩니다. 재실행할 때는 새 콘솔 디렉터리를 사용합니다. 실행 파일은 현재 리스의 제어 권한을 가지므로 공유하지 마세요.
 
-- **새 세션**을 누르거나 첫 지시를 바로 입력합니다. Enter로 보내고 Shift+Enter로 줄을 바꿉니다.
+- **New Session**을 누르거나 첫 지시를 바로 입력합니다. Enter로 보내고 Shift+Enter로 줄을 바꿉니다.
 - 실행 중에 **예약**을 누르면 현재 턴이 성공한 뒤 같은 대화에서 실행됩니다. 시작 전에는 **예약 철회**가 가능합니다.
 - **실행 취소**는 종료를 요청합니다. 최종 상태가 `Cancelled`인지 확인합니다. 이전 편집은 남을 수 있습니다.
 - **세션 종료**는 대화를 닫고 기록을 보존합니다. 입력했던 문장은 현재 탭의 메모리에만 표시됩니다. 새로고침하면 ADE가 기록한 답변과 진행 내역을 다시 불러옵니다.

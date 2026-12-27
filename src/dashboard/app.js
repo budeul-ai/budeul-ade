@@ -284,7 +284,10 @@ function transcript(t, files, logs) {
     unknown: "The process outcome is unknown. Do not retry this turn.",
     cancelled: "Termination confirmed. Check for partial edits.",
     cancelling: "Waiting for termination confirmation.",
-    failed: "Execution failed. Inspect any partial changes before continuing.",
+    failed: t.error === "permission_denied"
+      ? "Permission denied. Check the workspace, allowed tools and any partial edits." +
+        (snapshot.desktop ? " Use New Session to choose another folder." : "")
+      : "Execution failed. Inspect any partial changes before continuing.",
     queued: "Waiting for the supervisor.",
     running: "Waiting for output…",
   };

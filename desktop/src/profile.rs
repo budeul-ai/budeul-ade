@@ -30,6 +30,34 @@ pub struct Profile {
     pub review: Option<Review>,
 }
 
+/// A native selection belongs to the current view. The webview only sends its
+/// opaque key back and cannot substitute a path in a session request.
+pub struct SessionFolder {
+    pub key: String,
+    path: PathBuf,
+    identity: (u64, u64),
+}
+
+impl SessionFolder {
+    pub fn pick(dir: &Path, selected: &Path) -> Result<Self> {
+        let path = project_path(dir, selected)?;
+        let meta = fs::metadata(&path).map_err(|_| "invalid_workspace")?;
+        Ok(Self {
+            key: Uuid::new_v4().to_string(),
+            path,
+            identity: (meta.dev(), meta.ino()),
+        })
+    }
+
+    pub fn path(&self) -> Result<&Path> {
+        let meta = fs::symlink_metadata(&self.path).map_err(|_| "workspace_replaced")?;
+        if !meta.is_dir() || (meta.dev(), meta.ino()) != self.identity {
+            return Err("workspace_replaced");
+        }
+        Ok(&self.path)
+    }
+}
+
 pub fn private_file(path: &Path) -> Result<Vec<u8>> {
     read_private(path, 32768)
 }
@@ -71,6 +99,14 @@ pub(super) fn hash(bytes: impl AsRef<[u8]>) -> String {
     hex::encode(Sha256::digest(bytes.as_ref()))
 }
 impl Profile {
+    /// The operator can inspect the working directory, never the path of the
+    /// private configuration, launcher, credentials or external connection file.
+    pub fn folder(&self) -> Option<&Path> {
+        if self.attached {
+            return None;
+        }
+        self.review.as_ref().map(|r| r.launch.workspace.as_path())
+    }
     pub fn new(path: PathBuf, attached: bool) -> Result<Self> {
         let bytes = private_file(&path)?;
         Ok(Self {
@@ -141,7 +177,7 @@ pub fn choose(
             })?;
             (entry.profile.path.clone(), entry.profile.attached)
         }
-        "folder" => return new_project(dialogs, dir, registry),
+        "folder" => return new_project(dialogs, dir, registry, &dialogs.folder()?),
         "attach" => (
             dialogs.file("실행 중인 ADE의 open.html 선택", Some("html"))?,
             true,
@@ -235,11 +271,45 @@ fn existing_project(dir: &Path, workspace: &Path) -> Result<Option<PathBuf>> {
     Ok(found)
 }
 
-fn new_project(dialogs: &Dialogs, dir: &Path, registry: &Registry) -> Result<Profile> {
-    let workspace = dialogs.folder()?.canonicalize().map_err(|_| IO)?;
-    if workspace.parent().is_none() || dir.starts_with(&workspace) || workspace.starts_with(dir) {
+fn project_path(dir: &Path, selected: &Path) -> Result<PathBuf> {
+    let workspace = selected.canonicalize().map_err(|_| IO)?;
+    if workspace.to_str().is_none()
+        || !workspace.is_dir()
+        || workspace.parent().is_none()
+        || dir.starts_with(&workspace)
+        || workspace.starts_with(dir)
+    {
         return Err("invalid_workspace");
     }
+    Ok(workspace)
+}
+
+const FOLDER_MODELS: [&str; 3] = ["haiku", "opus", "sonnet"];
+
+fn folder_models() -> std::collections::BTreeMap<&'static str, &'static str> {
+    FOLDER_MODELS.into_iter().map(|name| (name, name)).collect()
+}
+
+pub fn folder_preview(
+    dir: &Path,
+    folder: &SessionFolder,
+    registry: &Registry,
+) -> Result<serde_json::Value> {
+    let path = folder.path()?;
+    let mut item = json!({"key":folder.key,"name":display(path),"folder":path});
+    if registry.for_folder(path)?.is_none() && existing_project(dir, path)?.is_none() {
+        item["models"] = json!(FOLDER_MODELS);
+    }
+    Ok(item)
+}
+
+pub fn new_project(
+    dialogs: &Dialogs,
+    dir: &Path,
+    registry: &Registry,
+    selected: &Path,
+) -> Result<Profile> {
+    let workspace = project_path(dir, selected)?;
     if let Some(profile) = registry.for_folder(&workspace)? {
         return confirm_file(
             dialogs,
@@ -252,7 +322,10 @@ fn new_project(dialogs: &Dialogs, dir: &Path, registry: &Registry) -> Result<Pro
     if let Some(path) = existing_project(dir, &workspace)? {
         return confirm_file(dialogs, path, false, registry, false);
     }
-    let model = dialogs.file("운영자 전용 모델 환경 JSON 선택 (0600)", Some("json"))?;
+    let model = dialogs.file(
+        "Choose a private model environment JSON file (0600)",
+        Some("json"),
+    )?;
     private_file(&model)?;
     if model
         .canonicalize()
@@ -308,7 +381,7 @@ fn new_project(dialogs: &Dialogs, dir: &Path, registry: &Registry) -> Result<Pro
     write(&config,json!({"workspace_id":id,"generation":1,"workspace":workspace,"workspace_label":label,
         "state_dir":root.join("data"),"runner_home":root.join("homes"),"lease_file":lease,
         "listen":"127.0.0.1:0","claude_path":launcher,"model_env_file":model,"tools":tools,"allow_followups":true,
-        "execution":{"models":{"sonnet":"sonnet","opus":"opus","haiku":"haiku"},"profiles":{
+        "execution":{"models":folder_models(),"profiles":{
         "review":{"permission_mode":"plan","effort":"high"},"explore":{"read_only":true,"effort":"low"}}}})
         .to_string().as_bytes())?;
     let profile = Profile::new(config, false)?;
@@ -321,6 +394,27 @@ fn new_project(dialogs: &Dialogs, dir: &Path, registry: &Registry) -> Result<Pro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staging_a_folder_is_read_only_and_rejects_replacements() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path().canonicalize().unwrap();
+        let dir = parent.join("settings");
+        let repo = parent.join("project");
+        ensure_dir(&dir).unwrap();
+        fs::create_dir(&repo).unwrap();
+        let selected = SessionFolder::pick(&dir, &repo).unwrap();
+        let registry = Registry::load(&dir).unwrap();
+        let preview = folder_preview(&dir, &selected, &registry).unwrap();
+        assert_eq!(preview["folder"], json!(repo));
+        assert_eq!(preview["models"], json!(["haiku", "opus", "sonnet"]));
+        assert!(!dir.join("assignments").exists());
+        assert!(SessionFolder::pick(&dir, &dir).is_err());
+        assert!(SessionFolder::pick(&dir, &parent).is_err());
+        fs::rename(&repo, parent.join("moved")).unwrap();
+        fs::create_dir(&repo).unwrap();
+        assert_eq!(selected.path(), Err("workspace_replaced"));
+    }
 
     #[test]
     fn removed_folder_bookmarks_require_approval_instead_of_a_second_assignment() {

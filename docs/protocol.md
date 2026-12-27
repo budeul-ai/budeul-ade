@@ -186,6 +186,12 @@ An explicit turn profile replaces the session selection for that turn. Use
 `permission_mode`, `effort`, `model`, `max_turns`, `timeout_seconds`,
 `max_budget_usd` and `read_only`. Read access and plan exclude Write and Edit.
 Selecting a model does not change authentication or grant access to a provider.
+When a workspace offers model choices, an unpinned session returns to the
+workspace default after a one-turn override. On resume, ADE explicitly passes
+`--model default` when neither the resolved options nor the operator's
+`ANTHROPIC_MODEL` select a model. A launcher that sets its own default should
+declare it via the operator configuration so it takes precedence on resume.
+Model aliases are resolved by Claude Code and can depend on the permission mode.
 
 Read `session_settings` with just `session_id`. To replace future defaults pass
 `session_id`, a new `request_id`, the current `expected_revision` and
