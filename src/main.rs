@@ -2,6 +2,7 @@
 mod config;
 mod desktop_approval;
 mod evidence;
+mod execution;
 mod launcher;
 mod lease;
 mod protocol;

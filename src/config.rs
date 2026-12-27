@@ -124,6 +124,8 @@ pub struct Config {
     pub model_env_file: Option<PathBuf>,
     #[serde(default)]
     pub tools: Tools,
+    #[serde(default)]
+    pub execution: crate::execution::Policy,
     #[serde(default = "timeout")]
     pub timeout_seconds: u64,
     /// Exact, operator-installed test entry points. No shell expansion here.
@@ -257,6 +259,7 @@ impl Config {
         {
             return Err("invalid_model_label");
         }
+        cfg.validate_policy()?;
         crate::evidence::validate(&cfg)?;
         Ok(cfg)
     }

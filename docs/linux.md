@@ -151,3 +151,26 @@ A valid console can see approved local evidence and control conversations across
 The composer sends on Enter and inserts a newline on Shift+Enter. During a running coding turn it offers a single explicit queue when enabled. It never treats a queued item as immediate input. Withdrawal targets the specific pending item. Once scheduled, use the new turn's cancel control. Cancellation can leave edits on disk. Wait for a terminal status. An uncertain outcome quarantines the assignment.
 
 Same-controller renewal keeps a connected page usable. A rotated or revoked lease denies the prior UI ticket. A replacement controller can use MCP immediately. To issue a fresh browser ticket, restart only the listener with a valid lease and a new UI directory. Delete old launch files when retiring them. Never forward the UI port through an unauthenticated reverse proxy.
+
+## Claude Code execution policy
+
+The optional `execution` object in the private configuration controls Claude Code
+launches. An omitted policy keeps the existing 24-step, noninteractive defaults.
+Use public names as keys in `models`. The values are the actual CLI model names.
+Never put secrets in either field. Example for an edit workspace
+
+```json
+{
+  "execution": {
+    "models": {"quick":"sonnet","deep":"opus"},
+    "defaults": {"model":"quick","max_turns":12},
+    "max_turns": 32, "max_budget_usd": 5,
+    "profiles": {"review":{"permission_mode":"plan","effort":"high"}}
+  }
+}
+```
+
+Use `auto: true` only with a compatible provider and model. Plan removes write
+tools. Only dontAsk retains any configured named test commands. A budget limits
+the CLI estimate for one run and may be exceeded. The workspace timeout still
+applies. Operator model routing and authentication stay private.
