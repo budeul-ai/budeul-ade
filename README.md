@@ -18,6 +18,10 @@ budeul Agent Development Environment lets an agent control Claude Code in a prep
 
 [Build and publish](docs/releases.md) · [Operator UI](DESIGN.md)
 
+New Desktop folders use a persistent private operator connection. The app restores
+the previous session and restarts a lost local listener after verifying its
+identity. External MCP callers need a separate access token.
+
 On macOS, install the universal **budeul ADE.app** from the DMG. The [Tauri desktop client](docs/desktop.md) can launch its own daemon over a private pipe or attach to a running local console. Use ⌘O to connect, review the launcher and permissions in the app, and use ⌘N to open a session. Install Claude Code separately.
 
 In **New Session** (⌘N), choose a recent **Workspace** or use **Choose Folder…** to select the directory Claude Code will work in. Check the path before selecting **Create Session**. A session name only labels a conversation. Existing sessions stay with their original workspace.

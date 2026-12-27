@@ -247,6 +247,7 @@ async function desktopRequest(name,args){
     if (id !== connection?.id) throw Error("stale_connection");
     if(response?.error && !response.turn_id)throw Error(response.error);
     if (name === "state") {
+      if (response?.mcp) connection.mcp=response.mcp;
       offlineAttempts = retryAt = 0;
       workspaceIssues.delete(connection.key);
     }

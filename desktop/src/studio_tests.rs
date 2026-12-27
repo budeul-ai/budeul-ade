@@ -836,3 +836,103 @@ fn background_reviews_expose_only_counts_until_the_operator_switches() {
     assert!(!dir.join("first/work/review.txt").exists());
     studio.shutdown();
 }
+
+fn persistent_test_profile(dir: &Path, work: &Path) -> Profile {
+    let id = Uuid::new_v4().to_string();
+    let root = dir.join("assignments").join(&id);
+    for name in ["homes", "data"] {
+        profile::ensure_dir(&root.join(name)).unwrap();
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("fixtures/claude.py");
+    let path = root.join("config.json");
+    write(
+        &path,
+        json!({"workspace_id":id,"workspace":work,"state_dir":root.join("data"),
+        "runner_home":root.join("homes"),"access":"local","listen":"127.0.0.1:0",
+        "generation":1,"claude_path":fixture,"tools":"read"})
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    Profile::new(path, false).unwrap()
+}
+
+#[test]
+#[ignore = "requires the offline daemon binary"]
+fn local_workspace_restores_pins_and_recovers_only_on_read_after_sleep() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let dir = root.join("desktop");
+    let work = root.join("project");
+    fs::create_dir(&work).unwrap();
+    let profile = persistent_test_profile(&dir, &work);
+    assert!(profile.owned_by(&dir));
+    assert!(!profile.path.with_file_name("lease.json").exists());
+    assert!(!profile.path.with_file_name("client.token").exists());
+    let studio = Studio::default();
+    let first = studio
+        .connect(&dir, &binary(), |_| Ok(profile.clone()))
+        .unwrap();
+    let id = text(&first, "id");
+    let sid = studio
+        .operation(id, "session_open", json!({"request_id":"saved"}))
+        .unwrap()["session_id"]
+        .clone();
+    studio
+        .remember(&dir, id, sid.as_str().unwrap().to_owned(), 1)
+        .unwrap();
+    for i in 0..52 {
+        studio
+            .operation(
+                id,
+                "session_open",
+                json!({"request_id":format!("later-{i}")}),
+            )
+            .unwrap();
+    }
+    let link = studio.state().unwrap().active(id).unwrap();
+    link.link.lock().unwrap().stop_test_child();
+    let attempted = studio.operation(
+        id,
+        "turn_start",
+        json!({"session_id":sid,"request_id":"unsent","prompt":"do not replay"}),
+    );
+    assert_eq!(attempted, Err("offline"));
+    let state = studio
+        .operation(id, "state", json!({"format":"selection","session_id":sid}))
+        .unwrap();
+    assert_eq!(state["sessions"][0]["id"], sid);
+    assert_eq!(state["sessions"][0]["turns"], json!([]));
+    assert_eq!(studio.list(&dir).unwrap()[0]["mcp"], state["mcp"]);
+    assert!(state["mcp"].is_string());
+    assert!(!work.join("launches").exists());
+    drop(link);
+    studio.shutdown();
+    let fresh = Studio::default();
+    let next = fresh
+        .connect(&dir, &binary(), |_| Ok(profile.clone()))
+        .unwrap();
+    assert_eq!(next["initial"]["sessions"][0]["id"], sid);
+    assert_eq!(first["key"], next["key"]);
+    let id = text(&next, "id");
+    fresh
+        .state()
+        .unwrap()
+        .active(id)
+        .unwrap()
+        .link
+        .lock()
+        .unwrap()
+        .stop_test_child();
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&profile.path).unwrap()).unwrap();
+    cfg["tools"] = json!("edit");
+    fs::write(&profile.path, serde_json::to_vec(&cfg).unwrap()).unwrap();
+    assert_eq!(
+        fresh.operation(id, "state", json!({})),
+        Err("profile_changed")
+    );
+    fresh.shutdown();
+}
