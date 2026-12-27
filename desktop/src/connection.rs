@@ -1,4 +1,5 @@
-//! The webview never receives a bearer, a launch ticket, a host path or a URL to fetch.
+//! Keep connection files, launch tickets and credentials native. The session
+//! picker displays reviewed workspace folders separately from this transport.
 use crate::{Result, profile::Profile, registry::Identity};
 use reqwest::{blocking::Client, redirect::Policy};
 use serde_json::{Value, json};

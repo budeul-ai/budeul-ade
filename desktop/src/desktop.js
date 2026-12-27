@@ -206,7 +206,8 @@ function mountWorkspace(next) {
   polling = false;
   if (connection && !expired) {
     rememberDraft();
-    workspaceMemory.set(connection.instance,{drafts, sent, retry, runChoices});
+    workspaceMemory.set(connection.instance,{drafts, sent, retry, runChoices,
+      models:data.execution?.models, defaultModel:data.execution?.defaults?.model});
   }
   if (next?.replaced) workspaceMemory.delete(next.replaced);
   connection = next;
@@ -218,7 +219,8 @@ function mountWorkspace(next) {
   sent = memory?.sent ?? new Map();
   retry = memory?.retry ?? null;
   editorId = closing = selectedTurn = reviewedTurn = null;
-  draft.value = $("query").value = $("sessionName").value = "";
+  draft.value = $("query").value = "";
+  workspaceButton.title = next?.folder || switcher.title;
   $("notice").hidden = true;
   folded.clear();
   tab = "output";
@@ -295,35 +297,56 @@ async function desktopRequest(name,args){
     throw Error(message);
   }
 }
-async function openConnection(kind, key = null){
-  if(connecting||locked)return;
-  connecting=true;
+async function connectWorkspace(kind, key) {
+  if (connecting || locked) throw "connection_busy";
+  connecting = true;
   ++serial;
-  polling=false;
+  polling = false;
+  try {
+    const next = await invoke("connect", {kind, key, approval:approvalChannel()});
+    mountWorkspace(next);
+    if (!pollingStarted) {
+      pollingStarted = true;
+      beginPolling(false);
+    }
+  } finally {
+    if (approvalSheet.open) approvalSheet.close();
+    connecting = false;
+  }
+}
+async function openConnection(kind, key = null) {
+  if (connecting || locked) return;
   showError("no_connection");
   picker.querySelectorAll("button").forEach(b=>b.disabled=true);
   try {
-    const next=await invoke("connect",{kind,key,approval: approvalChannel()});
-    mountWorkspace(next);
+    await connectWorkspace(kind, key);
     picker.close();
-    if(!pollingStarted){
-      pollingStarted=true;
-      beginPolling(false);
-    }
-  }catch(error){
+  } catch (error) {
     const code=String(error);
-    if(code!=="dismissed"){
+    if (code!=="dismissed") {
       if(key && Object.hasOwn(issueLabels,code)) workspaceIssues.set(key,code);
       showError(code);
     }
-  }finally{
-    if (approvalSheet.open) approvalSheet.close();
-    connecting=false;
+  } finally {
     picker.querySelectorAll("button").forEach(b=>b.disabled=false);
-    if(!connection)showConnection();
-    else if(picker.open)showRecent();
+    if (!connection) showConnection();
+    else if (picker.open) showRecent();
   }
 }
+// Use the same connection checks as the workspace switcher. Session requests
+// run only after the selected listener has returned its own validated state.
+window.sessionWorkspaces = {
+  current: () => ({key:connection.key, folder:connection.folder, attached:connection.attached}),
+  list: async () => (await invoke("workspaces")).map(item => {
+    const previous = workspaceMemory.get(item.instance);
+    return {...item, models:previous?.models, defaultModel:previous?.defaultModel};
+  }),
+  pick: () => invoke("pick_session_folder", {id:connection.id, approval:approvalChannel()}),
+  discard: key => invoke("discard_session_folder", {key}).catch(() => {}),
+  connect: (key, picked) => connectWorkspace(picked ? "session-folder" : "recent", key),
+  error: code => code === "dismissed" ? "Folder setup cancelled. Choose a folder to try again." :
+    workspaceErrors[String(code)] || "Could not open this workspace."
+};
 picker.querySelectorAll("[data-source]").forEach(button=>button.onclick=()=>openConnection(button.dataset.source));
 window.desktopAction=command=>{
   if(document.querySelector("dialog[open]"))return;

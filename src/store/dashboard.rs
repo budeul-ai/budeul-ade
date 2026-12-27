@@ -211,6 +211,8 @@ pub fn control_page() -> String {
             concat!(
                 include_str!("../dashboard/options.js"),
                 "\n",
+                include_str!("../dashboard/session.js"),
+                "\n",
                 include_str!("../dashboard/control.js"),
                 "\n",
                 include_str!("../dashboard/settings.js")

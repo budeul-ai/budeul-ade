@@ -183,10 +183,18 @@ def check_operator(browser, root):
         assert "#" not in page.url
         page.route("**/api", drop_first_reply)
         page.click("#newSession")
+        assert page.locator("#chooseSessionFolder").is_hidden()
+        assert page.locator("#sessionWorkspace").is_disabled()
+        assert page.locator("#runMode option").all_text_contents() == ["dontAsk", "plan", "acceptEdits", "manual"]
+        assert page.locator("#runEffort option").all_text_contents() == ["Effort", "low", "medium", "high", "xhigh", "max"]
+        page.select_option("#sessionModel", "quick")
         page.fill("#sessionName", "콘솔 검증")
         page.click("#createSession")
         page.locator("#title", has_text="콘솔 검증").wait_for()
+        page.locator("#runModel option", has_text="quick").wait_for(state="attached")
         page.click("#executionSettings")
+        assert page.input_value("#cfgModel") == "quick"
+        assert page.locator("#cfgMode option[value=acceptEdits]").inner_text() == "acceptEdits"
         page.select_option("#cfgProfile","explore")
         page.locator("#cfgMode option[value=manual]").wait_for(state="detached")
         assert page.locator("#cfgMode option[value=acceptEdits]").count()==0
@@ -198,11 +206,11 @@ def check_operator(browser, root):
         page.locator("#cfgMode option[value=manual]").wait_for(state="attached")
         page.locator("#chooseSettings").set_input_files({"name":"settings.json","mimeType":"application/json",
             "buffer":b'{"model":"quick","effortLevel":"high","env":{"SECRET":"do-not-emit"}}'})
-        page.locator("#settingsMessage", has_text="2개").wait_for()
+        page.locator("#settingsMessage", has_text="2 settings").wait_for()
         page.click("#extensionsPanel summary")
         page.check("#extensionList input")
         page.click("#saveSettings")
-        page.locator("#runModel option",has_text="기본 모델").wait_for(state="detached")
+        page.locator("#runModel option",has_text="Default model").wait_for(state="detached")
         page.locator("#runMode option[value=manual]").wait_for(state="attached")
         page.reload()
         page.click("#executionSettings")
@@ -214,7 +222,7 @@ def check_operator(browser, root):
             page.screenshot(path=Path(screenshots)/"settings.png")
         page.click("#resetSettings")
         page.click("#saveSettings")
-        page.locator("#runModel option", has_text="기본 모델").first.wait_for(state="attached")
+        page.locator("#runModel option", has_text="Default model").first.wait_for(state="attached")
         send("wait")
         page.locator(".agent .status", has_text="Running").wait_for()
         # running means the supervisor claimed the request. The fixture may

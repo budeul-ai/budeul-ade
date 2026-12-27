@@ -2,7 +2,7 @@
 use crate::{
     Result,
     connection::Connection,
-    profile::Profile,
+    profile::{self, Profile, SessionFolder},
     registry::{Identity, Registry},
 };
 use serde_json::{Value, json};
@@ -26,6 +26,7 @@ struct View {
     id: String,
     key: String,
     last_selection: u64,
+    folder: Option<SessionFolder>,
 }
 
 #[derive(Default)]
@@ -68,6 +69,27 @@ impl Studio {
             }
         }
         Ok(result)
+    }
+
+    pub fn stage_folder(&self, dir: &Path, view_id: &str, path: &Path) -> Result<Value> {
+        let folder = SessionFolder::pick(dir, path)?;
+        let preview = profile::folder_preview(dir, &folder, &Registry::load(dir)?)?;
+        let mut open = self.state()?;
+        let view = open
+            .view
+            .as_mut()
+            .filter(|v| v.id == view_id)
+            .ok_or("stale_connection")?;
+        view.folder = Some(folder);
+        Ok(preview)
+    }
+
+    pub fn take_folder(&self, key: &str) -> Result<SessionFolder> {
+        let mut open = self.state()?;
+        let view = open.view.as_mut().ok_or("no_connection")?;
+        view.folder
+            .take_if(|f| f.key == key)
+            .ok_or("invalid_selection")
     }
 
     pub fn edit(&self, dir: &Path, key: &str, alias: Option<&str>) -> Result<()> {
@@ -199,6 +221,7 @@ impl Studio {
             id: id.clone(),
             key: key.clone(),
             last_selection: 0,
+            folder: None,
         });
         drop(open);
         let replaced = previous
@@ -208,6 +231,7 @@ impl Studio {
         drop(previous);
         Ok(
             json!({"id":id,"key":key,"instance":workspace.instance,"attached":workspace.profile.attached,
+            "folder":workspace.profile.folder(),
             "mcp":workspace.endpoint,"initial":initial,"replaced":replaced}),
         )
     }

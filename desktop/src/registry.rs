@@ -59,8 +59,10 @@ impl Entry {
         }
     }
     fn summary(&self) -> Value {
+        // Only a locally reviewed workspace has a directory known to this app.
+        // Never derive one from an external listener's label or connection file.
         json!({"key":self.id,"name":self.alias.as_ref().unwrap_or(&self.label),
-            "attached":self.profile.attached,"editable":self.editable})
+            "attached":self.profile.attached,"editable":self.editable,"folder":self.profile.folder()})
     }
 }
 
