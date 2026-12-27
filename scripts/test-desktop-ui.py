@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Optional Chrome test of the bundled operator page. Rust tests cover the real bridge."""
+import os
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
@@ -8,9 +9,9 @@ PAGE = Path(__file__).resolve().parents[1] / "desktop/web/index.html"
 
 BRIDGE = """
 const fake = window.fake = { entries: [
-  {key:"demo",name:"Playground",attached:false},
+  {key:"demo",name:"Playground",folder:"/Users/demo/projects/playground",attached:false,editable:true},
   {key:"review",name:"<StoneTread>",attached:true}
-], calls: [] };
+], calls: [], opened: [] };
 const read = name => JSON.parse(localStorage.getItem("fixture:"+name));
 const save = (name, value) => localStorage.setItem("fixture:"+name,JSON.stringify(value));
 const snapshotFor = key => {
@@ -18,8 +19,10 @@ const snapshotFor = key => {
   const sessions = titles.map((label,i) => ({
       id:key+i, label, closed:false, number:i+1, turns:[]
   }));
+  for (const entry of fake.opened.filter(item=>item.key===key))
+    sessions.unshift({id:entry.id,label:entry.args.label,closed:false,number:3,turns:[]});
   sessions.sort((a,b)=>Number(b.id===read(key))-Number(a.id===read(key)));
-  const execution = {models:key==="demo"?["sonnet","opus"]:[],efforts:["low","high"],
+  const execution = {models:key==="demo"?["sonnet","opus"]:key==="picked"?["haiku","sonnet","opus"]:[],efforts:["low","high"],
     permission_modes:["plan","dontAsk"],defaults:{permission_mode:"dontAsk"},profiles:{}};
   return {sessions, execution, workspace:key, generation:1, revision:"initial", access:"read",
       at:Math.floor(Date.now()/1000),quarantined:false};
@@ -27,6 +30,11 @@ const snapshotFor = key => {
 window.__TAURI__ = {core:{Channel:class {},invoke: async (name, args={}) => {
   fake.calls.push([name,args]);
   if(name==="workspaces") return fake.entries;
+  if(name==="discard_session_folder") return;
+  if(name==="pick_session_folder") {
+    if(fake.cancelPicker) throw "dismissed";
+    return {key:"folder-ticket",name:"New <Project>",folder:"/Users/demo/projects/New <Project>",models:["haiku","sonnet","opus"]};
+  }
   if(name==="disconnect"){
     delete fake.entries.find(e=>e.key===args.key).instance;
     return;
@@ -51,12 +59,25 @@ window.__TAURI__ = {core:{Channel:class {},invoke: async (name, args={}) => {
         action:"읽기 전용으로 열기"
       }});
     });
+    if(args.kind==="session-folder") {
+      if(args.key!=="folder-ticket") throw "invalid_selection";
+      if(fake.cancelSetup) throw "dismissed";
+      fake.entries.push({key:"picked",name:"New <Project>",folder:"/Users/demo/projects/New <Project>",attached:false});
+      args.key="picked";
+    }
     const key=args.key||read("active")||"demo";
     if(fake.fail===key) throw "offline";
     save("active",key);
     const item=fake.entries.find(e=>e.key===key);
     item.instance ??= crypto.randomUUID();
-    return {id:crypto.randomUUID(),key,instance:item.instance,attached:key==="review",initial:snapshotFor(key)};
+    const id=fake.view=crypto.randomUUID();
+    return {id,key,folder:item.folder,instance:item.instance,attached:key==="review",initial:snapshotFor(key)};
+  }
+  if(name==="operation" && args.name==="session_open"){
+    if(args.id!==fake.view) throw "stale_connection";
+    const id=crypto.randomUUID();
+    fake.opened.push({id,key:read("active"),args:args.args});
+    return {session_id:id};
   }
   if(name==="remember_selection") {save(read("active"),args.sessionId);return;}
   if(name==="operation" && args.name==="state") {
@@ -175,11 +196,82 @@ def verify(browser, width):
     print(f"Desktop bookmarks and session restore at {width}px passed")
 
 
+def session_picker(browser, width):
+    page = browser.new_page(viewport={"width":width,"height":680}, reduced_motion="reduce")
+    page.set_default_timeout(4000)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.add_init_script(BRIDGE)
+    page.goto(PAGE.as_uri())
+    expect(page.locator("#title")).to_have_text("Latest")
+    page.fill("#draft", "only for the original project")
+    page.evaluate("desktopAction('new')")
+    expect(page.locator("#sessionPath")).to_have_text("/Users/demo/projects/playground")
+    page.fill("#sessionName", "Review the scheduler")
+    page.select_option("#sessionModel", "sonnet")
+    page.select_option("#sessionWorkspace", "review")
+    expect(page.locator("#sessionModel")).to_have_value("")
+    expect(page.locator("#sessionPath")).to_contain_text("server")
+    assert not page.evaluate("fake.opened.length")
+    page.evaluate("fake.fail='review'")
+    page.click("#createSession")
+    expect(page.locator("#nameError")).to_be_visible()
+    expect(page.locator("#sessionName")).to_have_value("Review the scheduler")
+    assert page.evaluate("JSON.parse(localStorage.getItem('fixture:active'))") == "demo"
+    assert not page.evaluate("fake.opened.length")
+    page.evaluate("fake.fail=null")
+    page.click("#createSession")
+    expect(page.locator("#title")).to_have_text("Review the scheduler")
+    expect(page.locator("#draft")).to_have_value("")
+    assert page.evaluate("fake.opened[0].key") == "review"
+    assert set(page.evaluate("fake.opened[0].args")) == {"request_id", "label"}
+    page.evaluate("desktopAction('new')")
+    expect(page.locator("#sessionModelHint")).to_contain_text("execution.models")
+    expect(page.locator("#sessionModel")).to_be_disabled()
+    page.fill("#sessionName", "Selected folder")
+    page.evaluate("fake.cancelPicker=true")
+    page.click("#chooseSessionFolder")
+    expect(page.locator("#sessionWorkspace")).to_have_value("review")
+    page.evaluate("fake.cancelPicker=false")
+    page.click("#chooseSessionFolder")
+    expect(page.locator("#sessionPath")).to_have_text("/Users/demo/projects/New <Project>")
+    assert not page.locator("#sessionPath project").count()
+    assert page.evaluate("JSON.parse(localStorage.getItem('fixture:active'))") == "review"
+    page.select_option("#sessionModel", "opus")
+    if output := os.environ.get("ADE_QA_OUTPUT"):
+        page.screenshot(path=Path(output)/f"session-{width}.png")
+    page.evaluate("fake.cancelSetup=true")
+    page.click("#createSession")
+    expect(page.locator("#createSession")).to_be_disabled()
+    assert page.evaluate("fake.opened.length") == 1
+    page.evaluate("fake.cancelSetup=false")
+    page.click("#chooseSessionFolder")
+    page.select_option("#sessionModel", "opus")
+    page.click("#createSession")
+    expect(page.locator("#title")).to_have_text("Selected folder")
+    created = page.evaluate("fake.opened[1]")
+    assert created["key"] == "picked"
+    assert created["args"]["options"] == {"model":"opus"}
+    assert set(created["args"]) == {"request_id","label","options"}
+    assert not page.evaluate("fake.calls.some(([,a])=>a.name==='turn_start')")
+    page.evaluate("desktopAction('new')")
+    page.select_option("#sessionWorkspace", "demo")
+    page.click("#backNew")
+    assert page.evaluate("JSON.parse(localStorage.getItem('fixture:active'))") == "picked"
+    page.click("#chooseWorkspace")
+    page.locator(".recent-entry",has_text="Playground").locator("button").first.click()
+    expect(page.locator("#draft")).to_have_value("only for the original project")
+    assert not errors, errors
+    page.close()
+    print(f"New Session target selection, cancellation and isolation at {width}px passed")
+
+
 if __name__ == "__main__":
     with sync_playwright() as runtime:
         chrome = runtime.chromium.launch(channel="chrome", headless=True)
         try:
             for width in (1370, 840):
                 verify(chrome, width)
+                session_picker(chrome, width)
         finally:
             chrome.close()

@@ -27,7 +27,7 @@ let polling = false, reviewedTurn = null,
 const toolbar = document.querySelector(".toolbar");
 document
   .querySelector("#sidebar .heading")
-  .insertAdjacentHTML("beforebegin", `<button id="newSession">${icon("edit", 15)} 새 세션</button>`);
+  .insertAdjacentHTML("beforebegin", `<button id="newSession">${icon("edit", 15)} New Session</button>`);
 toolbar
   .querySelector("#mode")
   .insertAdjacentHTML(
@@ -35,12 +35,14 @@ toolbar
     `<button id="closeSession" title="세션 종료" aria-label="세션 종료" hidden>${icon("stop")}</button>`,
   );
 document.body.classList.add("no-review");
+const sessionDialogBusy = setupNewSession();
 const errors = {
-  approval_inactive: "이 승인 요청은 이미 종료됐습니다.",
-  approval_not_found: "승인 요청이 만료됐거나 작업 공간이 변경됐습니다.",
+  model_unavailable: "Model unavailable. Choose a model allowed by this workspace.",
+  approval_inactive: "This approval request has already ended.",
+  approval_not_found: "The approval request expired or the workspace changed.",
   execution_policy_changed: "실행 정책이 바뀌었습니다. 현재 작업이 끝난 후 새 설정으로 지시를 보내세요.",
   execution_limit_exceeded: "작업 공간이 허용한 실행 한도를 확인하세요.",
-  permission_mode_unavailable: "이 설정에서는 선택한 권한 모드를 사용할 수 없습니다.",
+  permission_mode_unavailable: "Permission mode unavailable for these settings.",
   settings_changed: "다른 곳에서 설정을 변경했습니다. 최신 설정을 확인하세요.",
   lease_changed: "접근 권한이 만료되었거나 교체되었습니다. 새 실행 파일로 다시 연결하세요.",
   offline: "서버와 연결이 끊겼습니다. 연결을 복구하고 있습니다.",
@@ -196,7 +198,7 @@ function drawControls() {
   $("activeTask").hidden = !active;
   $("taskState").textContent = active
     ? mine
-      ? active.approval ? "승인 대기 중" : { queued: "실행 준비 중", running: "실행 중", cancelling: "종료 확인 중" }[active.status]
+      ? active.approval ? "Awaiting approval" : { queued: "실행 준비 중", running: "실행 중", cancelling: "종료 확인 중" }[active.status]
       : `${title(owner)} 실행 중`
     : "";
   $("gotoActive").hidden = !!mine;
@@ -205,7 +207,7 @@ function drawControls() {
   $("queuedTask").hidden = !mine || !active?.pendingTag;
   $("queueState").textContent = "성공 후 실행 예약 · " + (sent.get(active?.pendingTag) || "후속 지시 1개");
   $("withdraw").disabled = locked || stopped || active?.status !== "running";
-  $("createSession").disabled = stopped || locked || !!retry;
+  $("createSession").disabled = stopped || locked || !!retry || sessionDialogBusy();
   const disabled = stopped || locked || !!retry || !!(active && !canQueue) || past;
   draft.disabled = !!disabled;
   drawExecution(id, disabled, needsSession, mine && active);
@@ -225,7 +227,7 @@ function drawControls() {
                 ? "새 세션에서 시작할 작업을 입력하세요…"
                 : "Claude Code에 지시를 입력하세요…";
   $("composeMode").innerHTML =
-    claude + (canQueue ? "성공 후 다음 턴" : needsSession ? "새 세션" : "Claude Code");
+    claude + (canQueue ? "성공 후 다음 턴" : needsSession ? "New Session" : "Claude Code");
   submit.innerHTML =
     (canQueue ? "예약" : needsSession ? "새 세션 시작" : "전송") + icon(canQueue ? "clock" : "right", 16);
   submit.disabled = !!disabled || !draft.value.trim();
@@ -407,19 +409,6 @@ draft.onkeydown = (e) => {
   }
 };
 submit.onclick = send;
-$("newSession").onclick = () => {
-  $("sessionName").value = "";
-  $("nameError").hidden = true;
-  $("createDialog").showModal();
-};
-$("createSession").onclick = () => execute(openSession($("sessionName").value.trim()));
-$("sessionName").onkeydown = (e) => {
-  if (e.key === "Enter" && !e.isComposing) {
-    e.preventDefault();
-    $("createSession").click();
-  }
-};
-$("backNew").onclick = () => $("createDialog").close();
 $("closeSession").onclick = () => {
   closing = session.id;
   $("closeNote").textContent =

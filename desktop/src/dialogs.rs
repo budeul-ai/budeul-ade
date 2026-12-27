@@ -51,7 +51,7 @@ impl Dialogs {
         self.sheet(|owner| {
             AsyncFileDialog::new()
                 .set_parent(owner)
-                .set_title("신뢰하는 프로젝트 폴더 선택")
+                .set_title("Choose a trusted project folder")
                 .pick_folder()
         })?
         .map(|f| f.path().to_owned())

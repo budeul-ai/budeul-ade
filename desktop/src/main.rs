@@ -55,6 +55,27 @@ async fn disconnect(app: AppHandle, key: String, instance: String) -> Result<()>
 }
 
 #[tauri::command]
+async fn pick_session_folder(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    approval: tauri::ipc::Channel<Value>,
+    id: String,
+) -> Result<Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = data_dir(&app)?;
+        let folder = dialogs::Dialogs(window, approval).folder()?;
+        app.state::<Studio>().stage_folder(&dir, &id, &folder)
+    })
+    .await
+    .map_err(|_| "offline")?
+}
+
+#[tauri::command]
+fn discard_session_folder(app: AppHandle, key: String) {
+    let _ = app.state::<Studio>().take_folder(&key);
+}
+
+#[tauri::command]
 async fn connect(
     app: AppHandle,
     window: tauri::WebviewWindow,
@@ -77,10 +98,20 @@ async fn connect(
                 "새로 연결",
             )
         };
-        app.state::<Studio>().connect_checked(
+        let studio = app.state::<Studio>();
+        studio.connect_checked(
             &dir,
             &connection::bundled_program()?,
-            |saved| profile::choose(&dialogs, &kind, key.as_deref(), &dir, saved),
+            |saved| {
+                if kind == "session-folder" {
+                    let picked = studio.take_folder(key.as_deref().ok_or("invalid_selection")?)?;
+                    let profile = profile::new_project(&dialogs, &dir, saved, picked.path()?)?;
+                    picked.path()?;
+                    Ok(profile)
+                } else {
+                    profile::choose(&dialogs, &kind, key.as_deref(), &dir, saved)
+                }
+            },
             reauthorize,
         )
     })
@@ -107,7 +138,7 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::default(app)?;
     let mut items = SubmenuBuilder::new(app, "Workspace");
     for (id, title, shortcut) in [
-        ("ade-new", "새 세션", "CmdOrCtrl+N"),
+        ("ade-new", "New Session", "CmdOrCtrl+N"),
         ("ade-workspace", "작업 공간 연결…", "CmdOrCtrl+O"),
         ("ade-search", "세션 찾기", "CmdOrCtrl+K"),
         ("ade-review", "변경 내역 보기", "CmdOrCtrl+Shift+D"),
@@ -127,6 +158,8 @@ fn main() {
         .manage(approval::Approvals::default())
         .invoke_handler(tauri::generate_handler![
             connect,
+            pick_session_folder,
+            discard_session_folder,
             answer_approval,
             disconnect,
             operation,

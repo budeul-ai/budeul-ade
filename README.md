@@ -20,6 +20,8 @@ budeul Agent Development Environment lets an agent control Claude Code in a prep
 
 On macOS, install the universal **budeul ADE.app** from the DMG. The [Tauri desktop client](docs/desktop.md) can launch its own daemon over a private pipe or attach to a running local console. Use ⌘O to connect, review the launcher and permissions in the app, and use ⌘N to open a session. Install Claude Code separately.
 
+In **New Session** (⌘N), choose a recent **Workspace** or use **Choose Folder…** to select the directory Claude Code will work in. Check the path before selecting **Create Session**. A session name only labels a conversation. Existing sessions stay with their original workspace.
+
 Use ⌘O to return to a recent workspace. The desktop remembers your session selection separately for each verified workspace and controller. Switching views keeps open MCP endpoints available to agents. Disconnecting an app-managed workspace or quitting the app closes its listener.
 
 If the operator replaces a console file at the same location, select the recent workspace and [review the new connection](docs/desktop.md#reconnect). For a new console directory, choose its new private `open.html`.
@@ -28,7 +30,7 @@ On Linux, use the standalone binary and `budeul-ade serve --config FILE`. The de
 
 ### Configure Claude Code
 
-Use the composer to override model, effort or permissions once. Open the sliders
+Choose an allowed **Model** for a new session. The composer overrides **Model**, **Effort** and **Permission mode** for one turn. The menu shows Claude Code values such as `dontAsk`, `plan`, `acceptEdits` and `manual`. Open the sliders
 to save a session profile, import selected fields from Claude settings, or
 choose registered extensions. For headless control see [MCP settings and one-use
 approvals](docs/protocol.md#execution-settings-and-permissions) and
@@ -60,7 +62,7 @@ Start the listener with the optional local operator console. Use the [workspace 
 budeul-ade serve --config "$HOME/ade-demo/config.json" --ui "$HOME/ade-console"
 ```
 
-Open `$HOME/ade-console/open.html` locally. The page launches the authenticated console on a separate loopback port. Use **새 세션** to name a conversation, or type directly to start one. Enter sends, Shift+Enter inserts a newline. Enable `"allow_followups": true` in a new assignment to queue and withdraw a next instruction during execution. The console and MCP clients share the same durable execution slot, permissions, history and cancellation outcomes.
+Open `$HOME/ade-console/open.html` locally. The page launches the authenticated console on a separate loopback port. Use **New Session** to name a conversation in this workspace, or type directly to start one. Enter sends, Shift+Enter inserts a newline. Enable `"allow_followups": true` in a new assignment to queue and withdraw a next instruction during execution. The console and MCP clients share the same durable execution slot, permissions, history and cancellation outcomes.
 
 Keep the launch file private. It grants control for the current lease. For details see [interactive console](docs/linux.md#interactive-console). The ordinary `serve` command opens only MCP.
 

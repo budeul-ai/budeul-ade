@@ -57,6 +57,90 @@ fn text<'a>(view: &'a Value, field: &str) -> &'a str {
 
 #[test]
 #[ignore = "requires the offline daemon binary"]
+fn session_folder_is_bound_to_one_view_and_launches_only_in_the_selected_tree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let dir = root.join("bookmarks");
+    profile::ensure_dir(&dir).unwrap();
+    let studio = Studio::default();
+    let a = setup(&root, "playground");
+    let b = setup(&root, "review");
+    let mut config: Value = serde_json::from_slice(&fs::read(&b.path).unwrap()).unwrap();
+    config["execution"] = json!({"models":{"quick":"sonnet"}});
+    fs::write(&b.path, serde_json::to_vec(&config).unwrap()).unwrap();
+    let b = Profile::new(b.path, false).unwrap();
+    let work = root.join("review/work");
+    let original = studio.connect(&dir, &binary(), |_| Ok(b.clone())).unwrap();
+    assert_eq!(original["folder"], json!(work));
+    let abandoned = studio
+        .stage_folder(&dir, text(&original, "id"), &work)
+        .unwrap();
+    let current = studio.connect(&dir, &binary(), |_| Ok(a.clone())).unwrap();
+    assert!(studio.take_folder(text(&abandoned, "key")).is_err());
+    assert_eq!(
+        studio.stage_folder(&dir, text(&original, "id"), &work),
+        Err("stale_connection")
+    );
+    let choice = studio
+        .stage_folder(&dir, text(&current, "id"), &work)
+        .unwrap();
+    assert_eq!(choice["folder"], json!(work));
+    assert!(
+        choice.get("models").is_none(),
+        "do not inject the new-folder defaults"
+    );
+    assert!(studio.take_folder(work.to_str().unwrap()).is_err());
+    let key = text(&choice, "key");
+    let next = studio
+        .connect(&dir, &binary(), |list| {
+            let selected = studio.take_folder(key)?;
+            Ok(list.for_folder(selected.path()?)?.unwrap().clone())
+        })
+        .unwrap();
+    assert_eq!(next["key"], original["key"]);
+    assert!(studio.take_folder(key).is_err());
+    let view = text(&next, "id");
+    let session = studio
+        .operation(
+            view,
+            "session_open",
+            json!({
+                "request_id":"new","label":"Analyze","options":{"model":"quick"}
+            }),
+        )
+        .unwrap();
+    studio
+        .operation(
+            view,
+            "turn_start",
+            json!({
+                "request_id":"inspect","session_id":session["session_id"],"prompt":"inspect-options"
+            }),
+        )
+        .unwrap();
+    for _ in 0..150 {
+        let state = studio.operation(view, "state", json!({})).unwrap();
+        if state["sessions"][0]["turns"][0]["status"] == "succeeded" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let state = studio.operation(view, "state", json!({})).unwrap();
+    let answer: Value =
+        serde_json::from_str(text(&state["sessions"][0]["turns"][0]["output"], "answer")).unwrap();
+    assert_eq!(answer[0], "sonnet");
+    assert_eq!(answer[2], "dontAsk");
+    assert_eq!(
+        fs::read_to_string(work.join("launches")).unwrap(),
+        "launch\n"
+    );
+    assert!(!root.join("playground/work/launches").exists());
+    let previous = studio.connect(&dir, &binary(), |_| Ok(a)).unwrap();
+    assert_eq!(previous["initial"]["sessions"], json!([]));
+}
+
+#[test]
+#[ignore = "requires the offline daemon binary"]
 fn background_mcp_survives_switch_and_stale_views_are_fenced() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();

@@ -14,25 +14,39 @@
     <textarea id="draft" rows="2" autocomplete="off" spellcheck="false" aria-label="Claude Code 프롬프트" placeholder="Claude Code에 지시를 입력하세요…" disabled></textarea>
     <div class="compose-tools">
       <span id="composeMode"></span>
-      <div id="runChoices" role="group" aria-label="이번 실행 옵션" hidden>
-        <label><select id="runModel" aria-label="이번 실행 모델"></select><span data-icon="down"></span></label>
-        <label><select id="runEffort" aria-label="이번 실행 추론 강도"></select><span data-icon="down"></span></label>
-        <label><select id="runMode" aria-label="이번 실행 권한"></select><span data-icon="down"></span></label>
+      <div id="runChoices" role="group" aria-label="This turn" hidden>
+        <label><select id="runModel" aria-label="Model"></select><span data-icon="down"></span></label>
+        <label><select id="runEffort" aria-label="Effort"></select><span data-icon="down"></span></label>
+        <label><select id="runMode" aria-label="Permission mode"></select><span data-icon="down"></span></label>
       </div>
       <span class="spacer"></span>
-      <button id="executionSettings" type="button" title="Claude Code 설정" aria-label="Claude Code 설정" data-icon="details" hidden></button>
+      <button id="executionSettings" type="button" title="Claude Code settings" aria-label="Claude Code settings" data-icon="details" hidden></button>
       <span class="hint" id="keyboard">Shift + Enter 줄바꿈</span>
       <button id="submitTurn" class="primary" disabled>전송</button>
     </div>
   </div>
 </div>
 <dialog id="createDialog" aria-labelledby="newLabel">
-  <h2 id="newLabel">새 Claude Code 세션</h2>
-  <p>같은 작업 폴더에서 별도의 대화를 시작합니다.</p>
-  <label for="sessionName">세션 이름 <small>선택</small></label>
-  <input id="sessionName" maxlength="80" autocomplete="off" placeholder="예: 로그인 오류 수정" autofocus>
+  <h2 id="newLabel">New Session</h2>
+  <div class="session-field">
+    <label for="sessionWorkspace">Workspace</label>
+    <div class="session-location">
+      <select id="sessionWorkspace" aria-describedby="sessionPath"></select>
+      <button type="button" id="chooseSessionFolder" title="Press ⇧⌘G in the folder picker to enter a path" hidden><span data-icon="folder"></span>Choose Folder…</button>
+    </div>
+    <small id="sessionPath" dir="auto"></small>
+  </div>
+  <div class="session-field">
+    <label for="sessionName">Session name <small>Optional</small></label>
+    <input id="sessionName" maxlength="80" autocomplete="off" placeholder="e.g. Review the task runner" autofocus>
+  </div>
+  <div class="session-field" id="sessionModelField">
+    <label for="sessionModel">Model</label>
+    <select id="sessionModel" aria-describedby="sessionModelHint"></select>
+    <small id="sessionModelHint"></small>
+  </div>
   <p id="nameError" role="alert" hidden></p>
-  <div class="dialog-actions"><button id="backNew">취소</button><button id="createSession" class="primary">세션 열기</button></div>
+  <div class="dialog-actions"><button id="backNew">Cancel</button><button id="createSession" class="primary">Create Session</button></div>
 </dialog>
 <dialog id="closeDialog" aria-labelledby="closeLabel">
   <h2 id="closeLabel">세션을 종료할까요?</h2>
@@ -43,35 +57,36 @@
   <form id="executionForm">
     <header class="settings-head">
       <span class="settings-icon" data-icon="details"></span>
-      <div><h2 id="settingsHeading">Claude Code 설정</h2><small id="settingsScope"></small></div>
-      <span class="spacer"></span><button type="button" id="cancelSettings" aria-label="설정 닫기">✕</button>
+      <div><h2 id="settingsHeading">Claude Code settings</h2><small id="settingsScope"></small></div>
+      <span class="spacer"></span><button type="button" id="cancelSettings" aria-label="Close settings">✕</button>
     </header>
     <div class="settings-body">
-      <label class="setting-key">실행 프로필<select id="cfgProfile"></select></label>
+      <label class="setting-key">Profile<select id="cfgProfile"></select></label>
       <div class="settings-grid">
-        <label>모델<select id="cfgModel"></select></label>
-        <label>추론 강도<select id="cfgEffort"></select></label>
-        <label>권한 모드<select id="cfgMode"></select></label>
-        <label>실행당 비용 한도 (USD)<input id="cfgBudget" type="number" min="0.000001" step="any" inputmode="decimal"></label>
-        <label>최대 턴 수<input id="cfgTurns" type="number" min="1" step="1"></label>
-        <label>실행 제한 시간 (초)<input id="cfgTime" type="number" min="1" step="1"></label>
+        <label>Model<select id="cfgModel" aria-describedby="modelHint"></select></label>
+        <label>Effort<select id="cfgEffort"></select></label>
+        <label>Permission mode<select id="cfgMode"></select></label>
+        <label>Max budget (USD)<input id="cfgBudget" type="number" min="0.000001" step="any" inputmode="decimal"></label>
+        <label>Max turns<input id="cfgTurns" type="number" min="1" step="1"></label>
+        <label>Timeout (seconds)<input id="cfgTime" type="number" min="1" step="1"></label>
       </div>
-      <label class="readonly-setting"><input type="checkbox" id="cfgRead">이 세션의 파일 편집 도구 끄기</label>
+      <p id="modelHint"></p>
+      <label class="readonly-setting"><input type="checkbox" id="cfgRead">Read-only session</label>
       <p id="permissionHint"></p>
-      <details id="extensionsPanel"><summary>확장 및 컨텍스트 <span id="extensionCount"></span></summary>
+      <details id="extensionsPanel"><summary>Extensions and context <span id="extensionCount"></span></summary>
         <div id="extensionList"></div>
-        <small>운영자가 등록한 항목을 선택합니다. 변경 사항은 다음 실행부터 적용됩니다.</small>
+        <small>Select workspace extensions for future turns.</small>
       </details>
       <div class="settings-import">
-        <button type="button" id="importSettings">Claude 설정 가져오기</button>
+        <button type="button" id="importSettings">Import settings</button>
         <input type="file" accept=".json,application/json" hidden id="chooseSettings">
-        <small>settings.json에서 허용된 모델, 추론 강도, 권한 모드만 가져옵니다.</small>
+        <small>Import allowed model, effortLevel and permissions.defaultMode values from settings.json.</small>
       </div>
       <p role="status" id="settingsMessage"></p>
     </div>
     <div class="dialog-actions">
-      <button id="resetSettings" type="button">기본값 복원</button><span class="spacer"></span>
-      <button class="primary" id="saveSettings">세션에 저장</button>
+      <button id="resetSettings" type="button">Reset to defaults</button><span class="spacer"></span>
+      <button class="primary" id="saveSettings">Save settings</button>
     </div>
   </form>
 </dialog>

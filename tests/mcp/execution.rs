@@ -10,6 +10,42 @@ fn host() -> Host {
     })
 }
 #[tokio::test]
+async fn a_one_turn_model_is_not_inherited_by_claude_resume() {
+    for env_default in [false, true] {
+        let h = Host::configured(|cfg| {
+            cfg["execution"] = json!({"models":{"quick":"sonnet"}});
+            if env_default {
+                let file =
+                    Path::new(cfg["state_dir"].as_str().unwrap()).with_file_name("model.json");
+                private(&file, &json!({"ANTHROPIC_MODEL":"operator-choice"}));
+                cfg["model_env_file"] = json!(file);
+            }
+        });
+        let c = h.client(false).await;
+        let sid = open(&c, "unpinned").await;
+        let fallback = if env_default {
+            Value::Null
+        } else {
+            json!("default")
+        };
+        for (key, options, expected) in [
+            ("initial", json!({}), Value::Null),
+            ("override", json!({"model":"quick"}), json!("sonnet")),
+            ("resume", json!({}), fallback),
+        ] {
+            call(&c, "turn_start", json!({"session_id":sid,"request_id":key,"prompt":"inspect-options","options":options})).await;
+            let turn = finish(&c, &sid, key).await;
+            let args: Value = serde_json::from_str(turn["answer"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                args[0], expected,
+                "{key} with environment default {env_default}"
+            );
+            assert_eq!(turn["execution"]["options"]["model"], options["model"]);
+        }
+    }
+}
+
+#[tokio::test]
 async fn settings_are_frozen_and_replay_safe() {
     let mut h = host();
     let c = h.client(false).await;

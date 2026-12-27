@@ -201,6 +201,14 @@ fn spawn_cli(
     inputs.configure(cfg, options, &mut cmd)?;
     options.apply(cfg, &mut cmd)?;
     if let Some(id) = resume {
+        // Claude Code remembers the previous turn's model on --resume. Clear a
+        // one-turn choice without overriding the operator's model environment.
+        if options.model.is_none()
+            && !cfg.execution.models.is_empty()
+            && !capture.model_env.contains_key("ANTHROPIC_MODEL")
+        {
+            cmd.args(["--model", "default"]);
+        }
         cmd.args(["--resume", id]);
     }
     cmd.process_group(0)
