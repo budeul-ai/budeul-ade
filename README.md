@@ -43,7 +43,7 @@ Back up idle state before upgrading to database version 3.
 
 For a [persistent local workspace](docs/linux.md#personal-headless-workspace)
 use `scripts/workspace.py local`. A trusted local owner can reopen an idle
-conversation without a workspace expiration. The demo below uses the
+conversation without a workspace expiration. Use [per-client roles](docs/linux.md#independent-local-mcp-clients) for worker, reviewer and settings access. The demo below uses the
 short-lived managed compatibility path.
 
 ## Try two turns offline

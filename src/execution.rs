@@ -184,7 +184,7 @@ impl Config {
             "default_read_only":self.tools==Tools::Read || p.defaults.read_only==Some(true),
             "permission_modes":self.modes(),"efforts":["low","medium","high","xhigh","max"],
             "max_turns":p.max_turns,"max_budget_usd":p.max_budget_usd,"timeout_seconds":self.timeout_seconds,
-            "approval_seconds":p.approval_seconds,"mcp_review":p.approval_sha256.is_some()})
+            "approval_seconds":p.approval_seconds,"mcp_review":self.local() || p.approval_sha256.is_some()})
     }
 
     pub fn validate_policy(&self) -> Result<()> {

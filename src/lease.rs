@@ -22,7 +22,7 @@ fn number(s: &OsString) -> Result<i64> {
     s.to_str().and_then(|v| v.parse().ok()).ok_or(USAGE)
 }
 
-fn destination(cfg: &Config, path: &Path, private: bool) -> Result<PathBuf> {
+pub(crate) fn destination(cfg: &Config, path: &Path, private: bool) -> Result<PathBuf> {
     if !path.is_absolute() {
         return Err(crate::Error::InvalidLeaseDestination);
     }
@@ -47,7 +47,7 @@ fn sync_parent(path: &Path) -> Result<()> {
         .map_err(|_| IO)
 }
 
-fn create(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn create(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut f = OpenOptions::new()
         .write(true)
         .create_new(true)

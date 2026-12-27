@@ -38,7 +38,7 @@ budeul ADE는 에이전트가 준비된 작업 공간에서 Claude Code를 제�
 
 **New Session**에서 허용된 **Model**을 선택하면 세션의 기본값이 됩니다. 입력창의 **Model**, **Effort**, **Permission mode**는 이번 실행에만 적용됩니다. 메뉴에는 Claude Code의 `dontAsk`, `plan`, `acceptEdits`, `manual` 같은 값을 그대로 표시합니다. 조절 아이콘으로 세션 기본값을 저장하고 Claude 설정에서 허용된 항목을 가져오거나 등록된 확장을 선택하세요. **Model**이 비활성화된 기존 작업 공간은 **Workspace settings**에서 사용할 모델과 프로필을 저장하세요. 운영자가 지정한 모델 목록이 있으면 그 범위에서 선택합니다. 새 폴더로 만든 작업 공간에는 `haiku`, `opus`, `sonnet`이 등록됩니다. 실제 사용 가능 여부는 모델 제공자와 계정에 따라 달라집니다. [MCP 설정과 승인](docs/protocol.md#execution-settings-and-permissions), [운영자 설정](docs/linux.md#claude-code-execution-policy)을 참고하세요.
 
-[개인용 로컬 워크스페이스](docs/linux.md#personal-headless-workspace)는 `scripts/workspace.py local`로 만듭니다. 워크스페이스 자체는 만료되지 않습니다. 아래 예제는 이전 버전과 호환되는 임시 권한을 사용합니다.
+[개인용 로컬 워크스페이스](docs/linux.md#personal-headless-workspace)는 `scripts/workspace.py local`로 만듭니다. 워크스페이스 자체는 만료되지 않습니다. [클라이언트별 권한](docs/linux.md#independent-local-mcp-clients)으로 worker, reviewer, settings를 구분합니다. 아래 예제는 이전 버전과 호환되는 임시 권한을 사용합니다.
 
 ## 모델 없이 실행하기
 

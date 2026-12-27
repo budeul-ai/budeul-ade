@@ -78,6 +78,35 @@ Omitting `access` selects the legacy managed contract and requires a valid
 A managed workspace remains under the host's lifecycle policy. The following
 commands apply to that compatibility path.
 
+## Independent local MCP clients
+
+Create a local assignment first. Use a separate protected directory outside
+the coding tree, session homes and any isolated check root. The operator can
+issue a worker, an independent reviewer or a settings client.
+
+```sh
+CONFIG="$HOME/ade-local/config.json"
+mkdir -m 700 "$HOME/ade-clients"
+budeul-ade access issue --config "$CONFIG" --client planner --role worker --token-out "$HOME/ade-clients/planner.token"
+budeul-ade access issue --config "$CONFIG" --client human --role reviewer --token-out "$HOME/ade-clients/review.token" --until "$END"
+budeul-ade access list --config "$CONFIG"
+budeul-ade access rotate --config "$CONFIG" --client planner --expect 1 --token-out "$HOME/ade-clients/next.token"
+budeul-ade access revoke --config "$CONFIG" --client planner --expect 2
+```
+
+Use an absolute Unix time for `END`. Omit `--until` at issuance for no
+expiration. Rotation keeps an existing expiry unless a new one is supplied.
+Access files are created exclusively with mode 0600. Keep them out of model
+context. List returns public client names, roles, versions and state. A failed
+file write rolls back the operation. If a reply is lost, inspect the current
+version and state before using the file. Retire unused files locally.
+
+All changes are local CLI operations outside MCP. Versions are per client.
+Rotation and revocation require the expected version. Revoke retains a
+tombstone. To replace an expired or revoked identity, issue a new name.
+A time limit on a client does not expire the workspace. For assignment-wide
+deadlines and host-controlled termination, use managed operation.
+
 ## Lease commands
 
 Only the local operator can update a lease. Use an absolute lease path under a trusted parent. Do not mix the commands with writers that ignore the lock in the assignment state directory.

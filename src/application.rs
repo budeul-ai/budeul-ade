@@ -10,6 +10,15 @@ use crate::{
 use std::sync::Mutex;
 
 pub fn execute(db: &Mutex<Store>, cfg: &Config, grant: &Grant, action: Action) -> Result<Reply> {
+    if cfg.local() && grant.role == crate::config::Role::Reviewer {
+        match &action {
+            Action::Read(a) if a.view != Some(crate::command::View::Status) => {
+                return Err(crate::Error::ReviewerReadOnly);
+            }
+            Action::History(a) if a.include_answers => return Err(crate::Error::ReviewerReadOnly),
+            _ => (),
+        }
+    }
     // A reviewer credential has a separate, read-and-decide-only tool surface.
     if grant.role == crate::config::Role::Reviewer
         && !matches!(

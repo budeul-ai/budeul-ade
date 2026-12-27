@@ -1,5 +1,6 @@
 //! SQLite is the authority for request replay, cancellation and terminal races.
 //! Mutations use IMMEDIATE transactions. Read-only views share a WAL snapshot.
+pub mod access;
 mod approval;
 pub mod dashboard;
 mod denial;
@@ -92,7 +93,7 @@ fn ensure_binding(db: &Connection, cfg: &Config) -> Result<i64> {
 
 fn authorize(db: &Connection, cfg: &Config, grant: &Grant) -> Result<()> {
     let epoch = ensure_binding(db, cfg)?;
-    if grant.epoch < epoch || !cfg.permits(grant)? {
+    if grant.epoch < epoch || !cfg.permits_in(Some(db), grant)? {
         return Err(crate::Error::LeaseChanged);
     }
     if grant.epoch > epoch {
@@ -138,7 +139,9 @@ impl Store {
             .db()
     }
 
-    pub fn initialize(cfg: &Config) -> Result<Self> {
+    // Token management must not perform listener recovery. It may run
+    // between another listener's reservation and supervisor dispatch.
+    fn prepare(cfg: &Config) -> Result<Self> {
         let mut store = Self::connect(cfg)?;
         let previous = migrations::version(&store.0)?;
         store.0.execute_batch("PRAGMA journal_mode=WAL;").db()?;
@@ -151,6 +154,11 @@ impl Store {
         .db()?;
         ensure_binding(&tx, cfg)?;
         tx.commit().db()?;
+        Ok(store)
+    }
+
+    pub fn initialize(cfg: &Config) -> Result<Self> {
+        let mut store = Self::prepare(cfg)?;
         store.reconcile(cfg, true)?;
         Ok(store)
     }
