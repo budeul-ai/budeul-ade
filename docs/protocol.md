@@ -131,6 +131,12 @@ Select an exact name from `check_targets`. The default is disabled. See [Linux s
 | `unknown` | Quarantine the assignment. Inspect the supervisor and workspace externally before retiring it. |
 
 A tool rejection carries `isError: true` and a short error code in `structuredContent.error`. Examples include `invalid_arguments`, `invalid_cursor`, `session_not_found`, `turn_not_found`, `request_conflict`, `lease_changed` and `workspace_quarantined`. Successful tool calls include both structured content and a JSON text representation. An unsuccessful CLI turn can be retrieved by a successful read.
+A terminal `turn_read` can have both `isError: false` and a nonempty
+`structuredContent.error` describing the turn. Keep its status, turn ID and
+receipt references. In clients that flatten MCP content, distinguish an
+identified terminal record from a rejected tool request before retrying.
+The [StoneTread example](../examples/stonetread/README.md#replace-a-listener-while-claude-code-waits-for-review)
+exercises this with cancellation and approval expiry.
 
 SQLite records each state transition and the evidence alongside the terminal state. A file lock fences competing listeners. A separate execution lock remains with the turn supervisor until it commits. If the listener vanishes, another listener can reconnect to the same store. If the supervisor disappears, the service records `unknown` instead of rerunning the prompt or signalling an old PID. If the entire machine is lost, recover the assignment only after confirming its state and backing storage. Do not assign a new owner to the same working tree.
 

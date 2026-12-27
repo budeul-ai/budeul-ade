@@ -2,7 +2,7 @@
 
 # StoneTread controller
 
-Use sibling checkouts of `budeul-ade` and `stonetread`. The standalone Cargo manifest uses the local StoneTread crate with its `mcp` feature. The desktop exercise was checked with StoneTread 0.3.7 (`2519184`) and Rust 1.100. Run from the ADE root as an unprivileged user.
+Use sibling checkouts of `budeul-ade` and `stonetread`. The standalone Cargo manifest uses the local StoneTread crate with its `mcp` feature. The recovery and review tests use StoneTread 0.3.10 (`14fbbe1`) and Rust 1.100. Run from the ADE root as an unprivileged user.
 
 ```sh
 python3 examples/stonetread/run.py
@@ -49,10 +49,19 @@ On macOS, choose one planner explicitly. Both commands consume provider quota. T
 
 ```sh
 scripts/test-stonetread-switch.sh "$HOME/ade-private/model.json" claude-planner
+scripts/test-stonetread-switch.sh "$HOME/ade-private/model.json" claude-planner review
 scripts/test-stonetread-switch.sh "$HOME/ade-private/model.json" terra
 ```
 
 The test starts two disposable assignments through the same native connection manager used by the Tauri app. It supplies only workspace A's MCP endpoint and credential to a StoneTread agent. The controller delegates an edit of a synthetic retry policy to Claude Code. Once the turn is running the test switches to B and verifies that A still reports that specific turn as running. The controller continues with the same endpoint and asks the coding agent to recall the original timeout. The test checks the resulting file, marker, patch, recall, closure and isolation of B. It exercises the native switch without driving the graphical file picker.
+
+With the optional `review` argument, the test switches to B during the edit.
+While A waits for approval, it verifies the background review count and stale
+view rejection, switches to A and back, and checks the original decision ID.
+A separate scripted StoneTread reviewer inspects and answers the decision
+over A's MCP endpoint while B stays visible. The original controller finishes
+the second turn in `plan` mode. The test then requests A's selected history
+and checks that it contains exactly two successful turns.
 
 The Claude planner uses a minimal StoneTread `ModelProvider` for this example. Each decision comes from a separate tool-free Sonnet CLI invocation in an empty directory with no persisted conversation. The model receives tool schemas and the synthetic transcript. StoneTread validates and dispatches tool calls through its MCP toolset. The planner CLI receives no MCP token. The coding CLI has its own ADE session home and the configured editing permissions. Use these tests only with their disposable data.
 
@@ -69,10 +78,14 @@ python3 examples/stonetread/review_trial.py --planner terra --model-env "$HOME/a
 
 The planner starts the development profile in a workspace that requires
 approval for edits. Its MCP client cannot make decisions. The second runtime
-uses a separate bearer and a scripted reviewer. Its only preauthorization is
-up to three Edit requests for the disposable retry.json on the fix turn.
-This is a test policy, not an assessment of the proposed contents. Never
-deploy this preauthorization on a real checkout. A production reviewer must
+uses a separate bearer and a scripted reviewer. It checks `approval_list`
+against the fix turn and requires a fresh `approval_read` preview. Its narrow
+test policy accepts at most two single-line Edit requests for the disposable
+`retry.json`. The diff must start at the expected document and change only
+`attempts` toward 3 or `timeoutMs` toward 2500. The host checks the exact
+final document, including the random marker, and retries the same decision
+to verify replay. Never deploy this preauthorization on a real checkout.
+A production reviewer must
 apply the host's policy and obtain any required user decision.
 
 The trial checks the stored settings, the exact approval targets and the
@@ -80,3 +93,35 @@ resulting file. It verifies the original value through a second, plan-mode
 turn, checks the patch hash and closes the session. The controller and
 reviewer run under the same local OS account. Credentials are separated at
 the MCP client level. Use separate OS principals for mutually untrusted hosts.
+
+## Replace a listener while Claude Code waits for review
+
+These opt-in tests use a new directory, loopback listener and real Claude Code
+for each invocation. They consume provider quota. All actions use MCP. The
+harness also reads the disposable database and filesystem to check the
+reported outcomes independently. Run the commands from the ADE root.
+
+```sh
+cargo build --locked
+cargo build --manifest-path examples/stonetread/Cargo.toml
+model="$HOME/ade-private/model.json"
+python3 scripts/test-claude-recovery.py --model-env "$model" --mode cancel
+python3 scripts/test-claude-recovery.py --model-env "$model" --mode expire
+python3 scripts/test-claude-recovery.py --model-env "$model" --mode deny
+python3 scripts/test-claude-recovery.py --model-env "$model" --old /path/to/v0.1.3/budeul-ade
+```
+
+The Python host starts a Write, queues a correction and replaces the listener
+while approval is pending. In `cancel` and `expire` a new StoneTread runtime
+with a scripted provider and worker authority finds the original decision
+via MCP. It cancels only the pinned turn or waits for expiry. A late approval
+fails. The host verifies that no file was written, the queue was discarded
+and another restart returns the same turn and receipt. A successful
+`turn_read` can contain an execution `error` such as `approval_expired`.
+Keep the returned terminal outcome even when the CLI failed.
+
+The `deny` trial uses separate direct MCP clients for submission and refusal.
+A final turn must recall a generated marker using the original conversation.
+With `--old` the first two listeners use a trusted v0.1.3 binary. The current
+daemon checks the old data and the host explicitly reopens the eligible
+session via `session_resume`. These tests never open an installed workspace.

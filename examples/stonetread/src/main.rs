@@ -1,5 +1,6 @@
 //! A StoneTread host. Run only against a disposable ADE assignment.
 //! The controller is scripted by default. Terra is opt-in and has a bounded scope.
+mod pending;
 #[cfg(feature = "claude-planner")]
 mod planner;
 mod review;
@@ -21,7 +22,56 @@ struct Host {
     model: ScriptedProvider,
 }
 
+// A successful turn_read can carry the execution's failure. Losing that
+// record would also hide its terminal state, artifact references and receipt.
+fn decode(tool: &str, text: &str) -> Result<Value> {
+    let result: Value = serde_json::from_str(text)?;
+    let terminal = tool == "turn_read"
+        && result["turn_id"].is_string()
+        && result["session_id"].is_string()
+        && matches!(
+            result["status"].as_str(),
+            Some("failed" | "cancelled" | "unknown")
+        );
+    if !terminal && let Some(error) = result["error"].as_str() {
+        return Err(error.to_owned().into());
+    }
+    Ok(result)
+}
+
+#[test]
+fn reading_a_failed_turn_succeeds_while_a_tool_rejection_fails() {
+    for (status, error) in [
+        ("failed", "approval_expired"),
+        ("cancelled", "cancelled"),
+        ("unknown", "supervisor_lost"),
+    ] {
+        let row =
+            json!({"session_id":"s","turn_id":"t","status":status,"error":error,"artifacts":[]});
+        assert_eq!(decode("turn_read", &row.to_string()).unwrap(), row);
+        assert!(decode("turn_start", &row.to_string()).is_err());
+    }
+    assert!(decode("turn_read", r#"{"error":"turn_not_found"}"#).is_err());
+}
+
 impl Host {
+    async fn scripted(tools: McpToolset) -> Result<Self> {
+        let model = ScriptedProvider::new();
+        let runtime = Runtime::builder()
+            .store(MemoryStore::new())
+            .model_provider(model.clone())
+            .agent(
+                Agent::builder("controller")
+                    .model("scripted")
+                    .toolset(tools)
+                    .build()?,
+            )
+            .flush_interval(Duration::from_millis(1))
+            .build()
+            .await?;
+        Ok(Self { runtime, model })
+    }
+
     async fn call(&self, tool: &str, args: Value) -> Result<Value> {
         self.model.queue(Reply::call(format!("ade__{tool}"), args));
         self.model.queue(Reply::text("done"));
@@ -38,11 +88,7 @@ impl Host {
                 })
             })
             .ok_or("missing tool response")?;
-        let result: Value = serde_json::from_str(text)?;
-        if let Some(error) = result["error"].as_str() {
-            return Err(error.to_owned().into());
-        }
-        Ok(result)
+        decode(tool, text)
     }
 
     async fn turn(&self, sid: &Value, key: &str, prompt: &str) -> Result<String> {
@@ -103,6 +149,9 @@ async fn main() -> Result<()> {
     if env::args().any(|arg| arg == "--review-only") {
         return review::run(port, token).await;
     }
+    if let Some(mode @ ("--cancel-pending" | "--expire-pending")) = env::args().nth(1).as_deref() {
+        return pending::run(port, token, mode == "--cancel-pending").await;
+    }
     let tools = McpToolset::http("ade", format!("http://127.0.0.1:{port}/mcp"))
         .account("demo")
         .credentials(move |_| {
@@ -146,20 +195,7 @@ async fn main() -> Result<()> {
     if use_terra {
         return terra::run(tools).await;
     }
-    let model = ScriptedProvider::new();
-    let runtime = Runtime::builder()
-        .store(MemoryStore::new())
-        .model_provider(model.clone())
-        .agent(
-            Agent::builder("controller")
-                .model("scripted")
-                .toolset(tools)
-                .build()?,
-        )
-        .flush_interval(Duration::from_millis(1))
-        .build()
-        .await?;
-    let host = Host { runtime, model };
+    let host = Host::scripted(tools).await?;
     let caps = host.call("workspace_capabilities", json!({})).await?;
     assert_eq!(caps["access"], "read");
     let session = host

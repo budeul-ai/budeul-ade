@@ -85,10 +85,7 @@ def main():
         marker = secrets.token_hex(6)
         original = 10000 + secrets.randbelow(90000)
         (root / "work/retry.json").write_text(
-            json.dumps(
-                {"attempts": 1, "timeoutMs": original, "marker": marker}, indent=2
-            )
-            + "\n"
+            json.dumps({"attempts": 1, "timeoutMs": original, "marker": marker}) + "\n"
         )
         token = root / "client.token"
         reviewer = root / "review.token"
@@ -110,7 +107,12 @@ def main():
             review = subprocess.Popen(
                 [example, "--review-only"],
                 cwd=root,
-                env=dict(env, ADE_TOKEN_FILE=str(reviewer)),
+                env=dict(
+                    env,
+                    ADE_TOKEN_FILE=str(reviewer),
+                    ADE_TRIAL_ORIGINAL=str(original),
+                    ADE_TRIAL_MARKER=marker,
+                ),
             )
             controller = dict(env, ADE_TOKEN_FILE=str(token), ADE_EXECUTION_TRIAL="1")
             if args.planner == "terra":
@@ -129,6 +131,7 @@ def main():
                 stdout=subprocess.PIPE,
                 text=True,
                 timeout=360,
+                check=False,
             )
             with sqlite3.connect(root / "data/sessions.sqlite3") as db:
                 states = db.execute(
