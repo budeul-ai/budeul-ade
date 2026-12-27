@@ -19,7 +19,9 @@ const snapshotFor = key => {
       id:key+i, label, closed:false, number:i+1, turns:[]
   }));
   sessions.sort((a,b)=>Number(b.id===read(key))-Number(a.id===read(key)));
-  return {sessions, workspace:key, generation:1, revision:"initial", access:"read",
+  const execution = {models:key==="demo"?["sonnet","opus"]:[],efforts:["low","high"],
+    permission_modes:["plan","dontAsk"],defaults:{permission_mode:"dontAsk"},profiles:{}};
+  return {sessions, execution, workspace:key, generation:1, revision:"initial", access:"read",
       at:Math.floor(Date.now()/1000),quarantined:false};
 };
 window.__TAURI__ = {core:{Channel:class {},invoke: async (name, args={}) => {
@@ -114,6 +116,9 @@ def verify(browser, width):
     page.click("#dismissConnect")
     expect(title).to_have_text("Kanban")
     draft = page.locator("#draft")
+    page.select_option("#runModel","sonnet")
+    page.select_option("#runMode","plan")
+    page.select_option("#runEffort","high")
     draft.fill("unsent for A")
     page.evaluate("fake.fail=null;fake.defer=true;void refresh(true)")
     page.wait_for_function("!!fake.release")
@@ -127,16 +132,20 @@ def verify(browser, width):
     expect(draft).to_have_value("")
     page.evaluate("fake.defer=false;fake.release({error:'lease_changed'})")
     expect(draft).to_be_enabled()
+    expect(page.locator("#runModel")).to_be_disabled()
+    expect(page.locator("#runMode")).to_have_value("")
     draft.fill("unsent for B")
     switch(0)
     expect(title).to_have_text("Kanban")
     expect(draft).to_have_value("unsent for A")
+    expect(page.locator("#runMode")).to_have_value("plan")
     page.click("#submitTurn")
     expect(draft).to_have_value("")
     commands = page.evaluate("fake.calls.filter(([n])=>n==='operation').map(([,a])=>a)")
     starts = [c for c in commands if c["name"] == "turn_start"]
     reads = [c for c in commands if c["name"] == "turn_read"]
     assert len(starts) == len(reads) == 1
+    assert starts[0]["args"]["options"] == {"model":"sonnet","effort":"high","permission_mode":"plan"}
     assert starts[0]["args"]["request_id"] == reads[0]["args"]["request_id"]
     switch(1)
     expect(draft).to_have_value("unsent for B")

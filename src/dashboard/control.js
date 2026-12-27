@@ -36,6 +36,11 @@ toolbar
   );
 document.body.classList.add("no-review");
 const errors = {
+  approval_inactive: "이 승인 요청은 이미 종료됐습니다.",
+  approval_not_found: "승인 요청이 만료됐거나 작업 공간이 변경됐습니다.",
+  execution_limit_exceeded: "작업 공간이 허용한 실행 한도를 확인하세요.",
+  permission_mode_unavailable: "이 설정에서는 선택한 권한 모드를 사용할 수 없습니다.",
+  settings_changed: "다른 곳에서 설정을 변경했습니다. 최신 설정을 확인하세요.",
   lease_changed: "접근 권한이 만료되었거나 교체되었습니다. 새 실행 파일로 다시 연결하세요.",
   offline: "서버와 연결이 끊겼습니다. 연결을 복구하고 있습니다.",
   workspace_busy: "다른 턴이 실행 중입니다. 완료된 뒤 다시 전송하세요.",
@@ -55,6 +60,7 @@ function disableAccess(reason) {
   online = false;
   sessionStorage.removeItem("ade.console");
   drafts.clear();
+  runChoices.clear();
   sent.clear();
   draft.value = "";
   retry = null;
@@ -200,6 +206,7 @@ function drawControls() {
   $("createSession").disabled = stopped || locked || !!retry;
   const disabled = stopped || locked || !!retry || !!(active && !canQueue) || past;
   draft.disabled = !!disabled;
+  drawExecution(id, disabled, needsSession, mine && active);
   draft.placeholder = stopped
     ? "연결을 확인하세요"
     : past
@@ -338,12 +345,15 @@ async function requestTag(key) {
 function startTurn(id, text, follow, parent) {
   const key = crypto.randomUUID();
   const args = { session_id: id, request_id: key, prompt: text };
+  const overrides=runChoices.get(editorId);
+  if (overrides && Object.keys(overrides).length) args.options={...overrides};
   if (follow) Object.assign(args, { turn_id: parent, action: "queue" });
   return {
     name: follow ? "turn_followup" : "turn_start",
     args,
     accept: async (result) => {
       sent.set(await requestTag(key), text);
+      runChoices.delete(editorId);
       drafts.delete(id);
       draft.value = "";
       resizeComposer();

@@ -132,3 +132,30 @@ fn desktop_pipe_rejects_partial_or_oversized_input_before_dispatch() {
         assert_eq!(next.call("state", json!({}))["sessions"], json!([]));
     }
 }
+
+#[tokio::test]
+async fn desktop_can_review_a_manual_turn_from_an_mcp_controller() {
+    let mut host = Host::configured(|cfg| cfg["tools"] = json!("edit"));
+    let mut pipe = Pipe::start(&mut host);
+    let client = host.client(false).await;
+    let sid = open(&client, "trial").await;
+    let tid=call(&client,"turn_start",json!({"session_id":sid,"request_id":"manual","prompt":"please write","options":{"permission_mode":"manual"}})).await["turn_id"].clone();
+    for _ in 0..80 {
+        let state = pipe.call("state", json!({}));
+        assert!(!state.to_string().contains("PRIVATE_INPUT"));
+        let turn = &state["sessions"][0]["turns"][0];
+        if let Some(id) = turn["approval"]["approval_id"].as_str() {
+            assert_eq!(turn["execution"]["options"]["permission_mode"], "manual");
+            assert_eq!(turn["approval"]["target"], "review.txt");
+            let reply = pipe.call(
+                "approval_respond",
+                json!({"session_id":sid,"turn_id":tid,"approval_id":id,"decision":"allow"}),
+            );
+            assert_eq!(reply["decision"], "allow");
+            assert_eq!(finish(&client, &sid, "manual").await["answer"], "approved");
+            return;
+        }
+        sleep(Duration::from_millis(40)).await;
+    }
+    panic!("approval not displayed");
+}

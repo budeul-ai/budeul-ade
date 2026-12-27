@@ -56,3 +56,24 @@ dialog input{width:100%;padding:10px 12px;margin:7px 0 0;border:1px solid var(--
 @media(max-width:1050px){.hint{display:none}}
 @media(max-width:820px){#operator{padding-bottom:10px}.starting{padding:12px 14px}.starting h1{font-size:21px}.presets button{padding:7px 10px}.starting p{margin:6px 0 15px}#draft{min-height:63px;padding:12px 13px 4px}.task-bar{font-size:12px}#controlBanner{font-size:12px}.thread{padding-bottom:14px}.toolbar{gap:2px}}
 @media(max-height:620px){.starting>.claude,.presets{display:none}#draft{min-height:42px;max-height:112px}.starting{padding:8px}.starting p{margin-bottom:4px}}
+
+.compose-tools {container-type:inline-size;gap:6px;flex-wrap:wrap}
+#runChoices,#runChoices label,.grant-actions,.grant-info b{display:flex;align-items:center;gap:4px}
+#runChoices{min-width:0;flex-wrap:wrap}
+#runChoices label{border-radius:7px;position:relative;background:var(--soft);color:var(--text)}
+#runChoices label:hover{background:var(--selected)}
+#runChoices .chosen{color:var(--accent);background:var(--tint)}
+#runChoices select{appearance:none;border:none;border-radius:7px;padding:6px 22px 6px 9px;font-size:12px;max-width:132px;cursor:pointer;background:transparent;text-overflow:ellipsis}
+#runChoices option{background:var(--pane);color:var(--text)}
+#runChoices select:disabled{cursor:default;opacity:.68}
+#runChoices [data-icon]{position:absolute;right:5px;pointer-events:none}
+#runChoices svg{width:13px}
+#toolApproval {display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 14px;margin:0 0 10px;background:var(--pane);border:1px solid color-mix(in srgb,var(--warn) 46%,var(--line));border-radius:13px}
+.grant-info{min-width:0;flex:1 1 200px;display:grid;gap:4px}
+.grant-info b{color:var(--warn);font-size:13px}
+.grant-info code{overflow-wrap:anywhere;font:12.5px/1.4 var(--mono);max-height:5em;overflow:auto}
+.grant-info small{color:var(--mute)}
+.grant-actions{gap:8px;margin-left:auto}
+@container(max-width:680px){.compose-tools .hint{display:none}}
+@container(max-width:530px){#composeMode{display:none}#runChoices select{max-width:102px}}
+@container(max-width:410px){#runChoices{flex-basis:100%}#runChoices label{flex:1}#runChoices select{width:100%}}

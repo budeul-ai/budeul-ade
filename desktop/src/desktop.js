@@ -204,13 +204,14 @@ function mountWorkspace(next) {
   polling = false;
   if (connection && !expired) {
     rememberDraft();
-    workspaceMemory.set(connection.instance,{drafts, sent, retry});
+    workspaceMemory.set(connection.instance,{drafts, sent, retry, runChoices});
   }
   if (next?.replaced) workspaceMemory.delete(next.replaced);
   connection = next;
   offlineAttempts = retryAt = 0;
   if (next) workspaceIssues.delete(next.key);
   const memory = next && workspaceMemory.get(next.instance);
+  runChoices = memory?.runChoices ?? new Map();
   drafts = memory?.drafts ?? new Map();
   sent = memory?.sent ?? new Map();
   retry = memory?.retry ?? null;
