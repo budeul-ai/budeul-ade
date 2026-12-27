@@ -201,7 +201,7 @@ async fn extension_selections_never_publish_operator_inputs() {
             "docs":{"kind":"mcp","server":{"command":"example-service"},"tools":["lookup"]},
             "notify":{"kind":"hook","event":"SessionStart","command":"example-hook"},
             "research":{"kind":"agent","description":"researcher","prompt":"Summarize."},
-            "sample":{"kind":"plugin","directory":plugin}
+            "sample":{"kind":"plugin","directory":plugin,"skills":["demo:review"]}
         }});
     });
     let c = h.client(false).await;
@@ -249,5 +249,175 @@ async fn extension_selections_never_publish_operator_inputs() {
                 .to_string_lossy()
                 .starts_with("inputs-")
         );
+    }
+}
+
+#[tokio::test]
+async fn pending_decisions_are_scoped_to_the_live_turn_and_lease() {
+    for handoff in [true, false] {
+        let mut h = host();
+        let client = h.client(false).await;
+        let sid = open(&client, "test").await;
+        call(&client,"turn_start",json!({"session_id":sid,"request_id":"one","prompt":"write","options":{"permission_mode":"manual"}})).await;
+        let mut pending = waiting(&client, &sid).await;
+        pending["decision"] = json!("allow");
+        if handoff {
+            h.token = Uuid::new_v4().to_string();
+            h.issue(2, now() + 120);
+        } else {
+            call(
+                &client,
+                "turn_cancel",
+                json!({"session_id":sid,"turn_id":pending["turn_id"]}),
+            )
+            .await;
+        }
+        let replacement = h.client(false).await;
+        h.token.push_str(&format!(".{REVIEW}"));
+        let reviewer = h.client(false).await;
+        rejected(
+            &reviewer,
+            "approval_respond",
+            pending,
+            if handoff {
+                "approval_not_found"
+            } else {
+                "approval_inactive"
+            },
+        )
+        .await;
+        let done = finish(&replacement, &sid, "one").await;
+        assert_eq!(done["status"], if handoff { "failed" } else { "cancelled" });
+        assert!(done["approval"].is_null());
+        assert!(!h.work("review.txt").exists());
+    }
+}
+
+#[test]
+fn native_extensions_are_rejected_for_an_oauth_runner() {
+    let mut h = Host::subscription();
+    h.stop();
+    let path = h.config();
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    cfg["execution"] = json!({"isolated_extensions":true,"extensions":{"test":{"kind":"hook","event":"SessionStart","command":"example"}}});
+    private(&path, &cfg);
+    let output = Command::new(BIN)
+        .args(["check", "--config"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("isolated_launcher_required"));
+}
+
+#[tokio::test]
+async fn mode_candidates_use_unresolved_defaults_and_match_real_turns() {
+    for (kind, want) in [
+        ("explicit", json!(["dontAsk", "plan"])),
+        ("explore", json!(["dontAsk", "plan"])),
+        ("default", json!(["dontAsk", "plan"])),
+        ("plan", json!(["dontAsk", "plan", "acceptEdits", "manual"])),
+        ("manual", json!(["plan", "manual"])),
+    ] {
+        let h = Host::configured(|cfg| {
+            cfg["tools"] = json!("edit");
+            cfg["execution"] = json!({"profiles":{"explore":{"read_only":true},"plan":{"permission_mode":"plan"}}});
+            if kind == "default" {
+                cfg["execution"]["defaults"] = json!({"read_only":true});
+            }
+            if kind == "manual" {
+                cfg["execution"]["require_approval"] = json!(true);
+            }
+        });
+        let c = h.client(false).await;
+        let mut settings = match kind {
+            "explicit" => json!({"options":{"read_only":true}}),
+            "explore" | "plan" => json!({"profile":kind}),
+            _ => json!({}),
+        };
+        let preview = call(&c, "workspace_capabilities", json!({"preview":settings})).await;
+        assert_eq!(preview["preview"]["permission_modes"], want, "{kind}");
+        settings["request_id"] = json!("first");
+        let sid = call(&c, "session_open", settings).await["session_id"].clone();
+        let saved = call(&c, "session_settings", json!({"session_id":sid})).await;
+        assert_eq!(saved["permission_modes"], want);
+        assert_eq!(
+            saved["restricted_modes"],
+            preview["preview"]["restricted_modes"]
+        );
+        let args = json!({"session_id":sid,"request_id":"test","prompt":"inspect-options","options":{"permission_mode":"acceptEdits"}});
+        if kind == "plan" {
+            call(&c, "turn_start", args).await;
+            let t = finish(&c, &sid, "test").await;
+            assert_eq!(t["execution"]["options"]["read_only"], false);
+            assert_eq!(t["status"], "succeeded");
+        } else {
+            assert_eq!(
+                saved["restricted_modes"]["acceptEdits"],
+                "permission_mode_unavailable"
+            );
+            rejected(&c, "turn_start", args, "permission_mode_unavailable").await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn queue_never_resolves_new_policy_with_an_old_supervisor() {
+    for change in ["same", "alias", "new", "context"] {
+        let mut h = host();
+        let c = h.client(false).await;
+        let sid = open(&c, "work").await;
+        let turn = start(&c, &sid, "parent", "wait").await["turn_id"].clone();
+        h.pids().await;
+        h.stop();
+        let path = h.config();
+        let mut cfg: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let model = if change == "new" { "next" } else { "quick" };
+        let mut options = json!({"model":model});
+        match change {
+            "same" => cfg["workspace_label"] = json!("Different display name"),
+            "context" => {
+                cfg["execution"]["extensions"] =
+                    json!({"guide":{"kind":"context","text":"changed"}});
+                options["extensions"] = json!(["guide"]);
+            }
+            _ => cfg["execution"]["models"][model] = json!("opus"),
+        }
+        private(&path, &cfg);
+        h.start();
+        let c = h.client(true).await;
+        let args = json!({"session_id":sid,"request_id":"child","action":"queue","turn_id":turn,"prompt":"inspect-options","options":options});
+        if change == "same" {
+            assert_eq!(call(&c, "turn_followup", args).await["delivery"], "pending");
+        } else {
+            rejected(&c, "turn_followup", args, "execution_policy_changed").await;
+        }
+        fs::write(h.work("release"), "done").unwrap();
+        let parent = finish(&c, &sid, "parent").await;
+        assert_eq!(parent["status"], "succeeded");
+        assert!(!parent.to_string().contains("policy_revision"));
+        if change != "same" {
+            assert_eq!(h.launches(), 1);
+            rejected(
+                &c,
+                "turn_read",
+                json!({"session_id":sid,"request_id":"child"}),
+                "turn_not_found",
+            )
+            .await;
+            call(&c,"turn_start",json!({"session_id":sid,"request_id":"child","prompt":"inspect-options","options":options})).await;
+        }
+        let child = finish(&c, &sid, "child").await;
+        assert_eq!(child["status"], "succeeded");
+        let output: Value = serde_json::from_str(child["answer"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            output[0],
+            if matches!(change, "new" | "alias") {
+                "opus"
+            } else {
+                "sonnet"
+            }
+        );
+        assert_eq!(h.launches(), 2);
     }
 }

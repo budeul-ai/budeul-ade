@@ -2,6 +2,7 @@
 //! The controller is scripted by default. Terra is opt-in and has a bounded scope.
 #[cfg(feature = "claude-planner")]
 mod planner;
+mod review;
 #[cfg(feature = "terra")]
 mod terra;
 use serde_json::{Value, json};
@@ -99,6 +100,9 @@ async fn main() -> Result<()> {
     }
     let port: u16 = env::var("ADE_PORT")?.parse()?;
     let token = fs::read_to_string(env::var("ADE_TOKEN_FILE")?)?;
+    if env::args().any(|arg| arg == "--review-only") {
+        return review::run(port, token).await;
+    }
     let tools = McpToolset::http("ade", format!("http://127.0.0.1:{port}/mcp"))
         .account("demo")
         .credentials(move |_| {

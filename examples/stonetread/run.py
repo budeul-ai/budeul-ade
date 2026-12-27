@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 
 
-def verify_terra(root, old_timeout, marker, answer, fixture):
+def verify_terra(root, old_timeout, marker, answer, fixture, controller_name=None):
     db = sqlite3.connect(root / "data/sessions.sqlite3")
     try:
         rows = db.execute("SELECT request_id,status,answer FROM turns ORDER BY rowid").fetchall()
@@ -39,7 +39,7 @@ def verify_terra(root, old_timeout, marker, answer, fixture):
         )
     finally:
         db.close()
-    controller = "Responses fixture" if fixture else "GPT-6.1 Terra"
+    controller = controller_name or ("Responses fixture" if fixture else "GPT-6.1 Terra")
     print(f"PASS {controller} -> StoneTread -> ADE: edit, unchanged field, patch, recall and close")
 
 

@@ -64,7 +64,9 @@ function drawExecution(id, disabled, fresh, active) {
   };
   choice("runModel","model",policy.models,"기본 모델");
   choice("runEffort","effort",policy.efforts,"추론 강도",effortNames);
-  const modes = !fresh && session?.configuration?.settings?.options?.read_only
-    ? policy.permission_modes.filter(m=>!["manual","acceptEdits"].includes(m)) : policy.permission_modes;
+  const selection = (!fresh && session?.configuration) || policy.default_settings;
+  const modes = selection?.permission_modes || policy.permission_modes;
+  if (overrides.permission_mode && !modes.includes(overrides.permission_mode))
+    delete overrides.permission_mode;
   choice("runMode","permission_mode",modes,"권한",modeNames);
 }

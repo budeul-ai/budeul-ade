@@ -88,7 +88,10 @@ pub struct List {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Empty {}
+pub struct Discovery {
+    /// Preview the effective settings and allowed modes without saving or launching.
+    pub preview: Option<Choice>,
+}
 
 #[derive(Clone, Copy, PartialEq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -166,7 +169,7 @@ pub enum Action {
     Decide(Decide),
     Followup(Followup),
     List(List),
-    Capabilities(Empty),
+    Capabilities(Discovery),
     Open(Open),
     Start(Start),
     Check(Check),
@@ -288,7 +291,7 @@ fn build_tools() -> Vec<Tool> {
         Tool::new(name, description, schema).with_annotations(hints)
     }
     vec![
-        spec::<Empty>(
+        spec::<Discovery>(
             "workspace_capabilities",
             "Inspect access, input modes, limits and evidence before starting a turn.",
         ),

@@ -56,7 +56,7 @@ Use this option only with a dedicated, trusted workspace for the subscription ow
 
 1. Generate a token using [`claude setup-token`](https://code.claude.com/docs/en/authentication#generate-a-long-lived-token) on a trusted device. Provision a new owner-only `0600` file outside the workspace and session homes. The only JSON member is `CLAUDE_CODE_OAUTH_TOKEN`, a nonempty string without spaces or control characters.
 2. Set `model_env_file` to its absolute path and remove named test commands. The daemon validates the file at startup and before each launch. The CLI receives the value in its process environment. Keep the service account and process table isolated from other jobs. Rotate credentials by replacing the private file atomically between turns. Use a new assignment and fresh directories when changing accounts.
-3. Check the configuration with `budeul-ade check --config <config-file>`. This does not verify a subscription, its expiration or network access. For this path the CLI receives `--safe-mode --restricted` with the same fixed tools, MCP restrictions, disabled slash commands, isolated HOME and noninteractive permission mode on new and resumed turns.
+3. Check the configuration with `budeul-ade check --config <config-file>`. This does not verify a subscription, its expiration or network access. For this path the CLI receives `--safe-mode --restricted` with workspace-bounded tools, MCP restrictions, disabled slash commands, isolated HOME and the selected permission mode on new and resumed turns.
 
 ## What to monitor
 
@@ -206,7 +206,7 @@ adapt after reviewing the binaries, paths, data and network permissions
   "docs":{"kind":"mcp","server":{"command":"/opt/ade/docs-mcp"},"tools":["lookup"]},
   "audit":{"kind":"hook","event":"PostToolUse","command":"/opt/ade/record-check"},
   "reviewer":{"kind":"agent","description":"Review code","prompt":"Review the requested change."},
-  "local":{"kind":"plugin","directory":"/opt/ade/plugins/local"}
+  "local":{"kind":"plugin","directory":"/opt/ade/plugins/local","skills":["local:review"]}
 }
 ```
 
@@ -215,7 +215,11 @@ including the MCP tool names to preapprove. Use one custom main agent per
 run. The accepted hook events are SessionStart, PreToolUse, PostToolUse and
 Stop. Enable executable entries only with dontAsk and an edit-capable
 profile. A native extension run keeps restricted mode, empty setting sources,
-strict MCP configuration and disabled slash commands. It omits bare and safe
+strict MCP configuration and disabled slash commands unless an operator lists
+native plugin skills. The optional plugin `skills` array enables the Skill tool
+and preapproves the listed exact `plugin:skill` names. This also enables Claude
+skill discovery. Use a trusted plugin and ensure the isolated runner cannot
+discover unreviewed project or user skills. Native extension runs omit bare and safe
 modes to allow explicit extensions. The isolation boundary must prevent all
 untrusted configuration, executable or plugin changes, including symlinks
 and plugin dependencies. Pin the external files outside the working tree.

@@ -146,6 +146,13 @@ pub async fn run(tools: McpToolset) -> Result<()> {
         and edit only attempts to 3 and timeoutMs to 2500 with Read and Edit. Preserve the marker. Ask for only UPDATED. \
         Verify success and a patch reference in status. Second (request_id recall), ask Claude for the previous original timeoutMs as digits only, without file access or tools. Never supply the value. \
         Wait for success, use view=answer to get the number, close the session, then return the original number as a JSON string in answer.";
+    let goal = if env::var_os("ADE_EXECUTION_TRIAL").is_some() {
+        format!(
+            "{goal} In session_open pass profile=development. In turn_start for fix set options.effort=low. A separate trusted reviewer handles approvals. Keep polling while phase is waiting_for_approval. For recall set options.permission_mode=plan and options.effort=low. Use no other overrides."
+        )
+    } else {
+        goal.to_owned()
+    };
     let result = rt
         .run(
             RunRequest::new(ThreadId::generate(), "controller")

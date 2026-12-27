@@ -243,7 +243,13 @@ impl Store {
             Action::Decide(a) => approval::decide(&tx, &grant, a)?,
             Action::Followup(a) => followup::call(&tx, cfg, &grant, a)?,
             Action::List(a) => read::sessions(&tx, a)?,
-            Action::Capabilities(_) => cfg.capabilities(quarantined(&tx)?),
+            Action::Capabilities(a) => {
+                let mut result = cfg.capabilities(quarantined(&tx)?);
+                if let Some(choice) = a.preview {
+                    result["preview"] = cfg.preview(choice.profile.as_deref(), &choice.options);
+                }
+                result
+            }
             Action::Open(a) => {
                 let choice = Choice {
                     profile: a.profile,

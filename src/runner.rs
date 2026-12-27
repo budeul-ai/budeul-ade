@@ -75,6 +75,9 @@ pub fn launch(cfg: &Config, grant: Grant, id: &str, prompt: String) -> Result<()
 pub fn supervise() -> Result<()> {
     let input = io::stdin().lock().take(1024 * 1024);
     let mut job: Job = serde_json::from_reader(input).map_err(|_| "invalid_job")?;
+    // Config omits the launcher for ordinary config files. Restore the
+    // pinned identity delivered separately through the private job pipe.
+    job.cfg.launcher = Some(job.launcher.clone());
     // A previous supervisor can retain the lock briefly after its last commit.
     let start = Instant::now();
     let _exclusive = loop {
@@ -188,7 +191,6 @@ fn spawn_cli(
             "--verbose",
             "--restricted",
             "--strict-mcp-config",
-            "--disable-slash-commands",
         ]);
     if options.native(cfg)? {
         cmd.args(["--setting-sources", ""]);

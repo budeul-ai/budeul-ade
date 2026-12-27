@@ -149,7 +149,7 @@ def check_operator(browser, root):
     )
     config = root / "config.json"
     options = dict(json.loads(config.read_text()), listen="127.0.0.1:0", allow_followups=True,
-                   tools="edit", execution={"models":{"quick":"sonnet"}, "profiles":{"review":{"permission_mode":"plan"}},
+                   tools="edit", execution={"models":{"quick":"sonnet"}, "profiles":{"review":{"permission_mode":"plan"},"explore":{"read_only":True}},
                    "extensions":{"guide":{"kind":"context","text":"public fixture guide"}}})
     config.write_text(json.dumps(options))
     ui = root / "console"
@@ -187,7 +187,15 @@ def check_operator(browser, root):
         page.click("#createSession")
         page.locator("#title", has_text="콘솔 검증").wait_for()
         page.click("#executionSettings")
+        page.select_option("#cfgProfile","explore")
+        page.locator("#cfgMode option[value=manual]").wait_for(state="detached")
+        assert page.locator("#cfgMode option[value=acceptEdits]").count()==0
+        page.click("#saveSettings")
+        page.locator("#runMode option[value=manual]").wait_for(state="detached")
+        assert page.locator("#runMode option[value=acceptEdits]").count()==0
+        page.click("#executionSettings")
         page.select_option("#cfgProfile","review")
+        page.locator("#cfgMode option[value=manual]").wait_for(state="attached")
         page.locator("#chooseSettings").set_input_files({"name":"settings.json","mimeType":"application/json",
             "buffer":b'{"model":"quick","effortLevel":"high","env":{"SECRET":"do-not-emit"}}'})
         page.locator("#settingsMessage", has_text="2개").wait_for()
@@ -195,6 +203,7 @@ def check_operator(browser, root):
         page.check("#extensionList input")
         page.click("#saveSettings")
         page.locator("#runModel option",has_text="기본 모델").wait_for(state="detached")
+        page.locator("#runMode option[value=manual]").wait_for(state="attached")
         page.reload()
         page.click("#executionSettings")
         assert page.input_value("#cfgProfile") == "review"

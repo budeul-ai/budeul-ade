@@ -45,8 +45,15 @@ pub(super) fn dispatch(ade: &Ade, grant: &Grant, bytes: &[u8]) -> Result<Option<
             let result = db.call(cfg, grant.clone(), action)?;
             Some(json!({"delivery":result["delivery"]}).to_string())
         }
-        "session_settings" | "approval_respond" | "session_open" | "session_close"
-        | "turn_start" | "turn_followup" | "turn_cancel" | "turn_read" => {
+        "workspace_capabilities"
+        | "session_settings"
+        | "approval_respond"
+        | "session_open"
+        | "session_close"
+        | "turn_start"
+        | "turn_followup"
+        | "turn_cancel"
+        | "turn_read" => {
             let action = Action::parse(&call.name, call.arguments)?;
             Some(db.call(cfg, grant.clone(), action)?.to_string())
         }

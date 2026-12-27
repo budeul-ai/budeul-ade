@@ -66,10 +66,11 @@ pub(super) fn open(
 
 pub(super) fn info(db: &Connection, cfg: &Config, sid: &str) -> Result<Value> {
     let (revision, choice) = current(db, sid)?;
-    let effective = cfg.resolve(choice.profile.as_deref(), &choice.options);
-    Ok(
-        json!({"session_id":sid,"revision":revision,"settings":choice,"effective":effective.as_ref().ok(),"unavailable":effective.err()}),
-    )
+    let mut summary = cfg.preview(choice.profile.as_deref(), &choice.options);
+    summary["session_id"] = json!(sid);
+    summary["revision"] = json!(revision);
+    summary["settings"] = json!(choice);
+    Ok(summary)
 }
 
 pub(super) fn configure(db: &Connection, cfg: &Config, a: Settings) -> Result<Value> {
@@ -130,7 +131,7 @@ pub(super) fn resolve(db: &Connection, cfg: &Config, sid: &str, choice: &Choice)
         (saved.profile, saved.options.overlay(&choice.options))
     };
     let effective = cfg.resolve(profile.as_deref(), &options)?;
-    encode(&json!({"profile":profile,"options":effective}))
+    encode(&json!({"profile":profile,"options":effective,"policy_revision":cfg.policy_revision()?}))
 }
 
 pub(super) fn reserve(db: &Connection, turn: &str, hash: &str, record: &str) -> Result<()> {
@@ -155,6 +156,11 @@ pub(super) fn replay(db: &Connection, turn: &str, choice: &Choice) -> Result<()>
     }
     Ok(())
 }
+pub(super) fn matches_policy(db: &Connection, cfg: &Config, id: &str) -> Result<bool> {
+    let revision = cfg.policy_revision()?;
+    db.query_row("SELECT EXISTS(SELECT 1 FROM turn_settings WHERE turn_id=?1 AND json_extract(effective,'$.policy_revision')=?2)",params![id,revision],|r|r.get(0)).db()
+}
+
 pub(super) fn turn(db: &Connection, id: &str) -> Result<Option<Value>> {
     let record: Option<String> = db
         .query_row(
@@ -165,7 +171,14 @@ pub(super) fn turn(db: &Connection, id: &str) -> Result<Option<Value>> {
         .optional()
         .db()?;
     record
-        .map(|s| serde_json::from_str(&s).map_err(|_| STORAGE))
+        .map(|s| {
+            let mut result: Value = serde_json::from_str(&s).map_err(|_| STORAGE)?;
+            result
+                .as_object_mut()
+                .ok_or(STORAGE)?
+                .remove("policy_revision");
+            Ok(result)
+        })
         .transpose()
 }
 
