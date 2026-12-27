@@ -29,6 +29,10 @@ def main():
     init.add_argument("root", type=Path)
     init.add_argument("launcher", type=Path)
     init.add_argument("--ephemeral-port", action="store_true", help="let the OS pick a free loopback port")
+    local = sub.add_parser("local",help="create an owner-managed persistent assignment without granting external clients")
+    local.add_argument("root",type=Path)
+    local.add_argument("launcher",type=Path)
+    local.add_argument("--ephemeral-port",action="store_true")
     renew = sub.add_parser("renew")
     renew.add_argument("root", type=Path)
     args = parser.parse_args()
@@ -37,7 +41,7 @@ def main():
     os.umask(0o077)
     root = args.root.resolve()
     lease = root / "lease.json"
-    if args.action == "init":
+    if args.action in ("init","local"):
         launcher = args.launcher.resolve(strict=True)
         if not launcher.is_file() or not os.access(launcher, os.X_OK):
             parser.error("provide an executable launcher")
@@ -51,7 +55,13 @@ def main():
             "claude_path": str(launcher), "lease_file": str(lease),
             "tools": "read", "timeout_seconds": 600,
         }
+        if args.action=="local":
+            del config["lease_file"]
+            config["access"]="local"
         private(root / "config.json", json.dumps(config, indent=2) + "\n")
+        if args.action=="local":
+            print("Created a persistent local workspace. External access is closed by default.")
+            return
         epoch = 1
     else:
         if root.stat().st_uid != os.geteuid() or root.stat().st_mode & 0o077:

@@ -120,7 +120,9 @@ pub struct Config {
     pub workspace: PathBuf,
     pub state_dir: PathBuf,
     pub runner_home: PathBuf,
-    pub lease_file: PathBuf,
+    #[serde(default)]
+    pub access: crate::authorization::Access,
+    pub lease_file: Option<PathBuf>,
     /// An absolute, operator-controlled executable. May be a sandbox launcher.
     pub claude_path: PathBuf,
     #[serde(skip)]
@@ -177,6 +179,11 @@ impl Config {
             serde_json::from_slice(bytes).map_err(|_| crate::Error::InvalidPrivateJson)?;
         if Uid::effective().is_root() {
             return Err(crate::Error::RunAsAnUnprivilegedUser);
+        }
+        if cfg.local() == cfg.lease_file.is_some()
+            || (cfg.local() && cfg.execution.approval_sha256.is_some())
+        {
+            return Err(crate::Error::InvalidAccessPolicy);
         }
         if !cfg.listen.ip().is_loopback() {
             return Err(crate::Error::LoopbackListenerRequired);
@@ -242,7 +249,8 @@ impl Config {
     pub fn load_approved(path: &Path, approval: Option<&str>) -> Result<Self> {
         let bytes = private_bytes(path, MAX_CONFIG)?;
         let mut cfg = Self::inspect_bytes(path, &bytes)?;
-        let mut fixed = vec![&cfg.lease_file, &cfg.claude_path];
+        let mut fixed = vec![&cfg.claude_path];
+        fixed.extend(cfg.lease_file.as_ref());
         fixed.extend(cfg.model_env_file.as_ref());
         for name in fixed {
             if !name.is_absolute() {
@@ -324,7 +332,7 @@ impl Config {
     }
 
     pub fn inspect_lease(&self) -> Result<Lease> {
-        let lease: Lease = private_json(&self.lease_file)?;
+        let lease: Lease = private_json(self.managed_file()?)?;
         if lease.workspace_id != self.workspace_id
             || lease.generation != self.generation
             || lease.worker_epoch < 1
@@ -370,11 +378,17 @@ impl Config {
         if let Some(checks) = &self.checks {
             key.push_str(&serde_json::to_string(checks).map_err(|_| crate::Error::InvalidBinding)?);
         }
+        // Legacy assignments keep their exact binding. Removing a lease file
+        // or switching a managed config to local never unlocks its old DB.
+        if self.local() {
+            key.push_str(":local-owner-v1");
+        }
         Ok(digest(key))
     }
 
     pub fn capabilities(&self, quarantined: bool) -> serde_json::Value {
         serde_json::json!({
+            "authorization":self.access,
             "access":self.tools,"execution":self.catalog(),
             "check_targets":self.checks.as_ref().map_or(&[][..], |c| c.targets.as_slice()),
             "check_timeout_seconds":self.checks.as_ref().map(|c|c.timeout_seconds),

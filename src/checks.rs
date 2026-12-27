@@ -34,11 +34,11 @@ impl Checks {
             &cfg.state_dir,
             &cfg.runner_home,
             config,
-            &cfg.lease_file,
             &cfg.claude_path,
         ]
         .into_iter()
         .chain(cfg.model_env_file.as_deref())
+        .chain(cfg.lease_file.as_deref())
         {
             let path = path.canonicalize().map_err(|_| DISABLED)?;
             if path.starts_with(&self.root) || self.root.starts_with(path) {

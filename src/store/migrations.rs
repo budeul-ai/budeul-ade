@@ -5,7 +5,7 @@ use super::{Db, denial};
 use crate::{Error, Result};
 use rusqlite::{Connection, Transaction};
 
-const CURRENT: i64 = 3;
+const CURRENT: i64 = 4;
 
 pub(super) fn version(db: &Connection) -> Result<i64> {
     let version: i64 = db
@@ -22,11 +22,16 @@ pub(super) fn run(tx: &Transaction<'_>, previous: i64) -> Result<()> {
         tx.execute_batch(include_str!("../schema.sql")).db()?;
         tx.execute_batch(include_str!("preferences.sql")).db()?;
         denial::upgrade(tx)?;
-        tx.pragma_update(None, "user_version", CURRENT).db()?;
     } else {
         // Allow installations of an earlier development build of schema 3
         // to acquire any missing auxiliary tables without rewriting data.
         tx.execute_batch(include_str!("preferences.sql")).db()?;
+    }
+    if previous < 4 {
+        // Local client grants are provisioned explicitly. A historical lease
+        // must never turn into a non-expiring client during an upgrade.
+        tx.execute_batch(include_str!("clients.sql")).db()?;
+        tx.pragma_update(None, "user_version", CURRENT).db()?;
     }
     Ok(())
 }

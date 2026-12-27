@@ -62,6 +62,22 @@ Use this option only with a dedicated, trusted workspace for the subscription ow
 
 Observe pending and expired leases, supervisor exits, unknown results, disk consumption and request latency. Avoid logging protocol payloads, model prompts, headers and raw CLI streams. The service stores response text and approved evidence in a private SQLite database. Claude also stores its own history in the per-session home for explicit resume. Treat both locations as sensitive and set a retention window. A 24-step CLI limit and the configurable 1–86400 second deadline supplement the external resource limits.
 
+## Personal headless workspace
+
+Use `python3 scripts/workspace.py local "$HOME/ade-local" "$(command -v claude)" --ephemeral-port`
+for a fresh private folder. Edit its owner-only configuration to select the
+appropriate provider input before starting the daemon. The local configuration
+sets `"access":"local"` and omits `lease_file`. It does not create a
+client credential. Start with `serve --config "$HOME/ade-local/config.json"
+--ui "$HOME/ade-local/console"` for a private operator console.
+Use a separate, fresh directory for the console. Normal headless use
+requires no desktop or display server.
+
+Omitting `access` selects the legacy managed contract and requires a valid
+`lease_file`. Mixing both policies returns `invalid_access_policy`.
+A managed workspace remains under the host's lifecycle policy. The following
+commands apply to that compatibility path.
+
 ## Lease commands
 
 Only the local operator can update a lease. Use an absolute lease path under a trusted parent. Do not mix the commands with writers that ignore the lock in the assignment state directory.
@@ -248,7 +264,7 @@ tools return `settings_only`. Never put this bearer in model context, CLI
 arguments, workspace files or tool inputs. A normal listener does not issue
 this capability. The existing private operator view can also manage preferences.
 
-Back up the state database while idle before upgrading. Version 3 adds
+Back up the state database while idle before upgrading. Version 4 adds a separate empty client registry and preserves
 workspace settings and replay tables to both prior version 2 schema shapes.
 Older daemons reject the upgraded database. Restore a matching backup if
 you need to roll back. Provider homes and conversation IDs stay in place.

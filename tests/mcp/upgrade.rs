@@ -112,3 +112,77 @@ fn a_mismatched_assignment_rolls_back_every_schema_change() {
         "SELECT count(*) FROM sqlite_schema WHERE name IN ('workspace_updates','preview_digests')", [],
         |r| r.get::<_,i64>(0)).unwrap(),0);
 }
+
+#[tokio::test]
+async fn legacy_access_never_becomes_local_by_omission_or_on_upgrade() {
+    let mut host = Host::new();
+    let client = host.client(false).await;
+    let sid = open(&client, "old").await;
+    start(&client, &sid, "initial", "before").await;
+    let saved = receipt(&host, &finish(&client, &sid, "initial").await);
+    host.stop();
+    let db = rusqlite::Connection::open(host.root.path().join("data/sessions.sqlite3")).unwrap();
+    db.execute_batch("DROP TABLE client_access; PRAGMA user_version=3;")
+        .unwrap();
+    let path = host.config();
+    let old: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut changed = old.clone();
+    changed.as_object_mut().unwrap().remove("lease_file");
+    for local in [false, true] {
+        if local {
+            changed["access"] = json!("local");
+        }
+        private(&path, &changed);
+        let result = Command::new(BIN)
+            .args(["serve", "--config"])
+            .arg(&path)
+            .arg("--desktop-pipe")
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains(if local {
+            "workspace_replaced"
+        } else {
+            "invalid_access_policy"
+        }));
+        assert_eq!(
+            db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            3
+        );
+    }
+    private(&path, &old);
+    host.issue(1, now() - 1);
+    host.start();
+    assert_eq!(
+        post(&host.url, &host.token).send().await.unwrap().status(),
+        401
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM client_access", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        4
+    );
+    host.issue(1, 0);
+    assert_eq!(
+        post(&host.url, &host.token).send().await.unwrap().status(),
+        401
+    );
+    assert_eq!(host.launches(), 1);
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sessions WHERE id=?1",
+            [sid.as_str().unwrap()],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(saved["status"], "succeeded");
+}

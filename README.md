@@ -41,6 +41,11 @@ Existing workspaces can save model aliases and profiles through
 management issue a [separate operator token](docs/linux.md#settings-client).
 Back up idle state before upgrading to database version 3.
 
+For a [persistent local workspace](docs/linux.md#personal-headless-workspace)
+use `scripts/workspace.py local`. A trusted local owner can reopen an idle
+conversation without a workspace expiration. The demo below uses the
+short-lived managed compatibility path.
+
 ## Try two turns offline
 
 Use an unprivileged account on macOS or Linux with Rust 1.97+, a C compiler, Git and Python 3.9+. The fixture uses no provider credentials or network service.

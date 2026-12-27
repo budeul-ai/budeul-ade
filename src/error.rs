@@ -77,6 +77,8 @@ wire_errors! {
     InterleavedSession => "interleaved_session",
     InternalFailure => "internal_error",
     InvalidAnswer => "invalid_answer",
+    InvalidAccessPolicy => "invalid_access_policy",
+    ManagedOnly => "managed_only",
     InvalidArguments => "invalid_arguments",
     InvalidArtifact => "invalid_artifact",
     InvalidBaseRevision => "invalid_base_revision",
