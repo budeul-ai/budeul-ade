@@ -85,15 +85,45 @@ after dropping the store lock. The [MCP page encoder](../src/protocol/page.rs)
 enforces wire-size limits outside SQLite. The [protocol guide](protocol.md) defines the external
 contract.
 
-## Repeat the operator baseline
+## Operator read path
 
-Run `cargo build --release --locked --features query-metrics` followed by
-`python3 scripts/benchmark-control.py`. The optional diagnostic build emits
-one statement count on stderr for each assembled snapshot. It never prints
-SQL text or parameter values. The standard build omits the counter.
+The desktop and local console ask for `state` with `format=selection`. The
+listener admits the caller, checks for lost work, drops the writer lock and
+reads a bounded snapshot over a separate read-only WAL connection. It checks
+the assignment and current lease again before releasing the response.
+A listener-specific revision covers the requested selection. An unchanged
+poll returns no data. A new listener cannot reuse the prior revision.
 
-The fixture seeds 50 sessions with 20 small turns each. It times three full
-refreshes and then sends a reviewer decision or a cancellation two milliseconds
-after requesting another refresh. Each latency sample ends at the MCP reply.
-Run on the same host and compare identical workloads. These are local diagnostic
-measurements. They do not measure process termination or a remote network.
+The selector includes the workspace's 50 most recent conversations and the
+selected session's last 20 turn headers. Only the requested turn loads output.
+History asks for that session's outputs together. Search can request the
+remaining turn IDs. A progress delta is tied to the known turn ID and sequence.
+Reuse of completed output requires the same digest after verifying artifact,
+receipt and answer hashes. Legacy and offline views still use bounded full
+snapshots. The reader keeps the existing 8 MiB output limit.
+
+## Reproduce the operator benchmark
+
+From a clone with the v0.1.4 series history fetch the baseline commit
+`5acf17beaa7d2c25bc5273894e582c6111f7c606` if needed. Run
+
+```sh
+scripts/benchmark-reference.sh
+cargo build --release --locked --features query-metrics
+python3 scripts/benchmark-control.py --raw target/operator-raw.jsonl --rounds 3 --samples 20
+```
+
+The reference script applies only the same full-request SQL counter to a
+temporary source copy. This counts admission and reconciliation too. It emits
+counts without SQL or parameters. The benchmark uses 50 sessions × 20 turns,
+rotating the order each round. One dataset has small answers, the other has
+long UTF-8 answers and approved patches. It verifies all reconstructed turns
+against the reference by content hash. Measured bytes are compact JSON responses
+on the local desktop pipe without a trailing newline. The unchanged value is
+four bytes (`null`). Times include pipe transfer, excluding client JSON parsing.
+
+Use full output for bulk work. Selecting all 50 histories one at a time repeats
+the summary. The benchmark reports the cost of that traversal separately.
+It also times approvals and cancellations issued two milliseconds after starting
+a refresh. Each latency sample ends at the MCP reply. Process termination and
+remote network delays are outside this local diagnostic.

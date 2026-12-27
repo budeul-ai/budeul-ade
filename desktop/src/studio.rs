@@ -245,11 +245,10 @@ impl Studio {
         }
         workspace.profile.verify()?;
         let selected = saved.pin(&workspace.profile, workspace.identity.as_ref());
-        let initial = workspace
-            .link
-            .lock()
-            .map_err(|_| "offline")?
-            .call("state", json!({"session_id":selected,"revision":null}))?;
+        let initial = workspace.link.lock().map_err(|_| "offline")?.call(
+            "state",
+            json!({"format":"selection","session_id":selected,"revision":null}),
+        )?;
         workspace.profile.verify()?;
         // No global lock is held while picking a file or talking to a process.
         // A failed connection leaves the previous selection and daemon in place.

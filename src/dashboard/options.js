@@ -83,7 +83,7 @@ function drawExecution(id, disabled, fresh, active) {
       button.disabled = locked || !online || !!retry || expired || Date.now()>=pending.expires_at*1000 || (button.dataset.choice==="allow" && gate.dataset.ready!==pending.approval_id);
   }
   if (!policy) return;
-  const base = (!fresh && session?.configuration?.effective) || policy.defaults;
+  const base = (!fresh && session?.configuration?.effective) || policy.defaults || {};
   const overrides = runChoices.get(id) || {};
   const choice = (element,key,values,label) => {
     const el = $(element);

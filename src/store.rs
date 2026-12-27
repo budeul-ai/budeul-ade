@@ -105,6 +105,8 @@ fn authorize(db: &Connection, cfg: &Config, grant: &Grant) -> Result<()> {
 impl Store {
     pub fn connect(cfg: &Config) -> Result<Self> {
         let db = Connection::open(cfg.state_dir.join("sessions.sqlite3")).db()?;
+        #[cfg(feature = "query-metrics")]
+        crate::metrics::attach(&db);
         db.busy_timeout(Duration::from_secs(3)).db()?;
         db.execute_batch(
             "PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF;",

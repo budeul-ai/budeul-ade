@@ -13,6 +13,7 @@ if (!snapshot.desktop) selectedId = sessionStorage.getItem("ade.selected");
 const draft = $("draft"),
   submit = $("submitTurn"),
   banner = $("controlBanner");
+let historySession = null;
 let drafts = new Map(),
   sent = new Map();
 let editorId = null,
@@ -188,15 +189,24 @@ function drawControls() {
         "beforebegin",
         `<details class="earlier" id="earlier"><summary>이전 대화 ${older.length}개</summary></details>`,
       );
-      $("earlier").ontoggle = (e) => {
-        const item = e.currentTarget;
-        if (!item.open || item.querySelector("article")) return;
+      const prior=$("earlier");
+      prior.ontoggle = (e) => {
+        const item=e.currentTarget;
+        if(!item.isConnected) return;
+        if(!item.open) {historySession=null;return;}
+        if (data.format==="selection" && !data.history) {
+          historySession=session.id;
+          void refresh(true);
+          return;
+        }
+        if(item.querySelector("article"))return;
         for (const t of older.slice().reverse())
           item.insertAdjacentHTML(
             "beforeend",
             `<article>${userMessage(t)}<small>Turn ${t.number} · ${escapeText(t.status)}</small>${markdown(t.output?.answer || t.error || "")}</article>`,
           );
       };
+      if(historySession===session.id)prior.open=true;
     }
   }
   $("activeTask").hidden = !active;
@@ -256,8 +266,16 @@ async function refresh(force = false) {
   polling = true;
   const tick = ++serial;
   try {
+    const previous=turn;
     const next = await api("state", {
+      format:"selection",
       session_id: selectedId || null,
+      turn_id:selectedTurn || null,
+      search_index:!!$("query").value.trim(),
+      history:!!selectedId && selectedId===historySession,
+      known_turn_id:previous?.id,
+      after_seq:previous?.output?.progress ? previous.events : 0,
+      output_digest:previous?.outputDigest,
       revision: force || !online ? null : data?.revision,
     });
     if (tick !== serial || expired) return;
@@ -265,6 +283,18 @@ async function refresh(force = false) {
     online = true;
     lastPulse = Date.now() / 1000;
     if (next) {
+      if(next.format==="selection"){
+        const focus=next.sessions[0];
+        const detail=focus?.turns.find(t=>t.id===selectedTurn)||focus?.turns[0];
+        if(detail?.outputUnchanged){
+          if(!previous?.output || previous.id!==detail.id || previous.outputDigest!==detail.outputDigest)throw Error("state_changed");
+          detail.output=previous.output;
+        }
+        if(detail?.output?.afterSeq){
+          if(previous?.id!==detail.id || detail.output.afterSeq!==previous.events)throw Error("state_changed");
+          detail.output.progress=[...(previous.output?.progress||[]),...detail.output.progress].slice(0,128);
+        }
+      }
       if (!selectedId || !next.sessions.some((s) => s.id === selectedId)) selectedId = next.sessions[0]?.id;
 
       receive(next);
@@ -433,7 +463,7 @@ $("confirmClose").onclick = () => {
 };
 $("gotoActive").onclick = () => {
   selectConversation(currentJob().owner.id);
-  render();
+  render();void refresh(true);
 };
 $("cancelTurn").onclick = () => {
   const { owner, active } = currentJob();
@@ -467,7 +497,8 @@ document.addEventListener("click", (e) => {
   }
   if (target?.dataset.session) {
     rememberSelection(target.dataset.session);
-    if (snapshot.desktop && !locked) refresh(true);
+    historySession=null;
+    if (!locked) refresh(true);
   }
 });
 function beginPolling(initial = true) {

@@ -17,6 +17,8 @@ struct Call {
 pub(super) fn dispatch(ade: &Ade, grant: &Grant, bytes: &[u8]) -> Result<Option<String>> {
     let call: Call = serde_json::from_slice(bytes).map_err(|_| "invalid_arguments")?;
     let cfg = &ade.cfg;
+    #[cfg(feature = "query-metrics")]
+    let _metrics = (call.name == "state").then(crate::metrics::begin);
     let mut db = ade.db.lock().map_err(|_| "storage_unavailable")?;
     if !cfg.lease()?.permits(grant) {
         return Err("lease_changed");
@@ -31,7 +33,15 @@ pub(super) fn dispatch(ade: &Ade, grant: &Grant, bytes: &[u8]) -> Result<Option<
             let tree = crate::config::digest(format!("tree:{}:{}", root.dev(), root.ino()));
             Some(json!({"scope":grant.view_scope(cfg)?,"tree":tree}).to_string())
         }
-        "state" => db.control_snapshot(cfg, &call.arguments)?,
+        "state" => {
+            db.recover_if_needed(cfg)?;
+            drop(db);
+            let reader = ade.snapshots.as_ref().ok_or("operator_disabled")?;
+            reader
+                .lock()
+                .map_err(|_| "storage_unavailable")?
+                .control_snapshot(cfg, &call.arguments)?
+        }
         "withdraw" => {
             let args = &call.arguments;
             let parent = args["turn_id"].as_str().ok_or("invalid_arguments")?;

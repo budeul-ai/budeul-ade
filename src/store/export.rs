@@ -1,5 +1,5 @@
 //! Local-only export. Verify the complete receipt inventory before writing files.
-use super::{Db, ensure_binding, references};
+use super::{Db, ensure_binding};
 use crate::{
     Result,
     config::{Config, digest},
@@ -41,6 +41,13 @@ pub(super) fn load(db: &Connection, id: &str) -> Result<Bundle> {
         .db()?
         .collect::<rusqlite::Result<Vec<(String, String, String)>>>()
         .db()?;
+    verified(id, files)
+}
+
+pub(super) fn verified(id: &str, files: Vec<(String, String, String)>) -> Result<Bundle> {
+    if Uuid::parse_str(id).is_err() {
+        return Err("invalid_turn");
+    }
     let (_, body, hash) = files
         .iter()
         .find(|(kind, _, _)| kind == "turn_receipt")
@@ -52,8 +59,11 @@ pub(super) fn load(db: &Connection, id: &str) -> Result<Bundle> {
         return Err(MISMATCH);
     }
     let receipt: Value = serde_json::from_str(body).map_err(|_| MISMATCH)?;
-    let mut refs = references(db, id)?;
-    refs.retain(|r| r["kind"] != "turn_receipt");
+    let refs = files
+        .iter()
+        .filter(|(k, _, _)| k != "turn_receipt")
+        .map(|(k, _, h)| json!({"id":id,"kind":k,"sha256":h}))
+        .collect();
     if receipt["turn_id"] != id || receipt["artifacts"] != Value::Array(refs) {
         return Err(MISMATCH);
     }

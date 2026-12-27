@@ -221,6 +221,7 @@ function mountWorkspace(next) {
   drafts = memory?.drafts ?? new Map();
   sent = memory?.sent ?? new Map();
   retry = memory?.retry ?? null;
+  historySession=null;
   editorId = closing = selectedTurn = reviewedTurn = null;
   draft.value = $("query").value = "";
   workspaceButton.title = next?.folder || switcher.title;

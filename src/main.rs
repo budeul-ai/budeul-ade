@@ -9,6 +9,8 @@ mod execution;
 mod integrations;
 mod launcher;
 mod lease;
+#[cfg(feature = "query-metrics")]
+mod metrics;
 mod operation;
 mod protocol;
 mod review;
