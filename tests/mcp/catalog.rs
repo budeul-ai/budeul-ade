@@ -215,3 +215,43 @@ async fn profile_must_be_trusted_and_client_revocation_still_works_after_removal
     );
     assert!(!h.work("launches").exists());
 }
+
+#[tokio::test]
+async fn private_routing_never_inherits_an_unrelated_personal_model() {
+    let h = Host::configured(|cfg| {
+        cfg.as_object_mut().unwrap().remove("lease_file");
+        cfg["access"] = json!("local");
+        cfg["model_discovery"] = json!(true);
+        cfg["claude_settings"] = json!(true);
+        let state = PathBuf::from(cfg["state_dir"].as_str().unwrap());
+        let env = state.with_file_name("provider.json");
+        private(
+            &env,
+            &json!({"ANTHROPIC_BASE_URL":"https://private.invalid","ANTHROPIC_MODEL":"private-route-CANARY"}),
+        );
+        cfg["model_env_file"] = json!(env);
+        let prefs = state.with_file_name("settings.json");
+        private(
+            &prefs,
+            &json!({"model":"claude-fable-5-2[1m]","effortLevel":"xhigh","permissions":{"defaultMode":"plan"}}),
+        );
+        cfg["claude_settings_file"] = json!(prefs);
+    });
+    let worker = h
+        .client_with_token(true, access::issue(&h, "worker", "worker", None))
+        .await;
+    let caps = call(&worker, "workspace_capabilities", json!({})).await;
+    let catalog = &caps["execution"]["model_catalog"];
+    assert_eq!(catalog["available"], false);
+    assert_eq!(catalog["preference_unavailable"], false);
+    let defaults = &caps["execution"]["defaults"];
+    assert!(defaults["model"].is_null() && defaults["effort"].is_null());
+    assert_eq!(defaults["permission_mode"], "dontAsk");
+    assert!(!caps.to_string().contains("private"));
+    assert!(!h.root.path().join("data/probe-count").exists());
+    let sid = open(&worker, "s").await;
+    start(&worker, &sid, "opts", "inspect-options").await;
+    let done = finish(&worker, &sid, "opts").await;
+    let args: Value = serde_json::from_str(done["answer"].as_str().unwrap()).unwrap();
+    assert!(args[0].is_null() && args[1].is_null());
+}

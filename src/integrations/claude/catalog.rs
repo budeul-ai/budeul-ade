@@ -461,7 +461,14 @@ impl Cache {
         let env = base.model_env()?;
         let launcher = base.launcher.as_ref().ok_or(Error::LauncherMissing)?;
         drop(launcher.verified(&base.claude_path)?);
-        let prefs = base.preferences()?;
+        let first_party = env.is_empty() || (env.len() == 1 && env.contains_key(SETUP_TOKEN));
+        // Never let the OS user's preferences constrain an unrelated route or
+        // a fixed operator catalog. These can have their own Model and Effort.
+        let prefs = if first_party && base.execution.models.is_empty() {
+            base.preferences()?
+        } else {
+            Preferences::default()
+        };
         let key = digest(
             serde_json::to_vec(&(
                 &env,
@@ -481,7 +488,6 @@ impl Cache {
             return Ok(entry.runtime.clone());
         }
         let mut runtime = (**base).clone();
-        let first_party = env.is_empty() || (env.len() == 1 && env.contains_key(SETUP_TOKEN));
         let catalog = if first_party {
             query(base, &env, &prefs)?
         } else {

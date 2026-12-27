@@ -375,10 +375,12 @@ def check_personal_catalog(browser,root):
         assert page.locator("#runEffort option").all_text_contents()==["xhigh","low","max"]
         assert not page.locator("#runMode option[value=auto]").count()
         page.select_option("#runModel","sonnet")
+        page.locator("#runMode option[value=auto]").wait_for(state="attached")
         assert page.locator("#runEffort option").all_text_contents()==["medium","low"]
         page.select_option("#runModel","future")
         assert page.locator("#runEffort").is_disabled()
         page.select_option("#runModel","")
+        page.locator("#runMode option[value=auto]").wait_for(state="detached")
         page.click("#executionSettings")
         page.locator("#cfgMode option[value=manual]").wait_for(state="attached")
         assert page.locator("#cfgEffort option").all_text_contents()==["xhigh · Default","low","xhigh","max"]
