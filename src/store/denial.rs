@@ -20,15 +20,15 @@ pub(super) fn resume(db: &Connection, args: Cancel) -> Result<Value> {
     let (consumed,closed,provider):(bool,bool,String)=db.query_row(
         "SELECT d.consumed,s.closed,s.claude_id FROM denied_sessions d JOIN sessions s ON d.session_id=s.id
          WHERE d.session_id=?1 AND d.turn_id=?2",key,
-        |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().db()?.ok_or("session_not_resumable")?;
+        |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().db()?.ok_or(crate::Error::SessionNotResumable)?;
     if consumed {
         return Ok(session(&args.session_id, closed));
     }
     if quarantined(db)? {
-        return Err("workspace_quarantined");
+        return Err(crate::Error::WorkspaceQuarantined);
     }
     if !closed || Uuid::parse_str(&provider).is_err() {
-        return Err("session_not_resumable");
+        return Err(crate::Error::SessionNotResumable);
     }
     let receipt = export::load(db, &args.turn_id)?.receipt;
     if receipt["session_id"] != args.session_id
@@ -36,7 +36,7 @@ pub(super) fn resume(db: &Connection, args: Cancel) -> Result<Value> {
         || receipt["status"] != "failed"
         || receipt["cli_exit_code"] != 0
     {
-        return Err("session_not_resumable");
+        return Err(crate::Error::SessionNotResumable);
     }
     let n = db
         .execute(
@@ -46,7 +46,7 @@ pub(super) fn resume(db: &Connection, args: Cancel) -> Result<Value> {
         )
         .db()?;
     if n != 1 {
-        return Err("session_not_resumable");
+        return Err(crate::Error::SessionNotResumable);
     }
     db.execute(
         "UPDATE denied_sessions SET consumed=1 WHERE session_id=?1 AND turn_id=?2",

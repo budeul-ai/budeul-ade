@@ -143,14 +143,14 @@ impl Store {
             .optional()
             .db()?
             .filter(|v| digest(v) == tag)
-            .ok_or("followup_not_found")
+            .ok_or(crate::Error::FollowupNotFound)
     }
 }
 
 fn replace(dir: &Path, name: &str, body: &str) -> Result<()> {
     let tmp = dir.join(Uuid::new_v4().to_string());
     evidence::write_file(&tmp, body)?;
-    fs::rename(tmp, dir.join(name)).map_err(|_| "dashboard_write_failed")
+    fs::rename(tmp, dir.join(name)).map_err(|_| crate::Error::DashboardWriteFailed)
 }
 
 pub fn write(cfg: &Config, out: &Path, watch: bool, metadata_only: bool) -> Result<()> {

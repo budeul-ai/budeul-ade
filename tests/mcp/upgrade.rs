@@ -23,6 +23,8 @@ async fn relaunch_preserves_identifiers_receipts_and_request_outcomes() {
         let path = host.root.path().join("data/sessions.sqlite3");
         let provider = {
             let db = rusqlite::Connection::open(&path).unwrap();
+            db.execute_batch("DROP TABLE preview_digests; DROP TABLE denied_sessions;")
+                .unwrap();
             if !with_profiles {
                 db.execute_batch("DROP TABLE approvals; DROP TABLE followup_settings; DROP TABLE turn_settings; DROP TABLE settings_updates; DROP TABLE session_settings;").unwrap();
             }
@@ -72,4 +74,41 @@ fn newer_schema_is_rejected_without_rewrite() {
             .unwrap(),
         2000
     );
+}
+
+#[test]
+fn a_mismatched_assignment_rolls_back_every_schema_change() {
+    let mut host = Host::new();
+    host.stop();
+    let db = rusqlite::Connection::open(host.root.path().join("data/sessions.sqlite3")).unwrap();
+    db.execute_batch(
+        "UPDATE assignment SET binding='a-different-working-tree';
+         DROP TABLE workspace_updates;
+         DROP TABLE preview_digests;
+         PRAGMA user_version=2;",
+    )
+    .unwrap();
+    let before = db
+        .query_row("PRAGMA schema_version", [], |r| r.get::<_, i64>(0))
+        .unwrap();
+    let result = Command::new(BIN)
+        .args(["serve", "--config"])
+        .arg(host.config())
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("workspace_replaced"));
+    assert_eq!(
+        db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        db.query_row("PRAGMA schema_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        before
+    );
+    assert_eq!(db.query_row(
+        "SELECT count(*) FROM sqlite_schema WHERE name IN ('workspace_updates','preview_digests')", [],
+        |r| r.get::<_,i64>(0)).unwrap(),0);
 }

@@ -13,7 +13,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-const BAD: &str = "untrusted_launcher_path";
+const BAD: crate::Error = crate::Error::UntrustedLauncherPath;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Launcher {
@@ -58,7 +58,7 @@ fn open(path: &Path) -> Result<(File, Launcher)> {
         || meta.mode() & 0o6022 != 0
         || meta.mode() & 0o111 == 0
     {
-        return Err("unsafe_launcher_permissions");
+        return Err(crate::Error::UnsafeLauncherPermissions);
     }
     Ok((
         file,
@@ -80,7 +80,7 @@ impl Launcher {
     pub fn verified(&self, path: &Path) -> Result<(File, PathBuf)> {
         let (file, identity) = open(path)?;
         if *self != identity {
-            return Err("launcher_changed");
+            return Err(crate::Error::LauncherChanged);
         }
         #[cfg(target_os = "linux")]
         let executable = {

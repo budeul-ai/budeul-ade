@@ -139,7 +139,7 @@ impl Config {
             &self.model_env_file,
         ))
         .map(crate::config::digest)
-        .map_err(|_| "invalid_execution_policy")
+        .map_err(|_| crate::Error::InvalidExecutionPolicy)
     }
 
     /// Evaluate each candidate against the same unresolved options as a real
@@ -211,13 +211,13 @@ impl Config {
                         .all(|c| c.is_ascii_alphanumeric() || b"-._:/[]".contains(&c))
             })
         {
-            return Err("invalid_execution_policy");
+            return Err(crate::Error::InvalidExecutionPolicy);
         }
         self.validate_extensions()?;
         self.resolve(None, &ExecutionOverrides::default())?;
         for key in p.profiles.keys() {
             if !label(key) {
-                return Err("invalid_profile");
+                return Err(crate::Error::InvalidProfile);
             }
             self.resolve(Some(key), &ExecutionOverrides::default())?;
         }
@@ -245,18 +245,22 @@ impl Config {
     ) -> Result<ResolvedExecution> {
         let p = &self.execution;
         if self.preferences_invalid {
-            return Err("workspace_settings_invalid");
+            return Err(crate::Error::WorkspaceSettingsInvalid);
         }
         let mut base = p.defaults.clone();
         if let Some(name) = profile {
-            base = base.overlay(p.profiles.get(name).ok_or("profile_unavailable")?);
+            base = base.overlay(
+                p.profiles
+                    .get(name)
+                    .ok_or(crate::Error::ProfileUnavailable)?,
+            );
         }
         let mut o = base.overlay(requested);
         if o.model
             .as_ref()
             .is_some_and(|name| !p.models.contains_key(name))
         {
-            return Err("model_unavailable");
+            return Err(crate::Error::ModelUnavailable);
         }
         let mode =
             *o.permission_mode
@@ -272,7 +276,7 @@ impl Config {
             || (read
                 && (o.read_only == Some(false) || matches!(mode, Mode::AcceptEdits | Mode::Manual)))
         {
-            return Err("permission_mode_unavailable");
+            return Err(crate::Error::PermissionModeUnavailable);
         }
         let max = *o.max_turns.get_or_insert(p.max_turns);
         let timeout = *o.timeout_seconds.get_or_insert(self.timeout_seconds);
@@ -282,7 +286,7 @@ impl Config {
             || o.max_budget_usd
                 .is_some_and(|x| !valid_budget(x) || p.max_budget_usd.is_some_and(|cap| x > cap))
         {
-            return Err("execution_limit_exceeded");
+            return Err(crate::Error::ExecutionLimitExceeded);
         }
         let plan = ResolvedExecution {
             permission_mode: mode,

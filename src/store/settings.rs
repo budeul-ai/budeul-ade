@@ -51,7 +51,7 @@ pub(super) fn open(
             .optional()
             .db()?;
         if original.unwrap_or(Choice::default().fingerprint()?) != choice.fingerprint()? {
-            return Err("request_conflict");
+            return Err(crate::Error::RequestConflict);
         }
     } else {
         cfg.resolve(choice.profile.as_deref(), &choice.options)?;
@@ -84,7 +84,7 @@ pub(super) fn configure(db: &Connection, cfg: &Config, a: Settings) -> Result<Va
         })
         .optional()
         .db()?
-        .ok_or("session_not_found")?;
+        .ok_or(crate::Error::SessionNotFound)?;
     if let (Some(choice), Some(expected), Some(key)) =
         (a.settings, a.expected_revision, a.request_id)
     {
@@ -99,18 +99,18 @@ pub(super) fn configure(db: &Connection, cfg: &Config, a: Settings) -> Result<Va
             .db()?;
         if let Some((prior, result)) = old {
             if prior != hash {
-                return Err("request_conflict");
+                return Err(crate::Error::RequestConflict);
             }
             return serde_json::from_str(&result).map_err(|_| STORAGE);
         }
         if closed {
-            return Err("session_closed");
+            return Err(crate::Error::SessionClosed);
         }
         if super::quarantined(db)? {
-            return Err("workspace_quarantined");
+            return Err(crate::Error::WorkspaceQuarantined);
         }
         if current(db, sid)?.0 != expected {
-            return Err("settings_changed");
+            return Err(crate::Error::SettingsChanged);
         }
         cfg.resolve(choice.profile.as_deref(), &choice.options)?;
         db.execute("INSERT INTO session_settings VALUES(?1,?2,1,?3) ON CONFLICT(session_id) DO UPDATE SET revision=revision+1,choice=excluded.choice",
@@ -155,7 +155,7 @@ pub(super) fn replay(db: &Connection, turn: &str, choice: &Choice) -> Result<()>
         .optional()
         .db()?;
     if prior.unwrap_or(Choice::default().fingerprint()?) != choice.fingerprint()? {
-        return Err("request_conflict");
+        return Err(crate::Error::RequestConflict);
     }
     Ok(())
 }
@@ -187,7 +187,7 @@ pub(super) fn public_turn(record: &str) -> Result<Value> {
 impl super::Store {
     pub fn options(&self, id: &str, cfg: &Config) -> Result<ResolvedExecution> {
         if !matches_policy(&self.0, cfg, id)? {
-            return Err("execution_policy_changed");
+            return Err(crate::Error::ExecutionPolicyChanged);
         }
         let value = turn(&self.0, id)?.ok_or(STORAGE)?;
         serde_json::from_value(value["options"].clone()).map_err(|_| STORAGE)

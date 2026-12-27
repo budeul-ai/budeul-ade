@@ -222,6 +222,6 @@ pub fn position(a: &Read, prefix: &str) -> Result<usize> {
             .strip_prefix(prefix)
             .and_then(|s| s.parse::<usize>().ok())
             .filter(|v| *v <= i64::MAX as usize)
-            .ok_or("invalid_cursor"),
+            .ok_or(crate::Error::InvalidCursor),
     }
 }

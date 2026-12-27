@@ -218,7 +218,9 @@ fn read_details(
         let t = &mut sessions[d.session]["turns"][d.index];
         let mut content = match assemble(row, t, &d.id) {
             Ok(value) => value,
-            Err("artifact_mismatch" | "receipt_unavailable") => json!({"unverified":true}),
+            Err(crate::Error::ArtifactMismatch | crate::Error::ReceiptUnavailable) => {
+                json!({"unverified":true})
+            }
             Err(code) => return Err(code),
         };
         if after > 0 {
@@ -263,7 +265,7 @@ fn assemble(row: &rusqlite::Row<'_>, turn: &Value, id: &str) -> Result<Value> {
         if json!(answer.as_ref().map(digest)) != bundle.receipt["answer_sha256"]
             || bundle.receipt["status"] != turn["status"]
         {
-            return Err("artifact_mismatch");
+            return Err(crate::Error::ArtifactMismatch);
         }
         content["answer"] = json!(answer);
         content["model"] = bundle.receipt["model"].clone();

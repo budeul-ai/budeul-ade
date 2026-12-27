@@ -17,7 +17,7 @@ fn valid_prompt(prompt: &str) -> bool {
     !prompt.trim().is_empty() && !prompt.contains('\0') && prompt.len() <= MAX_PROMPT
 }
 
-const INVALID: &str = "invalid_arguments";
+const INVALID: crate::Error = crate::Error::InvalidArguments;
 
 fn parse<T: DeserializeOwned>(args: Value) -> Result<T> {
     serde_json::from_value(args).map_err(|_| INVALID)
@@ -41,7 +41,7 @@ impl Action {
             "turn_cancel" => Self::Cancel(parse(args)?),
             "session_resume" => Self::Resume(parse(args)?),
             "session_close" => Self::Close(parse(args)?),
-            _ => return Err("unknown_tool"),
+            _ => return Err(crate::Error::UnknownTool),
         };
         let valid = match &action {
             Self::Capabilities(_) => true,
@@ -274,5 +274,54 @@ mod tests {
             )
             .is_ok()
         );
+    }
+}
+
+#[cfg(test)]
+mod contract {
+    use super::*;
+    use std::collections::HashSet;
+    #[test]
+    fn discovery_and_channel_allowlists_agree() {
+        let mut names = HashSet::new();
+        for tool in tools() {
+            let name = tool.name.as_ref();
+            assert!(names.insert(name), "duplicate {name}");
+            assert!(!matches!(
+                Action::parse(name, serde_json::json!({})),
+                Err(crate::Error::UnknownTool)
+            ));
+            assert_eq!(
+                crate::channels::operator(name),
+                !matches!(name, "check_start" | "session_list"),
+                "{name}"
+            );
+        }
+        let allowed: HashSet<_> = crate::channels::OPERATOR.iter().copied().collect();
+        assert_eq!(allowed.len(), crate::channels::OPERATOR.len());
+        for name in allowed {
+            assert!(
+                names.contains(name) || matches!(name, "state" | "withdraw"),
+                "{name}"
+            );
+        }
+        for private in [
+            "identity",
+            "state",
+            "withdraw",
+            "serve",
+            "lease",
+            "__supervise",
+        ] {
+            assert!(matches!(
+                Action::parse(private, serde_json::json!({})),
+                Err(crate::Error::UnknownTool)
+            ));
+            assert!(!names.contains(private));
+            assert_eq!(
+                crate::channels::operator(private),
+                matches!(private, "state" | "withdraw")
+            );
+        }
     }
 }

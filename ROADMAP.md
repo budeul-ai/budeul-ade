@@ -17,7 +17,7 @@ Their order reflects current priorities and can change with user feedback.
 An MCP client can open a conversation, submit an instruction, disconnect,
 look up the original turn, and send a follow-up in the same session. The
 [protocol guide](docs/protocol.md) lists the supported tools. The
-[architecture guide](docs/architecture.md) describes current ownership and proposed boundaries.
+[architecture guide](docs/architecture.md) describes execution, recovery and operator reads.
 
 | Tool | Current behavior |
 | --- | --- |
@@ -75,8 +75,9 @@ checkout and reproduce the passing result.
 
 Let operators choose a coding agent while preserving the session workflow.
 
-- Separate Claude Code invocation, resume behavior, and output parsing from
-  shared execution and storage.
+Claude Code invocation, resume behavior and output parsing now live in the
+[Claude integration](src/integrations/claude/mod.rs).
+
 - Evaluate Codex CLI and OpenCode as additional integrations. Use a second
   implementation to identify which behaviors belong in a common interface.
 - Advertise supported capabilities such as resume, cancellation, and live

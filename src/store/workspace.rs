@@ -38,13 +38,13 @@ fn apply<'a>(cfg: &'a Config, settings: Preferences) -> Result<Cow<'a, Config>> 
             || !BUILTINS.contains(&name.as_str())
             || policy.models.insert(name.clone(), name).is_some()
         {
-            return Err("model_unavailable");
+            return Err(crate::Error::ModelUnavailable);
         }
     }
     policy.defaults = policy.defaults.clone().overlay(&settings.defaults);
     for (name, options) in settings.profiles {
         if !label(&name) || policy.profiles.insert(name, options).is_some() {
-            return Err("invalid_profile");
+            return Err(crate::Error::InvalidProfile);
         }
     }
     runtime.validate_policy()?;
@@ -95,11 +95,11 @@ pub(super) fn configure(
         ));
     };
     if !grant.can_manage() {
-        return Err("workspace_settings_forbidden");
+        return Err(crate::Error::WorkspaceSettingsForbidden);
     }
     let body = serde_json::to_string(&settings).map_err(|_| STORAGE)?;
     if body.len() > 16384 {
-        return Err("settings_too_large");
+        return Err(crate::Error::SettingsTooLarge);
     }
     let hash = digest(format!("{expected}:{body}"));
     let prior: Option<(String, String)> = db
@@ -112,15 +112,15 @@ pub(super) fn configure(
         .db()?;
     if let Some((old, result)) = prior {
         if old != hash {
-            return Err("request_conflict");
+            return Err(crate::Error::RequestConflict);
         }
         return serde_json::from_str(&result).map_err(|_| STORAGE);
     }
     if expected != revision {
-        return Err("settings_changed");
+        return Err(crate::Error::SettingsChanged);
     }
     if super::quarantined(db)? {
-        return Err("workspace_quarantined");
+        return Err(crate::Error::WorkspaceQuarantined);
     }
     if db
         .query_row(
@@ -130,7 +130,7 @@ pub(super) fn configure(
         )
         .db()?
     {
-        return Err("workspace_busy");
+        return Err(crate::Error::WorkspaceBusy);
     }
     let applied = apply(cfg, settings.clone())?;
     let result = summary(cfg, revision + 1, &settings, grant, Ok(applied));

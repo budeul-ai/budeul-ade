@@ -23,19 +23,19 @@ pub fn read(reader: impl Read, send: SyncSender<Result<Value>>) {
             Ok(0) => return,
             Ok(len) => len as u64,
             Err(_) => {
-                let _ = send.send(Err("output_interrupted"));
+                let _ = send.send(Err(crate::Error::OutputInterrupted));
                 return;
             }
         };
         total += length;
         if length > LINE || total > TOTAL {
-            let _ = send.send(Err("output_limit"));
+            let _ = send.send(Err(crate::Error::OutputLimit));
             return;
         }
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        let parsed = serde_json::from_slice(&line).map_err(|_| "invalid_cli_output");
+        let parsed = serde_json::from_slice(&line).map_err(|_| crate::Error::InvalidCliOutput);
         if send.send(parsed).is_err() {
             return;
         }
@@ -62,19 +62,23 @@ impl Transcript {
         record: Value,
         filter: &Filter,
     ) -> Result<Option<(&'static str, String)>> {
-        let kind = record["type"].as_str().ok_or("invalid_cli_output")?;
+        let kind = record["type"]
+            .as_str()
+            .ok_or(crate::Error::InvalidCliOutput)?;
         if kind == "result" || (kind == "system" && record["subtype"] == "init") {
-            let id = record["session_id"].as_str().ok_or("session_unconfirmed")?;
+            let id = record["session_id"]
+                .as_str()
+                .ok_or(crate::Error::SessionUnconfirmed)?;
             if Uuid::parse_str(id).is_err() || self.expected.as_deref().is_some_and(|old| old != id)
             {
-                return Err("session_mismatch");
+                return Err(crate::Error::SessionMismatch);
             }
             self.expected = Some(id.to_owned());
         }
         match kind {
             "result" => {
                 if self.result.is_some() {
-                    return Err("ambiguous_result");
+                    return Err(crate::Error::AmbiguousResult);
                 }
                 self.result = Some(record);
             }
@@ -120,7 +124,7 @@ impl Transcript {
 
     pub fn finish(self, status: ExitStatus) -> Outcome {
         let Some(result) = self.result else {
-            return Outcome::error("unknown", "result_missing");
+            return Outcome::error("unknown", crate::Error::ResultMissing);
         };
         let denied = result["permission_denials"]
             .as_array()
@@ -130,16 +134,16 @@ impl Transcript {
                 .as_str()
                 .is_some_and(|s| s.starts_with("error"))
         {
-            Outcome::error("failed", "cli_error")
+            Outcome::error("failed", crate::Error::CliFailure)
         } else if !status.success() || result["subtype"] != "success" || result["is_error"] != false
         {
-            Outcome::error("unknown", "inconsistent_exit")
+            Outcome::error("unknown", crate::Error::InconsistentExit)
         } else if denied {
             // The CLI emitted a consistent terminal record with the exact
             // conversation ID. Keep the failure visible. No answer or replay.
             Outcome {
                 claude_id: self.expected,
-                ..Outcome::error("failed", "permission_denied")
+                ..Outcome::error("failed", crate::Error::PermissionDenied)
             }
         } else if let Some(text) = result["result"]
             .as_str()
@@ -151,7 +155,7 @@ impl Transcript {
                 ..Outcome::success()
             }
         } else {
-            Outcome::error("unknown", "invalid_answer")
+            Outcome::error("unknown", crate::Error::InvalidAnswer)
         };
         outcome.exit_code = status.code();
         outcome.cost_usd = result["total_cost_usd"]

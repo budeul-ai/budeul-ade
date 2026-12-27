@@ -21,10 +21,10 @@ fn spool(cfg: &Config, parent: &str) -> PathBuf {
 
 pub(super) fn call(db: &Connection, cfg: &Config, grant: &Grant, a: Followup) -> Result<Value> {
     if a.action == Delivery::Immediate {
-        return Err("live_input_unsupported");
+        return Err(crate::Error::LiveInputUnsupported);
     }
     if !cfg.allow_followups {
-        return Err("queue_disabled");
+        return Err(crate::Error::QueueDisabled);
     }
     let choice = crate::command::Choice {
         profile: a.profile,
@@ -40,7 +40,7 @@ pub(super) fn call(db: &Connection, cfg: &Config, grant: &Grant, a: Followup) ->
     };
     if let Some((parent, hash, status, next)) = prior {
         if parent != a.turn_id || a.prompt.as_ref().is_some_and(|v| digest(v) != hash) {
-            return Err("request_conflict");
+            return Err(crate::Error::RequestConflict);
         }
         if a.action == Delivery::Queue {
             let prior: Option<String> = db
@@ -54,7 +54,7 @@ pub(super) fn call(db: &Connection, cfg: &Config, grant: &Grant, a: Followup) ->
             if prior.unwrap_or(crate::command::Choice::default().fingerprint()?)
                 != choice.fingerprint()?
             {
-                return Err("request_conflict");
+                return Err(crate::Error::RequestConflict);
             }
         }
         if a.action != Delivery::Withdraw || status != "pending" {
@@ -68,7 +68,7 @@ pub(super) fn call(db: &Connection, cfg: &Config, grant: &Grant, a: Followup) ->
         let _ = fs::remove_file(spool(cfg, &parent));
         return Ok(reply("withdrawn", None));
     }
-    let prompt = a.prompt.ok_or("followup_not_found")?;
+    let prompt = a.prompt.ok_or(crate::Error::FollowupNotFound)?;
     let running: bool = db
         .query_row(
             "SELECT status='running' FROM turns WHERE id=?1 AND session_id=?2",
@@ -77,12 +77,12 @@ pub(super) fn call(db: &Connection, cfg: &Config, grant: &Grant, a: Followup) ->
         )
         .optional()
         .db()?
-        .ok_or("turn_not_found")?;
+        .ok_or(crate::Error::TurnNotFound)?;
     if super::check_target(db, &a.turn_id)?.is_some() {
-        return Err("followup_not_supported");
+        return Err(crate::Error::FollowupNotSupported);
     }
     if !running {
-        return Err("turn_not_running");
+        return Err(crate::Error::TurnNotRunning);
     }
     if db
         .query_row(
@@ -92,7 +92,7 @@ pub(super) fn call(db: &Connection, cfg: &Config, grant: &Grant, a: Followup) ->
         )
         .db()?
     {
-        return Err("request_conflict");
+        return Err(crate::Error::RequestConflict);
     }
     if db
         .query_row(
@@ -102,11 +102,11 @@ pub(super) fn call(db: &Connection, cfg: &Config, grant: &Grant, a: Followup) ->
         )
         .db()?
     {
-        return Err("followup_pending");
+        return Err(crate::Error::FollowupPending);
     }
     // Replays, status and withdrawal above stay available after a policy change.
     if !super::settings::matches_policy(db, cfg, &a.turn_id)? {
-        return Err("execution_policy_changed");
+        return Err(crate::Error::ExecutionPolicyChanged);
     }
     db.execute(
         "INSERT INTO followups(session_id,parent_id,request_id,prompt_hash,status)

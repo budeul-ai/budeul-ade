@@ -1,9 +1,11 @@
 //! Budeul ADE. The listener can be replaced while its independent turn supervisor runs.
 mod application;
+mod channels;
 mod checks;
 mod command;
 mod config;
 mod desktop_approval;
+mod error;
 mod evidence;
 mod execution;
 mod integrations;
@@ -20,7 +22,8 @@ mod store;
 
 use std::{env, path::Path, process::ExitCode};
 
-type Result<T> = std::result::Result<T, &'static str>;
+use error::Error;
+type Result<T> = std::result::Result<T, Error>;
 
 fn main() -> ExitCode {
     nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o077));
@@ -91,9 +94,9 @@ fn start() -> Result<()> {
             let cfg = config::Config::inspect(Path::new(path))?;
             store::export::range(
                 &cfg,
-                first.to_str().ok_or("invalid_turn")?,
-                last.to_str().ok_or("invalid_turn")?,
-                digest.to_str().ok_or("invalid_digest")?,
+                first.to_str().ok_or(crate::Error::InvalidTurn)?,
+                last.to_str().ok_or(crate::Error::InvalidTurn)?,
+                digest.to_str().ok_or(crate::Error::InvalidDigest)?,
                 Path::new(dir),
             )
         }
@@ -101,7 +104,7 @@ fn start() -> Result<()> {
             if cmd == "receipt" && flag == "--config" && turn == "--turn" =>
         {
             let cfg = config::Config::inspect(Path::new(path))?;
-            store::export::single(&cfg, id.to_str().ok_or("invalid_turn")?, None)
+            store::export::single(&cfg, id.to_str().ok_or(crate::Error::InvalidTurn)?, None)
         }
         [cmd, flag, path, turn, id, out, dir]
             if cmd == "export" && flag == "--config" && turn == "--turn" && out == "--out" =>
@@ -109,7 +112,7 @@ fn start() -> Result<()> {
             let cfg = config::Config::inspect(Path::new(path))?;
             store::export::single(
                 &cfg,
-                id.to_str().ok_or("invalid_turn")?,
+                id.to_str().ok_or(crate::Error::InvalidTurn)?,
                 Some(Path::new(dir)),
             )
         }
@@ -128,13 +131,13 @@ fn start() -> Result<()> {
                         && pipe == "--desktop-pipe"
                         && flag == "--approved-profile" =>
                 {
-                    approval = Some(expected.to_str().ok_or("profile_changed")?);
+                    approval = Some(expected.to_str().ok_or(crate::Error::ProfileChanged)?);
                     server::Interface::Desktop
                 }
                 [option, dir] if cmd == "serve" && option == "--ui" => {
                     server::Interface::Browser(Path::new(dir))
                 }
-                _ => return Err("invalid_options"),
+                _ => return Err(crate::Error::InvalidOptions),
             };
             let cfg = config::Config::load_approved(Path::new(path), approval)?;
             if cmd == "check" {
@@ -148,9 +151,9 @@ fn start() -> Result<()> {
                 .max_blocking_threads(8)
                 .enable_all()
                 .build()
-                .map_err(|_| "runtime_init_failed")?
+                .map_err(|_| crate::Error::RuntimeInitFailed)?
                 .block_on(server::serve(cfg, interface))
         }
-        _ => Err("use budeul-ade --help for commands"),
+        _ => Err(Error::Usage),
     }
 }

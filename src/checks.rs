@@ -6,7 +6,7 @@ use std::{
     process::{Command, Stdio},
 };
 const BWRAP: &str = "/usr/bin/bwrap";
-pub const DISABLED: &str = "check_isolation_unavailable";
+pub const DISABLED: crate::Error = crate::Error::CheckIsolationUnavailable;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Checks {
@@ -27,7 +27,7 @@ impl Checks {
             || !self.root.is_absolute()
             || !self.root.canonicalize().is_ok_and(|v| v == self.root)
         {
-            return Err("invalid_check_configuration");
+            return Err(crate::Error::InvalidCheckConfiguration);
         }
         for path in [
             cfg.workspace.as_path(),
@@ -42,12 +42,12 @@ impl Checks {
         {
             let path = path.canonicalize().map_err(|_| DISABLED)?;
             if path.starts_with(&self.root) || self.root.starts_with(path) {
-                return Err("overlapping_directories");
+                return Err(crate::Error::OverlappingDirectories);
             }
         }
         for name in &self.targets {
             if !crate::config::valid_test_name(name) {
-                return Err("invalid_test_command");
+                return Err(crate::Error::InvalidTestCommand);
             }
             Launcher::pin(&self.root.join("usr/local/bin").join(name))?;
         }

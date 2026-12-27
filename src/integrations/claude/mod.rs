@@ -67,8 +67,12 @@ impl ResolvedExecution {
             .arg("--max-turns")
             .arg(self.max_turns.to_string());
         if let Some(model) = &self.model {
-            cmd.arg("--model")
-                .arg(cfg.execution.models.get(model).ok_or("model_unavailable")?);
+            cmd.arg("--model").arg(
+                cfg.execution
+                    .models
+                    .get(model)
+                    .ok_or(crate::Error::ModelUnavailable)?,
+            );
         }
         if let Some(e) = self.effort {
             cmd.arg("--effort").arg(match e {
@@ -105,14 +109,14 @@ fn home(cfg: &Config, session: &str, resume: bool) -> Result<PathBuf> {
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&path)
-            .map_err(|_| "home_create_failed")?;
+            .map_err(|_| crate::Error::HomeCreateFailed)?;
     }
-    let meta = fs::symlink_metadata(&path).map_err(|_| "session_home_missing")?;
+    let meta = fs::symlink_metadata(&path).map_err(|_| crate::Error::SessionHomeMissing)?;
     if !meta.is_dir()
         || meta.mode() & 0o077 != 0
         || meta.uid() != nix::unistd::Uid::effective().as_raw()
     {
-        return Err("invalid_session_home");
+        return Err(crate::Error::InvalidSessionHome);
     }
     Ok(path)
 }
@@ -191,7 +195,7 @@ pub(crate) fn spawn_cli(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let child = cmd.spawn().map_err(|_| "cli_unavailable");
+    let child = cmd.spawn().map_err(|_| crate::Error::CliUnavailable);
     drop(file);
     Ok((child?, inputs))
 }
@@ -274,7 +278,7 @@ impl SessionIo {
     pub fn finish(mut self, status: ExitStatus) -> Outcome {
         self.pipe.take();
         if !matches!(self.submitted.join(), Ok(Ok(()))) {
-            return Outcome::error("unknown", "input_interrupted");
+            return Outcome::error("unknown", crate::Error::InputInterrupted);
         }
         self.output.finish(status)
     }

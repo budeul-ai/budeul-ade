@@ -1,0 +1,211 @@
+//! Only explicitly mapped, stable codes cross a transport boundary. Never
+//! return provider diagnostics, OS error strings or request data to a client.
+macro_rules! wire_errors {
+    ($($variant:ident => $code:literal),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+        pub enum Error {
+            $(#[serde(rename = $code)] $variant),+
+        }
+        impl Error {
+            pub const fn code(self) -> &'static str {
+                match self { $(Self::$variant => $code),+ }
+            }
+        }
+        #[cfg(test)]
+        #[test]
+        fn all_wire_codes_are_unique_and_match_serialization() {
+            let mut codes = std::collections::BTreeSet::new();
+            for error in [$(Error::$variant),+] {
+                assert!(codes.insert(error.code()));
+                assert_eq!(serde_json::json!(error), error.code());
+            }
+        }
+    }
+}
+
+wire_errors! {
+    Usage => "use budeul-ade --help for commands",
+    AmbiguousResult => "ambiguous_result",
+    ApprovalChannelFailed => "approval_channel_failed",
+    ApprovalExpired => "approval_expired",
+    ApprovalForbidden => "approval_forbidden",
+    ApprovalInactive => "approval_inactive",
+    ApprovalNotFound => "approval_not_found",
+    ApprovalStale => "approval_stale",
+    ApprovalUnavailable => "approval_unavailable",
+    ArtifactMismatch => "artifact_mismatch",
+    BaseSnapshotMismatch => "base_snapshot_mismatch",
+    BudgetTooSmall => "budget_too_small",
+    Cancelled => "cancelled",
+    CannotCreatePrivateExport => "cannot_create_private_export",
+    CannotOpenPrivateFile => "cannot_open_private_file",
+    CheckIsolationUnavailable => "check_isolation_unavailable",
+    CheckLogFailed => "check_log_failed",
+    CheckLogLimit => "check_log_limit",
+    CheckRunnerFailed => "check_runner_failed",
+    CheckSnapshotUnavailable => "check_snapshot_unavailable",
+    ChecksDisabled => "checks_disabled",
+    ChildAlreadyReaped => "child_already_reaped",
+    ChildNotOwned => "child_not_owned",
+    CliFailure => "cli_error",
+    CliUnavailable => "cli_unavailable",
+    ConfiguredFileMissing => "configured_file_missing",
+    CredentialDeliveryFailed => "credential_delivery_failed",
+    DashboardWriteFailed => "dashboard_write_failed",
+    DescendantsUnconfirmed => "descendants_unconfirmed",
+    DesktopPipeUnavailable => "desktop_pipe_unavailable",
+    DesktopReadFailure => "desktop_read_error",
+    DesktopWriteFailure => "desktop_write_error",
+    DirectoryMissing => "directory_missing",
+    EpochExhausted => "epoch_exhausted",
+    EvidenceWithheld => "evidence_withheld",
+    ExecutionLimitExceeded => "execution_limit_exceeded",
+    ExecutionPolicyChanged => "execution_policy_changed",
+    ExpectedAbsoluteDirectory => "expected_absolute_directory",
+    ExpectedAbsoluteFile => "expected_absolute_file",
+    ExtensionConflict => "extension_conflict",
+    ExtensionIo => "extension_io",
+    ExtensionUnavailable => "extension_unavailable",
+    FollowupNotFound => "followup_not_found",
+    FollowupNotSupported => "followup_not_supported",
+    FollowupPending => "followup_pending",
+    GroupStopFailed => "group_stop_failed",
+    HomeCreateFailed => "home_create_failed",
+    InconsistentExit => "inconsistent_exit",
+    InputInterrupted => "input_interrupted",
+    InterleavedSession => "interleaved_session",
+    InternalFailure => "internal_error",
+    InvalidAnswer => "invalid_answer",
+    InvalidArguments => "invalid_arguments",
+    InvalidArtifact => "invalid_artifact",
+    InvalidBaseRevision => "invalid_base_revision",
+    InvalidBinding => "invalid_binding",
+    InvalidCheckConfiguration => "invalid_check_configuration",
+    InvalidCliOutput => "invalid_cli_output",
+    InvalidControl => "invalid_control",
+    InvalidCursor => "invalid_cursor",
+    InvalidDesktopFrame => "invalid_desktop_frame",
+    InvalidDigest => "invalid_digest",
+    InvalidDirectory => "invalid_directory",
+    InvalidEvidencePaths => "invalid_evidence_paths",
+    InvalidExecutionPolicy => "invalid_execution_policy",
+    InvalidExpiry => "invalid_expiry",
+    InvalidExtension => "invalid_extension",
+    InvalidJob => "invalid_job",
+    InvalidLeaseArguments => "invalid_lease_arguments",
+    InvalidLeaseDestination => "invalid_lease_destination",
+    InvalidModelEnvironment => "invalid_model_environment",
+    InvalidModelLabel => "invalid_model_label",
+    InvalidOptions => "invalid_options",
+    InvalidPrivateFile => "invalid_private_file",
+    InvalidPrivateJson => "invalid_private_json",
+    InvalidProfile => "invalid_profile",
+    InvalidRange => "invalid_range",
+    InvalidRenewal => "invalid_renewal",
+    InvalidSessionHome => "invalid_session_home",
+    InvalidSetupTokenEnvironment => "invalid_setup_token_environment",
+    InvalidSnapshotConfig => "invalid_snapshot_config",
+    InvalidTestCommand => "invalid_test_command",
+    InvalidTurn => "invalid_turn",
+    InvalidUiDirectory => "invalid_ui_directory",
+    InvalidWorkspace => "invalid_workspace",
+    InvalidWorkspaceLabel => "invalid_workspace_label",
+    InvalidWorkspaceOrTimeout => "invalid_workspace_or_timeout",
+    IsolatedLauncherRequired => "isolated_launcher_required",
+    LauncherChanged => "launcher_changed",
+    LauncherMissing => "launcher_missing",
+    LauncherUnavailable => "launcher_unavailable",
+    LeaseChanged => "lease_changed",
+    LeaseInvalidOrExpired => "lease_invalid_or_expired",
+    LeaseOrStorageLost => "lease_or_storage_lost",
+    LeasePublishFailed => "lease_publish_failed",
+    LeaseRevoked => "lease_revoked",
+    LeaseUpdateBusy => "lease_update_busy",
+    ListenFailed => "listen_failed",
+    ListenerAlreadyRunning => "listener_already_running",
+    LiveInputUnsupported => "live_input_unsupported",
+    LoopbackListenerRequired => "loopback_listener_required",
+    ModelUnavailable => "model_unavailable",
+    OperatorDisabled => "operator_disabled",
+    OutputInterrupted => "output_interrupted",
+    OutputLimit => "output_limit",
+    OverlappingDirectories => "overlapping_directories",
+    PermissionDenied => "permission_denied",
+    PermissionModeUnavailable => "permission_mode_unavailable",
+    PreviewUnavailable => "preview_unavailable",
+    PrivateDirectoryNeedsOwnerOnlyAccess => "private_directory_needs_owner_only_access",
+    PrivateFileNeedsOwnerOnlyAccess => "private_file_needs_owner_only_access",
+    PrivateFileReadFailed => "private_file_read_failed",
+    PrivateFileTooLarge => "private_file_too_large",
+    ProcessGroupUnconfirmed => "process_group_unconfirmed",
+    ProfileChanged => "profile_changed",
+    ProfileUnavailable => "profile_unavailable",
+    ProgressStorageFailed => "progress_storage_failed",
+    QueueDisabled => "queue_disabled",
+    RangeLimit => "range_limit",
+    ReceiptUnavailable => "receipt_unavailable",
+    RequestConflict => "request_conflict",
+    ResultMissing => "result_missing",
+    ReviewerReadOnly => "reviewer_read_only",
+    RunAsAnUnprivilegedUser => "run_as_an_unprivileged_user",
+    RuntimeInitFailed => "runtime_init_failed",
+    SensitiveOutputWithheld => "sensitive_output_withheld",
+    ServeFailed => "serve_failed",
+    SessionBusy => "session_busy",
+    SessionClosed => "session_closed",
+    SessionHomeMissing => "session_home_missing",
+    SessionMismatch => "session_mismatch",
+    SessionNotFound => "session_not_found",
+    SessionNotResumable => "session_not_resumable",
+    SessionUnconfirmed => "session_unconfirmed",
+    SettingsChanged => "settings_changed",
+    SettingsOnly => "settings_only",
+    SettingsTooLarge => "settings_too_large",
+    SignalInitFailed => "signal_init_failed",
+    SnapshotMismatch => "snapshot_mismatch",
+    SnapshotUnconfigured => "snapshot_unconfigured",
+    StaleLease => "stale_lease",
+    StorageUnavailable => "storage_unavailable",
+    SupervisorUnavailable => "supervisor_unavailable",
+    TestCommandsRequireAnIsolatedLauncherWithOutOfBandAuth => "test_commands_require_an_isolated_launcher_with_out_of_band_auth",
+    TestFailed => "test_failed",
+    TimeLimit => "time_limit",
+    TurnNotFound => "turn_not_found",
+    TurnNotQueued => "turn_not_queued",
+    TurnNotRunning => "turn_not_running",
+    UiListenFailed => "ui_listen_failed",
+    UiServeFailed => "ui_serve_failed",
+    UnclosedOutput => "unclosed_output",
+    UnknownTarget => "unknown_target",
+    UnknownTool => "unknown_tool",
+    UnsafeLauncherPermissions => "unsafe_launcher_permissions",
+    UnsupportedDatabaseVersion => "unsupported_database_version",
+    UntrustedConfigurationLocation => "untrusted_configuration_location",
+    UntrustedLauncherPath => "untrusted_launcher_path",
+    WaitFailed => "wait_failed",
+    WorkspaceBusy => "workspace_busy",
+    WorkspaceQuarantined => "workspace_quarantined",
+    WorkspaceReplaced => "workspace_replaced",
+    WorkspaceSettingsForbidden => "workspace_settings_forbidden",
+    WorkspaceSettingsInvalid => "workspace_settings_invalid",
+    WorkspaceUnavailable => "workspace_unavailable",
+}
+
+impl Error {
+    // The native desktop shares the launch inspector and its small string ABI.
+    pub fn from_launch(code: &str) -> Self {
+        match code {
+            "expected_absolute_file" => Self::ExpectedAbsoluteFile,
+            "configured_file_missing" => Self::ConfiguredFileMissing,
+            "invalid_workspace" => Self::InvalidWorkspace,
+            "profile_changed" => Self::ProfileChanged,
+            _ => Self::InternalFailure,
+        }
+    }
+}
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+impl std::error::Error for Error {}

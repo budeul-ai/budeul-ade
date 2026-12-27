@@ -36,14 +36,14 @@ pub(super) async fn prepare(ade: Ade, dir: &Path) -> Result<Listener> {
     let grant = ade.cfg.lease()?.operator_grant();
     ade.db
         .lock()
-        .map_err(|_| "storage_unavailable")?
+        .map_err(|_| crate::Error::StorageUnavailable)?
         .admit(&ade.cfg, &grant)?;
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
-        .map_err(|_| "ui_listen_failed")?;
+        .map_err(|_| crate::Error::UiListenFailed)?;
     let host = listener
         .local_addr()
-        .map_err(|_| "ui_listen_failed")?
+        .map_err(|_| crate::Error::UiListenFailed)?
         .to_string();
     let ticket = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     if let Some(checks) = &ade.cfg.checks
@@ -52,7 +52,7 @@ pub(super) async fn prepare(ade: Ade, dir: &Path) -> Result<Listener> {
             .and_then(|p| p.canonicalize().ok())
             .is_some_and(|parent| parent.starts_with(&checks.root))
     {
-        return Err("invalid_ui_directory");
+        return Err(crate::Error::InvalidUiDirectory);
     }
     let folder = evidence::export_directory(&ade.cfg, dir)?;
     let launch = format!(
@@ -82,7 +82,7 @@ pub(super) async fn serve(listener: Option<Listener>) -> Result<()> {
     };
     axum::serve(listener, router)
         .await
-        .map_err(|_| "ui_serve_failed")
+        .map_err(|_| crate::Error::UiServeFailed)
 }
 
 async fn module(axum::extract::Path(name): axum::extract::Path<String>) -> Response {
@@ -172,15 +172,15 @@ async fn call(State(ui): State<Console>, request: Request) -> Response {
     let outcome =
         tokio::task::spawn_blocking(move || super::operator::dispatch(&ui.ade, &ui.grant, &bytes))
             .await
-            .unwrap_or(Err("internal_error"));
+            .unwrap_or(Err(crate::Error::InternalFailure));
     let (status, body) = match outcome {
         Ok(Some(data)) => (StatusCode::OK, data),
         Ok(None) => return StatusCode::NO_CONTENT.into_response(),
         Err(
-            "lease_changed"
-            | "lease_invalid_or_expired"
-            | "workspace_replaced"
-            | "cannot_open_private_file",
+            crate::Error::LeaseChanged
+            | crate::Error::LeaseInvalidOrExpired
+            | crate::Error::WorkspaceReplaced
+            | crate::Error::CannotOpenPrivateFile,
         ) => (
             StatusCode::UNAUTHORIZED,
             json!({"error":"lease_changed"}).to_string(),

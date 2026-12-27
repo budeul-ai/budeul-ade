@@ -17,7 +17,7 @@ pub(super) fn sessions(db: &Connection, args: List) -> Result<Value> {
             })
             .optional()
             .db()?
-            .ok_or("invalid_cursor")?,
+            .ok_or(crate::Error::InvalidCursor)?,
         None => 0,
     };
     let limit = args.limit.unwrap_or(32) as usize;
@@ -47,7 +47,7 @@ pub(super) fn turn(db: &Connection, a: Read) -> Result<TurnData> {
     let (selector, key) = match (&a.turn_id, &a.request_id) {
         (Some(id), None) => ("id", id),
         (None, Some(id)) => ("request_id", id),
-        _ => return Err("invalid_arguments"),
+        _ => return Err(crate::Error::InvalidArguments),
     };
     // Choose an indexed lookup. Only the two column literals above enter SQL.
     let sql = format!(
@@ -83,7 +83,7 @@ pub(super) fn turn(db: &Connection, a: Read) -> Result<TurnData> {
         )
         .optional()
         .db()?
-        .ok_or("turn_not_found")?;
+        .ok_or(crate::Error::TurnNotFound)?;
     let id = result["turn_id"].as_str().ok_or(STORAGE)?.to_owned();
     if matches!(a.view, Some(View::Status) | None) {
         if let Some(execution) = super::settings::turn(db, &id)? {
@@ -133,7 +133,7 @@ pub(super) fn turn(db: &Connection, a: Read) -> Result<TurnData> {
                 })
                 .db()?;
             if start as i64 > last {
-                return Err("invalid_cursor");
+                return Err(crate::Error::InvalidCursor);
             }
         }
         events

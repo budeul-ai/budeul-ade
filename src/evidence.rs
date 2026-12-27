@@ -23,27 +23,27 @@ use std::{
 const FILE_LIMIT: u64 = 64 * 1024;
 const TOTAL: usize = 512 * 1024;
 const LOG_LIMIT: usize = 24 * 1024;
-const UNSAFE: &str = "evidence_withheld";
-const OUTPUT: &str = "cannot_create_private_export";
+const UNSAFE: crate::Error = crate::Error::EvidenceWithheld;
+const OUTPUT: crate::Error = crate::Error::CannotCreatePrivateExport;
 
 pub fn validate(cfg: &Config) -> Result<()> {
     if let Some(expected) = &cfg.expected_snapshot_sha256
         && (cfg.evidence_files.is_empty() || !valid_digest(expected))
     {
-        return Err("invalid_snapshot_config");
+        return Err(crate::Error::InvalidSnapshotConfig);
     }
     if cfg.evidence_files.len() > 32
         || cfg.evidence_files.iter().collect::<BTreeSet<_>>().len() != cfg.evidence_files.len()
         || cfg.evidence_files.iter().any(|p| !allowed_path(p))
     {
-        return Err("invalid_evidence_paths");
+        return Err(crate::Error::InvalidEvidencePaths);
     }
     if cfg
         .base_revision
         .as_ref()
         .is_some_and(|v| !matches!(v.len(), 40 | 64) || !v.bytes().all(|b| b.is_ascii_hexdigit()))
     {
-        return Err("invalid_base_revision");
+        return Err(crate::Error::InvalidBaseRevision);
     }
     Ok(())
 }
@@ -215,7 +215,7 @@ fn manifest(files: &Snapshot) -> Value {
 
 pub fn inspect_snapshot(cfg: &Config) -> Result<Value> {
     if cfg.evidence_files.is_empty() {
-        return Err("snapshot_unconfigured");
+        return Err(crate::Error::SnapshotUnconfigured);
     }
     Ok(manifest(&snapshot(
         cfg,
@@ -327,7 +327,7 @@ impl Capture {
     pub fn files(&self) -> Result<&Snapshot> {
         self.baseline
             .as_ref()
-            .map_err(|_| "check_snapshot_unavailable")
+            .map_err(|_| crate::Error::CheckSnapshotUnavailable)
     }
 
     pub fn check_log(&mut self, target: &str, bytes: &[u8]) {
@@ -436,7 +436,7 @@ pub fn write_export(
             "turn_receipt" => "receipt.json",
             "patch" => "changes.patch",
             "tests" => "tests.jsonl",
-            _ => return Err("invalid_artifact"),
+            _ => return Err(crate::Error::InvalidArtifact),
         };
         write_file(&directory.join(name), data)?;
     }

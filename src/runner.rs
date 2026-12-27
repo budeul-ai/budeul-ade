@@ -29,22 +29,26 @@ use std::{
 
 pub fn launch(cfg: Config, grant: Grant, id: String, prompt: String) -> Result<()> {
     let job = Job {
-        launcher: cfg.launcher.clone().ok_or("launcher_unavailable")?,
+        launcher: cfg
+            .launcher
+            .clone()
+            .ok_or(crate::Error::LauncherUnavailable)?,
         grant,
         id,
         cfg,
         prompt,
     };
-    let mut child = Command::new(env::current_exe().map_err(|_| "supervisor_unavailable")?)
-        .arg("__supervise")
-        .env_clear()
-        .current_dir(&job.cfg.state_dir)
-        .process_group(0)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "supervisor_unavailable")?;
+    let mut child =
+        Command::new(env::current_exe().map_err(|_| crate::Error::SupervisorUnavailable)?)
+            .arg("__supervise")
+            .env_clear()
+            .current_dir(&job.cfg.state_dir)
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| crate::Error::SupervisorUnavailable)?;
     // Close the private pipe at EOF. No prompt in argv, environment or SQLite.
     thread::Builder::new()
         .name("supervisor-reaper".into())
@@ -54,13 +58,13 @@ pub fn launch(cfg: Config, grant: Grant, id: String, prompt: String) -> Result<(
             }
             let _ = child.wait();
         })
-        .map_err(|_| "supervisor_unavailable")?;
+        .map_err(|_| crate::Error::SupervisorUnavailable)?;
     Ok(())
 }
 
 pub fn supervise() -> Result<()> {
     let input = io::stdin().lock().take(1024 * 1024);
-    let mut job: Job = serde_json::from_reader(input).map_err(|_| "invalid_job")?;
+    let mut job: Job = serde_json::from_reader(input).map_err(|_| crate::Error::InvalidJob)?;
     // Config omits the launcher for ordinary config files. Restore the
     // pinned identity delivered separately through the private job pipe.
     job.cfg.launcher = Some(job.launcher.clone());
@@ -71,7 +75,7 @@ pub fn supervise() -> Result<()> {
             break guard;
         }
         if start.elapsed() > Duration::from_secs(2) {
-            return Err("workspace_busy");
+            return Err(crate::Error::WorkspaceBusy);
         }
         thread::sleep(Duration::from_millis(10));
     };
@@ -105,7 +109,7 @@ pub fn supervise() -> Result<()> {
             .as_deref()
             .is_some_and(|a| !capture.filter.safe(a))
         {
-            outcome = Outcome::error("failed", "sensitive_output_withheld");
+            outcome = Outcome::error("failed", crate::Error::SensitiveOutputWithheld);
         }
         let mut evidence = capture.finish(cfg, outcome.status != "unknown");
         // Isolated checks cannot edit the source. A concurrent outside edit
@@ -136,7 +140,7 @@ fn run(
     if db.should_stop(&job.cfg, &job.id) != Ok(false)
         || !job.cfg.lease().is_ok_and(|lease| lease.permits(&job.grant))
     {
-        return Outcome::error("failed", "lease_changed");
+        return Outcome::error("failed", crate::Error::LeaseChanged);
     }
     let options = match db.options(&job.id, &job.cfg) {
         Ok(o) => o,
@@ -155,13 +159,13 @@ fn run(
     let mut quiet_after_exit = None;
     loop {
         if Instant::now() >= deadline {
-            return group.stop("failed", "time_limit");
+            return group.stop("failed", crate::Error::TimeLimit);
         }
         if Instant::now() >= next_check {
             match db.should_stop(&job.cfg, &job.id) {
                 Ok(false) => (),
-                Ok(true) => return group.stop("cancelled", "cancelled"),
-                Err(_) => return group.stop("failed", "lease_or_storage_lost"),
+                Ok(true) => return group.stop("cancelled", crate::Error::Cancelled),
+                Err(_) => return group.stop("failed", crate::Error::LeaseOrStorageLost),
             }
             if let Err(error) = io.flush(job, db) {
                 return group.stop("failed", error);
@@ -172,7 +176,7 @@ fn run(
             // A grandchild can inherit stdout indefinitely. Observe the leader
             // even before EOF and remove remaining members of its process group.
             if group.sweep_on_exit().is_err() {
-                return group.stop("unknown", "process_group_unconfirmed");
+                return group.stop("unknown", crate::Error::ProcessGroupUnconfirmed);
             }
             match io.events.recv_timeout(Duration::from_millis(40)) {
                 Ok(Ok(frame)) => {
@@ -180,7 +184,7 @@ fn run(
                     match io.accept(job, db, frame, capture) {
                         Ok(Some((kind, text))) => {
                             if db.progress(&job.id, kind, &text).is_err() {
-                                return group.stop("unknown", "progress_storage_failed");
+                                return group.stop("unknown", crate::Error::ProgressStorageFailed);
                             }
                         }
                         Ok(None) => (),
@@ -193,7 +197,7 @@ fn run(
                         && quiet_after_exit.get_or_insert_with(Instant::now).elapsed()
                             > Duration::from_secs(2)
                     {
-                        return group.stop("unknown", "unclosed_output");
+                        return group.stop("unknown", crate::Error::UnclosedOutput);
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => eof = true,
@@ -205,7 +209,7 @@ fn run(
                 return io.finish(status);
             }
             Ok(None) => thread::sleep(Duration::from_millis(20)),
-            Err(_) => return Outcome::error("unknown", "process_group_unconfirmed"),
+            Err(_) => return Outcome::error("unknown", crate::Error::ProcessGroupUnconfirmed),
         }
     }
 }
@@ -233,7 +237,7 @@ impl Group {
     /// WNOWAIT pins the leader's PID until all group signals have been sent.
     fn sweep_on_exit(&mut self) -> Result<bool> {
         if self.reaped {
-            return Err("child_already_reaped");
+            return Err(crate::Error::ChildAlreadyReaped);
         }
         if self.swept {
             return Ok(true);
@@ -244,9 +248,9 @@ impl Group {
             Ok(None) | Err(rustix::io::Errno::INTR) => return Ok(false),
             Err(rustix::io::Errno::CHILD) => {
                 self.reaped = true;
-                return Err("child_not_owned");
+                return Err(crate::Error::ChildNotOwned);
             }
-            Err(_) => return Err("wait_failed"),
+            Err(_) => return Err(crate::Error::WaitFailed),
             Ok(Some(_)) => (),
         }
         match killpg(self.pid, Signal::SIGKILL) {
@@ -256,7 +260,7 @@ impl Group {
                 self.swept = true;
                 Ok(true)
             }
-            Err(_) => Err("group_stop_failed"),
+            Err(_) => Err(crate::Error::GroupStopFailed),
         }
     }
 
@@ -264,7 +268,7 @@ impl Group {
         if !self.sweep_on_exit()? {
             return Ok(None);
         }
-        let status = self.child.wait().map_err(|_| "wait_failed")?;
+        let status = self.child.wait().map_err(|_| crate::Error::WaitFailed)?;
         self.reaped = true;
         // A zero-signal existence probe is conservative if an unrelated PID
         // happens to reuse the number. Never send a terminating signal now.
@@ -274,12 +278,12 @@ impl Group {
             }
             thread::sleep(Duration::from_millis(25));
         }
-        Err("descendants_unconfirmed")
+        Err(crate::Error::DescendantsUnconfirmed)
     }
 
-    fn stop(&mut self, status: &'static str, reason: &'static str) -> Outcome {
+    fn stop(&mut self, status: &'static str, reason: crate::Error) -> Outcome {
         if self.reaped {
-            return Outcome::error("unknown", "child_not_owned");
+            return Outcome::error("unknown", crate::Error::ChildNotOwned);
         }
         let _ = killpg(self.pid, Signal::SIGTERM);
         thread::sleep(Duration::from_millis(250));
@@ -291,7 +295,7 @@ impl Group {
                 Err(_) => break,
             }
         }
-        Outcome::error("unknown", "process_group_unconfirmed")
+        Outcome::error("unknown", crate::Error::ProcessGroupUnconfirmed)
     }
 }
 impl Drop for Group {

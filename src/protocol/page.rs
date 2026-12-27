@@ -5,7 +5,7 @@ use crate::{
 };
 use rmcp::model::CallToolResult;
 use serde_json::{Value, json};
-const SMALL: &str = "budget_too_small";
+const SMALL: crate::Error = crate::Error::BudgetTooSmall;
 fn encoded_size(value: &Value) -> usize {
     serde_json::to_vec(&CallToolResult::structured(value.clone())).map_or(usize::MAX, |v| v.len())
 }
@@ -19,13 +19,13 @@ fn answer_page(
 ) -> Result<Value> {
     let Some(text) = answer else {
         if start != 0 {
-            return Err("invalid_cursor");
+            return Err(crate::Error::InvalidCursor);
         }
         result["has_more"] = json!(false);
         return Ok(result);
     };
     if !text.is_char_boundary(start) {
-        return Err("invalid_cursor");
+        return Err(crate::Error::InvalidCursor);
     }
     // Reserve the largest possible cursor. Each input byte occurs in structured
     // JSON and in an escaped JSON string. Count both in one pass, then verify

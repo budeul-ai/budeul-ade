@@ -1,6 +1,6 @@
 //! Shared by the native picker and bundled daemon. A confirmation is valid
 //! only for the file bytes and the same resolved working tree and executable.
-use crate::Result;
+type Result<T> = std::result::Result<T, &'static str>;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
