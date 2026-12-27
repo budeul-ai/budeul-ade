@@ -142,8 +142,31 @@ against the reference by content hash. Measured bytes are compact JSON responses
 on the local desktop pipe without a trailing newline. The unchanged value is
 four bytes (`null`). Times include pipe transfer, excluding client JSON parsing.
 
-Use full output for bulk work. Selecting all 50 histories one at a time repeats
+Use a single operator request for bulk work. Selecting all 50 histories one at a time repeats
 the summary. The benchmark reports the cost of that traversal separately.
 It also times approvals and cancellations issued two milliseconds after starting
 a refresh. Each latency sample ends at the MCP reply. Process termination and
 remote network delays are outside this local diagnostic.
+
+### Selected histories
+
+The private operator `state` command accepts
+`{"format":"histories","session_ids":["<first>","<second>"]}`. One WAL
+snapshot covers up to 50 sessions, in request order, with each session's
+latest 20 turns and its total `turnCount`. The existing 8 MiB output budget
+and evidence checks apply. An `output_truncated` result means a smaller
+selection is needed. Revisions include the ordered IDs. For complete,
+paginated metadata or short final answers over MCP, use
+[`session_history`](protocol.md#batched-history).
+
+Build the baseline in a checkout of `24c94f6` and the candidate in the
+current checkout with `cargo build --locked --release --features query-metrics`.
+Use a new output filename. This comparison verifies the same 1,000 turns
+through 50 baseline selection requests, one baseline full snapshot, and one
+candidate batch. The default operator report tool is for the original
+multi-operation benchmark. This mode prints its own medians and p95.
+
+```sh
+python3 scripts/benchmark-control.py --batch-history --reference /path/to/baseline/budeul-ade \
+  --rounds 3 --samples 20 --raw target/histories.jsonl
+```

@@ -190,7 +190,30 @@ pub struct Followup {
     pub prompt: Option<String>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct History {
+    /// One to fifty distinct session IDs in the current assignment.
+    #[schemars(length(min = 1, max = 50))]
+    pub session_ids: Vec<String>,
+    /// Include complete, verified answers up to 8192 bytes. Never includes prompts.
+    #[serde(default)]
+    pub include_answers: bool,
+    #[schemars(range(min = 1, max = 128))]
+    pub limit: Option<u16>,
+    pub cursor: Option<String>,
+    #[schemars(range(max = 65536))]
+    pub max_bytes: Option<u32>,
+}
+
+pub fn valid_sessions(ids: &[String]) -> bool {
+    (1..=50).contains(&ids.len())
+        && ids.iter().all(|id| crate::config::valid_id(id))
+        && ids.iter().collect::<std::collections::BTreeSet<_>>().len() == ids.len()
+}
+
 pub enum Action {
+    History(History),
     Approvals(PendingApprovals),
     Review(Review),
     Workspace(WorkspaceSettings),
@@ -209,9 +232,20 @@ pub enum Action {
 }
 
 pub enum Reply {
+    Page(Box<Page>),
     Value(Value),
     Turn(Box<TurnData>),
 }
+/// A bounded set of candidate rows, each paired with its continuation.
+/// The transport chooses the prefix that fits its serialized budget.
+pub struct Page {
+    pub key: &'static str,
+    pub body: Value,
+    pub rows: Vec<(Value, String)>,
+    pub more: bool,
+    pub max_bytes: usize,
+}
+
 pub struct TurnData {
     pub request: Read,
     pub result: Value,

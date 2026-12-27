@@ -32,6 +32,7 @@ impl Action {
             "session_settings" => Self::Settings(parse(args)?),
             "approval_respond" => Self::Decide(parse(args)?),
             "turn_followup" => Self::Followup(parse(args)?),
+            "session_history" => Self::History(parse(args)?),
             "session_list" => Self::List(parse(args)?),
             "workspace_capabilities" => Self::Capabilities(parse(args)?),
             "session_open" => Self::Open(parse(args)?),
@@ -84,6 +85,12 @@ impl Action {
                                 && a.options == ExecutionOverrides::default()
                         }
                     }
+            }
+            Self::History(a) => {
+                valid_sessions(&a.session_ids)
+                    && (1..=128).contains(&a.limit.unwrap_or(64))
+                    && a.max_bytes.is_none_or(|n| n <= 65536)
+                    && a.cursor.as_deref().is_none_or(valid_id)
             }
             Self::List(a) => {
                 (1..=64).contains(&a.limit.unwrap_or(32))
@@ -139,6 +146,7 @@ fn build_tools() -> Vec<Tool> {
             name,
             "workspace_capabilities"
                 | "session_list"
+                | "session_history"
                 | "turn_read"
                 | "approval_list"
                 | "approval_read"
@@ -207,6 +215,10 @@ fn build_tools() -> Vec<Tool> {
         spec::<PendingApprovals>(
             "approval_list",
             "List pending file approvals in this workspace. Optionally wait up to 5000 ms for a request. No diff, raw arguments or prompts.",
+        ),
+        spec::<History>(
+            "session_history",
+            "Read newest turns across 1 to 50 session_ids in this workspace. Use next_cursor with the same ordered IDs and include_answers policy. Use turn_read for large answers, evidence or progress.",
         ),
         spec::<Review>(
             "approval_read",
@@ -298,7 +310,7 @@ mod contract {
             ));
             assert_eq!(
                 crate::channels::operator(name),
-                !matches!(name, "check_start" | "session_list"),
+                !matches!(name, "check_start" | "session_list" | "session_history"),
                 "{name}"
             );
         }

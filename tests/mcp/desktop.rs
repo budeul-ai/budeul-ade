@@ -194,6 +194,29 @@ async fn focused_pages_reconstruct_history_revalidate_outputs_and_stream_new_eve
         historical["sessions"][0]["turns"],
         full["sessions"][0]["turns"]
     );
+    let mut bulk_request = json!({"format":"histories","session_ids":[b,a]});
+    let batch = pipe.call("state", bulk_request.clone());
+    assert_eq!(batch["sessions"].as_array().unwrap().len(), 2);
+    assert_eq!(batch["sessions"][0]["id"], b);
+    assert_eq!(batch["sessions"][1], historical["sessions"][0]);
+    assert_eq!(batch["output_truncated"], false);
+    bulk_request["revision"] = batch["revision"].clone();
+    assert!(pipe.call("state", bulk_request.clone()).is_null());
+    bulk_request["session_ids"] = json!([a]);
+    assert_eq!(
+        pipe.call("state", bulk_request.clone())["sessions"],
+        json!([historical["sessions"][0]])
+    );
+    bulk_request["session_ids"] = json!([a, a]);
+    assert_eq!(
+        pipe.call("state", bulk_request.clone())["error"],
+        "invalid_arguments"
+    );
+    bulk_request["session_ids"] = json!([a, "other"]);
+    assert_eq!(
+        pipe.call("state", bulk_request)["error"],
+        "session_not_found"
+    );
     let mut args =
         json!({"format":"selection","session_id":a,"revision":focused["revision"],"history":null});
     assert!(pipe.call("state", args.clone()).is_null());

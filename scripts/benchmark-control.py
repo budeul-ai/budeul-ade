@@ -119,7 +119,46 @@ def inventory(rows):
     return checked
 
 
-def scenario(command, root, workload, variant, samples, round_id, record, expected):
+def history_trial(pipe, variant, samples, log, expected, workload, round_id):
+    ids = [uid(i) for i in range(50)]
+    requests = {
+        "serial": [{"session_id": sid, "history": True} for sid in ids],
+        "full": [{}],
+        "batch": [{"format": "histories", "session_ids": ids}],
+    }[variant]
+    for attempt in range(samples + 1):
+        latest = {}
+        total = [0, 0, 0]
+        for args in requests:
+            metric, raw = pipe.state(**args)
+            total = [x + y for x, y in zip(total, metric, strict=True)]
+            if attempt == 0:
+                result = json.loads(raw)
+                rows = result["sessions"]
+                if variant == "batch":
+                    assert [s["id"] for s in rows] == ids and not result[
+                        "output_truncated"
+                    ]
+                latest.update(inventory(rows[:1] if variant == "serial" else rows))
+        if attempt:
+            log("all_turns", total)
+        else:
+            assert len(latest) == 1000
+            fingerprint = sha(json.dumps(sorted(latest.items())))
+            assert expected.setdefault(workload, fingerprint) == fingerprint
+            print(
+                "verified 1000 turns",
+                workload,
+                variant,
+                round_id,
+                fingerprint,
+                flush=True,
+            )
+
+
+def scenario(
+    command, root, workload, variant, samples, round_id, record, expected, batch=False
+):
     env = {
         k: os.environ[k]
         for k in ("PATH", "HOME", "TMPDIR", "LANG", "SHELL")
@@ -150,7 +189,7 @@ def scenario(command, root, workload, variant, samples, round_id, record, expect
         stderr=subprocess.PIPE,
         env=env,
     )
-    compact = variant == "selection"
+    compact = variant in {"selection", "serial"}
     pipe = Pipe(process, compact)
 
     def log(name, values):
@@ -176,6 +215,10 @@ def scenario(command, root, workload, variant, samples, round_id, record, expect
         db = sqlite3.connect(root / "data/sessions.sqlite3", timeout=4)
         with db:
             seed(db, workload == "long")
+        if batch:
+            history_trial(pipe, variant, samples, log, expected, workload, round_id)
+            db.close()
+            return
         _, line = pipe.state()
         loaded = json.loads(line)
         assert bool(loaded.get("format")) == compact
@@ -331,6 +374,11 @@ def main():
     parser.add_argument(
         "--samples", type=int, default=20, choices=range(1, 61), metavar="1..60"
     )
+    parser.add_argument(
+        "--batch-history",
+        action="store_true",
+        help="Compare 50 selection calls and full snapshot on 0.1.4 with the 0.1.5 histories request",
+    )
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--raw", type=Path, required=True)
     parser.add_argument(
@@ -344,7 +392,11 @@ def main():
     os.umask(0o077)
     rows = []
     expected = {}
-    variants = ["reference", "full", "selection"]
+    variants = (
+        ["serial", "full", "batch"]
+        if args.batch_history
+        else ["reference", "full", "selection"]
+    )
     with args.raw.open("x") as output:
 
         def record(row):
@@ -358,7 +410,12 @@ def main():
                 # Rotate the order each round to reduce warm-cache bias.
                 for j in range(len(variants)):
                     variant = variants[(j + r) % len(variants)]
-                    exe = args.reference if variant == "reference" else args.candidate
+                    baseline = (
+                        variant in {"serial", "full"}
+                        if args.batch_history
+                        else variant == "reference"
+                    )
+                    exe = args.reference if baseline else args.candidate
                     with tempfile.TemporaryDirectory() as tmp:
                         scenario(
                             exe.resolve(),
@@ -369,6 +426,7 @@ def main():
                             r + 1,
                             record,
                             expected,
+                            args.batch_history,
                         )
     summarize(rows)
 

@@ -26,6 +26,9 @@ use tempfile::TempDir;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
+#[path = "mcp/history.rs"]
+mod history;
+
 #[path = "mcp/support.rs"]
 mod support;
 use support::*;
@@ -81,6 +84,7 @@ async fn two_conversations_resume_by_exact_id_across_both_mcp_revisions() {
                 "workspace_settings",
                 "session_resume",
                 "approval_list",
+                "session_history",
                 "approval_read"
             ]
         );

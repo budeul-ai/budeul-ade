@@ -76,6 +76,8 @@ target/debug/budeul-ade serve --config "$HOME/ade-demo/config.json" --ui "$HOME/
 ## 세션을 확인하고 이어받기
 
 - `workspace_capabilities`로 읽기·수정 권한과 검사 대상, 후속 지시 지원 여부를 확인합니다.
+- 여러 세션의 최근 턴을 모을 때 [`session_history`](docs/protocol.md#batched-history)에 최대 50개 세션 ID를 지정합니다. 답변은 `include_answers`를 켜야 포함됩니다.
+- 사용자가 직접 승인하거나 거절할 때는 별도 권한의 [StoneTread 리뷰어](examples/stonetread/README.md#human-approval-over-mcp)를 사용합니다.
 - 제어자가 바뀌면 `session_list`에서 원래 세션과 턴을 찾습니다. 시작 응답만 유실됐다면 같은 요청 ID로 `turn_read`를 호출합니다.
 - `turn_read`의 `view`를 `status`, `events`, `answer` 중 하나로 선택하면 결과를 나눠 받습니다. 다음 페이지에는 `next_page_token`을 `page_token`으로 넘깁니다. `status`와 `events`는 최대 5초까지 기다릴 수 있습니다.
 - 운영자가 `allow_followups`를 켜면 `turn_followup`의 `queue`로 다음 지시 하나를 예약할 수 있습니다. 실행 중인 Claude Code에 즉시 전달되지는 않습니다. 원래 턴이 성공하고 예약자의 권한이 유효해야 새 턴이 시작됩니다.

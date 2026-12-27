@@ -170,3 +170,17 @@ lost replies and listener replacement, build the daemon and run
 cargo build --locked
 python3 examples/stonetread/test_human.py
 ```
+
+## Read selected sessions
+
+With the worker token in `ADE_TOKEN_FILE` and the current `ADE_PORT`,
+use the read-only StoneTread client to fetch a bounded MCP page.
+
+```sh
+examples/stonetread/target/debug/ade-stonetread --history "$FIRST_SESSION" "$SECOND_SESSION"
+```
+
+Set `ADE_INCLUDE_ANSWERS=1` to opt into short verified answers. When
+`has_more` is true set `ADE_HISTORY_CURSOR` to the returned `next_cursor`
+and repeat with the same ordered session IDs. Keep this output private.
+The example limits each result to 16,000 bytes.

@@ -39,6 +39,14 @@ fn snapshot(
             data["format"] = json!("selection");
             data["history"] = json!(args["history"] == true);
         }
+        if args["format"] == "histories" {
+            data["format"] = json!("histories");
+            data["output_truncated"] = json!(sessions.iter().any(|s| {
+                s["turns"]
+                    .as_array()
+                    .is_some_and(|turns| turns.iter().any(|turn| turn.get("output").is_none()))
+            }));
+        }
         data["execution"] = cfg.catalog();
     }
     Ok(data.to_string().replace('<', "\\u003c"))
@@ -113,6 +121,7 @@ impl Reader {
             json!([
                 args["format"],
                 args["session_id"],
+                args["session_ids"],
                 args["turn_id"],
                 args["history"],
                 args["search_index"]
