@@ -159,3 +159,85 @@ async fn desktop_can_review_a_manual_turn_from_an_mcp_controller() {
     }
     panic!("approval not displayed");
 }
+
+#[tokio::test]
+async fn focused_pages_reconstruct_history_revalidate_outputs_and_stream_new_events() {
+    let mut h = Host::new();
+    let mut pipe = Pipe::start(&mut h);
+    let c = h.client(false).await;
+    let a = open(&c, "one").await;
+    let b = open(&c, "two").await;
+    for (sid, key, prompt) in [
+        (&a, "one", "first"),
+        (&a, "two", "second"),
+        (&b, "three", "other"),
+    ] {
+        start(&c, sid, key, prompt).await;
+        assert_eq!(finish(&c, sid, key).await["status"], "succeeded");
+    }
+    let full = pipe.call("state", json!({"session_id":a}));
+    let focused = pipe.call("state", json!({"format":"selection","session_id":a}));
+    let latest = &focused["sessions"][0]["turns"][0];
+    assert_eq!(latest["output"], full["sessions"][0]["turns"][0]["output"]);
+    assert_eq!(
+        focused["sessions"][0]["configuration"],
+        full["sessions"][0]["configuration"]
+    );
+    assert!(focused["sessions"][0]["turns"][1].get("output").is_none());
+    assert!(focused["sessions"][1]["turns"][0].get("output").is_none());
+    assert_eq!(focused["sessions"][0]["turnCount"], 2);
+    let historical = pipe.call(
+        "state",
+        json!({"format":"selection","session_id":a,"history":true}),
+    );
+    assert_eq!(
+        historical["sessions"][0]["turns"],
+        full["sessions"][0]["turns"]
+    );
+    let mut args =
+        json!({"format":"selection","session_id":a,"revision":focused["revision"],"history":null});
+    assert!(pipe.call("state", args.clone()).is_null());
+    args["turn_id"] = focused["sessions"][0]["turns"][1]["id"].clone();
+    let previous = pipe.call("state", args);
+    assert_eq!(
+        previous["sessions"][0]["turns"][1]["output"]["answer"],
+        "first"
+    );
+    let cached = json!({"format":"selection","session_id":a,"known_turn_id":latest["id"],"output_digest":latest["outputDigest"]});
+    let reuse = pipe.call("state", cached.clone());
+    assert_eq!(reuse["sessions"][0]["turns"][0]["outputUnchanged"], true);
+    let db = rusqlite::Connection::open(h.root.path().join("data/sessions.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE turns SET answer='altered' WHERE id=?1",
+        [latest["id"].as_str().unwrap()],
+    )
+    .unwrap();
+    let corrupt = pipe.call("state", cached);
+    assert_eq!(
+        corrupt["sessions"][0]["turns"][0]["output"]["unverified"],
+        true
+    );
+    let turn = start(&c, &b, "wait", "dashboard-live").await;
+    h.pids().await;
+    let mut request = json!({"format":"selection","session_id":b,"known_turn_id":turn["turn_id"]});
+    let prior = pipe.call("state", request.clone());
+    let prev = &prior["sessions"][0]["turns"][0];
+    assert_eq!(prev["status"], "running");
+    request["after_seq"] = prev["events"].clone();
+    db.execute(
+        "INSERT INTO events SELECT ?1,max(seq)+1,'assistant','next' FROM events WHERE turn_id=?1",
+        [turn["turn_id"].as_str().unwrap()],
+    )
+    .unwrap();
+    let delta = pipe.call("state", request.clone());
+    let out = &delta["sessions"][0]["turns"][0]["output"];
+    assert_eq!(out["afterSeq"], prev["events"]);
+    assert_eq!(out["progress"], json!([{"kind":"assistant","text":"next"}]));
+    fs::write(h.work("release"), "ok").unwrap();
+    let done = finish(&c, &b, "wait").await;
+    let terminal = pipe.call("state", request);
+    assert_eq!(
+        terminal["sessions"][0]["turns"][0]["output"]["answer"],
+        done["answer"]
+    );
+}

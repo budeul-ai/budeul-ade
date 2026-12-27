@@ -273,6 +273,7 @@ function turnHistory() {
 }
 function outputNotice(t) {
   if (data.metadataOnly) return "This view contains metadata only.";
+  if (!t.output && data.format==="selection" && !t.requestTag) return "Loading turn…";
   if (!t.output) return "Output falls outside this view’s size limit. Read the turn through MCP.";
   if (t.output.unverified) return "Receipt or artifact verification failed. Output is hidden.";
   return "";
@@ -451,12 +452,16 @@ function chooseTurn(number) {
   selectedTurn = next === session.turns[0] ? null : next.id;
   tab = "output";
   render();
+  if(interactive)void refresh(true);
 }
 function menu(show) {
   if (narrow.matches) document.body.classList.toggle("menu", show);
   else document.body.classList.toggle("hide-sidebar", !show);
 }
-$("query").oninput = sessionList;
+$("query").oninput = () => {
+  sessionList();
+  if (interactive && data?.format==="selection" && !locked) void refresh(true);
+};
 $("turnSelect").onchange = (e) => chooseTurn(e.target.value);
 if (!navigator.platform.includes("Mac")) $("shortcut").textContent = "Ctrl K";
 document.onkeydown = (e) => {

@@ -66,11 +66,14 @@ pub(super) fn open(
 
 pub(super) fn info(db: &Connection, cfg: &Config, sid: &str) -> Result<Value> {
     let (revision, choice) = current(db, sid)?;
+    Ok(describe(cfg, sid, revision, choice))
+}
+pub(super) fn describe(cfg: &Config, sid: &str, revision: i64, choice: Choice) -> Value {
     let mut summary = cfg.preview(choice.profile.as_deref(), &choice.options);
     summary["session_id"] = json!(sid);
     summary["revision"] = json!(revision);
     summary["settings"] = json!(choice);
-    Ok(summary)
+    summary
 }
 
 pub(super) fn configure(db: &Connection, cfg: &Config, a: Settings) -> Result<Value> {
@@ -170,16 +173,15 @@ pub(super) fn turn(db: &Connection, id: &str) -> Result<Option<Value>> {
         )
         .optional()
         .db()?;
-    record
-        .map(|s| {
-            let mut result: Value = serde_json::from_str(&s).map_err(|_| STORAGE)?;
-            result
-                .as_object_mut()
-                .ok_or(STORAGE)?
-                .remove("policy_revision");
-            Ok(result)
-        })
-        .transpose()
+    record.as_deref().map(public_turn).transpose()
+}
+pub(super) fn public_turn(record: &str) -> Result<Value> {
+    let mut result: Value = serde_json::from_str(record).map_err(|_| STORAGE)?;
+    result
+        .as_object_mut()
+        .ok_or(STORAGE)?
+        .remove("policy_revision");
+    Ok(result)
 }
 
 impl super::Store {

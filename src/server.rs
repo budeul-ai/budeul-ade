@@ -45,6 +45,7 @@ struct Ade {
     cfg: Arc<Config>,
     settings_key: Option<Arc<crate::lease::SettingsKey>>,
     db: Arc<Mutex<Store>>,
+    snapshots: Option<Arc<Mutex<store::dashboard::Reader>>>,
     slots: Arc<Semaphore>,
     readers: Arc<Semaphore>,
 }
@@ -271,7 +272,13 @@ pub async fn serve(cfg: Config, interface: Interface<'_>) -> Result<()> {
         }
         _ => None,
     };
+    let snapshots = if matches!(interface, Interface::Headless(_)) {
+        None
+    } else {
+        Some(Arc::new(Mutex::new(store::dashboard::Reader::open(&cfg)?)))
+    };
     let service = Ade {
+        snapshots,
         settings_key,
         cfg: Arc::new(cfg),
         db: Arc::new(Mutex::new(db)),

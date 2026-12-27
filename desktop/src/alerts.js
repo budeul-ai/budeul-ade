@@ -35,7 +35,7 @@ function setupReviewAlerts() {
         await openConnection("recent",item.key);
         if(connection?.instance!==item.instance) return;
         const {owner,active}=currentJob();
-        if(owner && active?.approval){selectConversation(owner.id);render();}
+        if(owner && active?.approval){selectConversation(owner.id);render();void refresh(true);}
       };
       alerts.append(button);
     }
