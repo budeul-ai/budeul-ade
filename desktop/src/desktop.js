@@ -1,9 +1,17 @@
+import {startOperator} from "./control.js";
+import {setupApproval} from "./approval.js";
+import {setupReviewAlerts} from "./alerts.js";
 // Bundled Tauri content only. File pickers, the child process and all
 // credentials belong to Rust. Never run HTML or JS from a selected project.
 let connection = null;
 let connecting = false;
 let pollingStarted = false;
-const invoke = window.__TAURI__.core.invoke;
+const invoke=window.__TAURI__.core.invoke;
+const host={request:desktopRequest,showConnection};
+const controller=startOperator(host);
+const {view,runtime}=controller;
+const context={current:()=>connection,busy:()=>connecting};
+const {approvalSheet,approvalChannel}=setupApproval({$:view.$,icon:view.icon,invoke,busy:context.busy,showError});
 const workspaceErrors = {
   no_connection: "",
   dismissed: "요청이 만료되었거나 취소되었습니다.",
@@ -55,12 +63,12 @@ picker.innerHTML = `
     </form>
   </section>
   <div class="add-sources"><h3>작업 공간 추가</h3>
-  <button data-source="folder">${icon("folder",20)}<span><b>프로젝트 폴더 열기</b>
-    <small>폴더와 모델 환경 JSON을 선택하고 로컬에서 시작합니다.</small></span>${icon("right")}</button>
-  <button data-source="local">${icon("terminal",20)}<span><b>로컬 설정 열기</b>
-    <small>이미 준비한 config.json으로 포함된 ADE 데몬을 시작합니다.</small></span>${icon("right")}</button>
-  <button data-source="attach">${icon("activity",20)}<span><b>실행 중인 ADE 연결</b>
-    <small>같은 컴퓨터에서 생성한 비공개 open.html을 선택합니다.</small></span>${icon("right")}</button>
+  <button data-source="folder">${view.icon("folder",20)}<span><b>프로젝트 폴더 열기</b>
+    <small>폴더와 모델 환경 JSON을 선택하고 로컬에서 시작합니다.</small></span>${view.icon("right")}</button>
+  <button data-source="local">${view.icon("terminal",20)}<span><b>로컬 설정 열기</b>
+    <small>이미 준비한 config.json으로 포함된 ADE 데몬을 시작합니다.</small></span>${view.icon("right")}</button>
+  <button data-source="attach">${view.icon("activity",20)}<span><b>실행 중인 ADE 연결</b>
+    <small>같은 컴퓨터에서 생성한 비공개 open.html을 선택합니다.</small></span>${view.icon("right")}</button>
   </div>
   <p class="connect-error" role="alert" hidden></p>
   <div class="connect-bottom"><span>인증 정보는 앱의 화면으로 전달되지 않습니다.</span>
@@ -70,27 +78,27 @@ const switcher = document.createElement("button");
 switcher.id="desktopWorkspace";
 switcher.title="작업 공간 연결 (⌘ O)";
 switcher.setAttribute("aria-label","작업 공간 연결");
-switcher.innerHTML=icon("folder",17)+"<span>작업 공간 연결</span><kbd>⌘ O</kbd>";
-$("railInfo").before(switcher);
+switcher.innerHTML=view.icon("folder",17)+"<span>작업 공간 연결</span><kbd>⌘ O</kbd>";
+view.$("railInfo").before(switcher);
 const crumb = document.querySelector(".crumb");
 crumb.querySelector("span[data-icon=folder]").hidden=true;
 const workspaceButton=document.createElement("button");
 workspaceButton.id="chooseWorkspace";
 workspaceButton.title=switcher.title;
 workspaceButton.setAttribute("aria-label",switcher.title);
-workspaceButton.append(crumb.querySelector("span[data-icon=folder]"),$("workspace"));
+workspaceButton.append(crumb.querySelector("span[data-icon=folder]"),view.$("workspace"));
 workspaceButton.firstChild.hidden=false;
 crumb.prepend(workspaceButton);
 document.querySelector("header .spacer").setAttribute("data-tauri-drag-region","");
 document.querySelector(".brand").setAttribute("data-tauri-drag-region","");
-$("newSession").disabled=true;
-$("newSession").insertAdjacentHTML("beforeend","<kbd>⌘ N</kbd>");
+view.$("newSession").disabled=true;
+view.$("newSession").insertAdjacentHTML("beforeend","<kbd>⌘ N</kbd>");
 let selectionSequence = 0;
-window.desktopSelection = sessionId => {
-  if (!connection || expired) return;
+host.remember = sessionId => {
+  if (!connection || runtime.view.expired) return;
   const id = connection.id;
   invoke("remember_selection", {id, sessionId, sequence: ++selectionSequence}).catch(() => {
-    if (connection?.id === id) toast("마지막 세션을 저장하지 못했습니다.");
+    if (connection?.id === id) view.toast("마지막 세션을 저장하지 못했습니다.");
   });
 };
 
@@ -110,18 +118,18 @@ let listVersion = 0;
 let editing = null;
 function editRecent(item) {
   editing = item;
-  $("editWorkspace").hidden = !item;
-  $("recentList").hidden = !!item;
+  view.$("editWorkspace").hidden = !item;
+  view.$("recentList").hidden = !!item;
   if (!item) return;
-  $("forgetWorkspace").hidden = !!item.instance;
-  $("disconnectWorkspace").hidden = !item.instance;
-  $("disconnectWorkspace").textContent = "연결 끊기";
-  $("workspaceNote").textContent = !item.instance
+  view.$("forgetWorkspace").hidden = !!item.instance;
+  view.$("disconnectWorkspace").hidden = !item.instance;
+  view.$("disconnectWorkspace").textContent = "연결 끊기";
+  view.$("workspaceNote").textContent = !item.instance
     ? "목록에서 제거해도 작업 파일과 대화는 유지됩니다."
     : item.attached ? "연결을 끊어도 외부 데몬은 계속 실행됩니다."
     : "연결을 끊으면 이 작업 공간의 MCP 주소가 종료됩니다. 실행 중인 턴은 계속될 수 있습니다.";
-  $("workspaceAlias").value = item.name;
-  $("workspaceAlias").select();
+  view.$("workspaceAlias").value = item.name;
+  view.$("workspaceAlias").select();
 }
 async function updateRecent(alias) {
   if (!editing || connecting) return;
@@ -131,11 +139,11 @@ async function updateRecent(alias) {
     await showRecent();
   } catch (error) {showError(String(error));}
 }
-$("backToRecent").onclick = () => editRecent(null);
-$("forgetWorkspace").onclick = () => updateRecent(null);
-$("editWorkspace").onsubmit = event => {
+view.$("backToRecent").onclick = () => editRecent(null);
+view.$("forgetWorkspace").onclick = () => updateRecent(null);
+view.$("editWorkspace").onsubmit = event => {
   event.preventDefault();
-  updateRecent($("workspaceAlias").value);
+  updateRecent(view.$("workspaceAlias").value);
 };
 
 async function showRecent() {
@@ -143,20 +151,20 @@ async function showRecent() {
   try {
     const entries = await invoke("workspaces");
     if (version !== listVersion || connecting) return;
-    $("recentList").replaceChildren();
-    $("recentSection").hidden = !entries.length;
+    view.$("recentList").replaceChildren();
+    view.$("recentSection").hidden = !entries.length;
     for (const item of entries) {
       const active = item.key === connection?.key;
       const row = document.createElement("div");
       row.className = "recent-entry";
       const open = document.createElement("button");
       open.setAttribute("aria-current",String(active));
-      open.innerHTML = icon(item.attached ? "activity" : "folder", 16) +
+      open.innerHTML = view.icon(item.attached ? "activity" : "folder", 16) +
         '<span><b class="clip"></b><small></small></span>';
       open.querySelector("b").textContent = item.name;
       const kind = item.attached ? "외부 연결" : "앱 관리";
       const problem = issueLabels[workspaceIssues.get(item.key)];
-      const status = problem || (active ? (online ? "연결됨" : "연결 끊김") : item.instance ? "열어 둠" : "미연결");
+      const status = problem || (active ? (runtime.view.online ? "연결됨" : "연결 끊김") : item.instance ? "열어 둠" : "미연결");
       row.classList.toggle("attention", !!problem);
       const access = item.editable == null || problem ? null : item.editable ? "편집" : "읽기 전용";
       open.querySelector("small").textContent = [kind, access, status].filter(Boolean).join(" · ");
@@ -166,31 +174,31 @@ async function showRecent() {
         endpoint.textContent = item.mcp;
         open.querySelector("span").append(endpoint);
       }
-      if (active && online && !problem) open.insertAdjacentHTML("beforeend",icon("done"));
+      if (active && runtime.view.online && !problem) open.insertAdjacentHTML("beforeend",view.icon("done"));
       open.dataset.reviewKey=item.key;
-      window.decorateReview?.(open,item);
+      alerts.decorate(open,item);
       open.onclick = () => openConnection("recent", item.key);
       const edit = document.createElement("button");
       edit.setAttribute("aria-label",item.name + " 관리");
-      edit.innerHTML = icon("edit",15);
+      edit.innerHTML = view.icon("edit",15);
       edit.onclick = () => editRecent(item);
       row.append(open,edit);
-      $("recentList").append(row);
+      view.$("recentList").append(row);
     }
   } catch(error) {showError(String(error));}
 }
 
 function showConnection(){
-  if (locked || connecting) return;
-  $("currentEndpoint").textContent=connection?.mcp ? "MCP  "+connection.mcp :
-    connection && !expired ? "기존 로컬 ADE 세션에 연결되어 있습니다." : "시작할 방법을 선택하세요.";
-  $("dismissConnect").hidden=!connection;
+  if (runtime.view.locked || connecting) return;
+  view.$("currentEndpoint").textContent=connection?.mcp ? "MCP  "+connection.mcp :
+    connection && !runtime.view.expired ? "기존 로컬 ADE 세션에 연결되어 있습니다." : "시작할 방법을 선택하세요.";
+  view.$("dismissConnect").hidden=!connection;
   editRecent(null);
   showRecent();
   if (!picker.open) picker.showModal();
 }
 picker.oncancel=e=>{if(!connection||connecting)e.preventDefault();};
-$("dismissConnect").onclick=()=>picker.close();
+view.$("dismissConnect").onclick=()=>picker.close();
 switcher.onclick=workspaceButton.onclick=showConnection;
 function showError(code) {
   const status=picker.querySelector(".connect-error");
@@ -198,61 +206,25 @@ function showError(code) {
   status.hidden=!status.textContent;
 }
 // Drafts and uncertain operations never cross an instance or survive app exit.
-const workspaceMemory = new Map();
+
 let offlineAttempts = 0, retryAt = 0;
-window.desktopReady = () => !!connection && !connecting && performance.now() >= retryAt;
+host.ready = () => !!connection && !connecting && performance.now() >= retryAt;
 function mountWorkspace(next) {
-  $("executionDialog").close();
-  editingSettings=null;
-  window.clearReviewAlerts?.();
-  ++serial;
-  polling = false;
-  if (connection && !expired) {
-    rememberDraft();
-    workspaceMemory.set(connection.instance,{drafts, sent, retry, runChoices,
-      models:data.execution?.models, defaultModel:data.execution?.defaults?.model});
-  }
-  if (next?.replaced) workspaceMemory.delete(next.replaced);
-  connection = next;
-  offlineAttempts = retryAt = 0;
-  if (next) workspaceIssues.delete(next.key);
-  const memory = next && workspaceMemory.get(next.instance);
-  runChoices = memory?.runChoices ?? new Map();
-  drafts = memory?.drafts ?? new Map();
-  sent = memory?.sent ?? new Map();
-  retry = memory?.retry ?? null;
-  historySession=null;
-  editorId = closing = selectedTurn = reviewedTurn = null;
-  draft.value = $("query").value = "";
-  workspaceButton.title = next?.folder || switcher.title;
-  $("notice").hidden = true;
-  folded.clear();
-  tab = "output";
-  filter = "all";
-  panel = "changes";
-  document.body.classList.remove("expanded", "mobile-review", "menu");
-  document.body.classList.add("no-review");
-  expired = false;
-  online = !!next;
-  errorMessage = "";
-  selectionSequence = 0;
-  const initial = next?.initial ?? {sessions:[], generation:"—",access:"read",at:Date.now()/1000};
-  if (next) delete next.initial;
-  selectedId = initial.sessions[0]?.id;
-  lastPulse = Date.now()/1000;
-  receive(initial);
-  if (turn?.output?.patch && !mobile.matches) {
-    document.body.classList.remove("no-review");
-    reviewedTurn = turn.id;
-  }
+  alerts.clear();
+  const previous=connection;
+  connection=next;
+  offlineAttempts=retryAt=selectionSequence=0;
+  if(next)workspaceIssues.delete(next.key);
+  workspaceButton.title=next?.folder||switcher.title;
+  controller.mount(previous,next);
 }
 
-$("disconnectWorkspace").onclick = async event => {
-  if (!editing?.instance || connecting || locked) return;
+view.$("disconnectWorkspace").onclick = async event => {
+  if (!editing?.instance || connecting || runtime.view.locked) return;
   const button = event.currentTarget;
   if (button.textContent !== "연결 끊기 확인") {
     button.textContent = "연결 끊기 확인";
-    $("workspaceNote").textContent += " 저장하지 않은 입력도 지워집니다.";
+    view.$("workspaceNote").textContent += " 저장하지 않은 입력도 지워집니다.";
     return;
   }
   const {key,instance} = editing;
@@ -260,7 +232,7 @@ $("disconnectWorkspace").onclick = async event => {
   try {
     await invoke("disconnect", {key,instance});
     if (connection?.instance === instance) mountWorkspace(null);
-    workspaceMemory.delete(instance);
+    runtime.forget(instance);
     workspaceIssues.delete(key);
     showError("no_connection");
   } catch(error) {showError(String(error));}
@@ -273,7 +245,7 @@ async function desktopRequest(name,args){
   try {
     const response=await invoke("operation",{id,name,args});
     if (id !== connection?.id) throw Error("stale_connection");
-    if(response?.error)throw Error(response.error);
+    if(response?.error && !response.turn_id)throw Error(response.error);
     if (name === "state") {
       offlineAttempts = retryAt = 0;
       workspaceIssues.delete(connection.key);
@@ -293,8 +265,8 @@ async function desktopRequest(name,args){
     if (["lease_changed","workspace_replaced","profile_changed","profile_unavailable",
          "private_file_required","launcher_changed","configured_file_missing",
          "invalid_workspace","invalid_connection","expected_absolute_file"].includes(message)) {
-      workspaceMemory.delete(connection.instance);
-      disableAccess(workspaceErrors[message]);
+      runtime.forget(connection.instance);
+      controller.disableAccess(workspaceErrors[message]);
       showError(message);
       showConnection();
     }
@@ -302,16 +274,15 @@ async function desktopRequest(name,args){
   }
 }
 async function connectWorkspace(kind, key) {
-  if (connecting || locked) throw "connection_busy";
+  if (connecting || runtime.view.locked) throw "connection_busy";
   connecting = true;
-  ++serial;
-  polling = false;
+  runtime.invalidate();
   try {
     const next = await invoke("connect", {kind, key, approval:approvalChannel()});
     mountWorkspace(next);
     if (!pollingStarted) {
       pollingStarted = true;
-      beginPolling(false);
+      controller.beginPolling(false);
     }
   } finally {
     if (approvalSheet.open) approvalSheet.close();
@@ -319,7 +290,7 @@ async function connectWorkspace(kind, key) {
   }
 }
 async function openConnection(kind, key = null) {
-  if (connecting || locked) return;
+  if (connecting || runtime.view.locked) return;
   showError("no_connection");
   picker.querySelectorAll("button").forEach(b=>b.disabled=true);
   try {
@@ -339,10 +310,10 @@ async function openConnection(kind, key = null) {
 }
 // Use the same connection checks as the workspace switcher. Session requests
 // run only after the selected listener has returned its own validated state.
-window.sessionWorkspaces = {
+host.sessionWorkspaces = {
   current: () => ({key:connection.key, folder:connection.folder, attached:connection.attached}),
   list: async () => (await invoke("workspaces")).map(item => {
-    const previous = workspaceMemory.get(item.instance);
+    const previous = runtime.lookup(item.instance);
     return {...item, models:previous?.models, defaultModel:previous?.defaultModel};
   }),
   pick: () => invoke("pick_session_folder", {id:connection.id, approval:approvalChannel()}),
@@ -356,11 +327,12 @@ window.desktopAction=command=>{
   if(document.querySelector("dialog[open]"))return;
   if(command==="workspace")showConnection();
   if(!connection)return;
-  if(command==="new")$("newSession").click();
+  if(command==="new")view.$("newSession").click();
   if(command==="review")document.querySelector('[data-action="review"]').click();
-  if(command==="search"){menu(true);$("query").select();}
+  if(command==="search"){view.menu(true);view.$("query").select();}
 };
 const themeButton=document.querySelector('[data-action="theme"]');
 if(localStorage.getItem("ade.theme")==="light")themeButton.click();
 themeButton.addEventListener("click",()=>queueMicrotask(()=>localStorage.setItem("ade.theme",document.documentElement.dataset.theme)));
+const alerts=setupReviewAlerts({switcher,workspaceButton,invoke,openConnection,context,controller});
 openConnection("resume");

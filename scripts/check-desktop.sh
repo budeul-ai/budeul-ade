@@ -10,6 +10,9 @@ if [[ -z "${ADE_TEST_BINARY:-}" ]]; then
 fi
 python3 scripts/workspace.py init "$tmp/qa" "$PWD/fixtures/claude.py" --ephemeral-port
 export ADE_TEST_CONFIG="$tmp/qa/config.json"
+if command -v node >/dev/null && node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'; then
+  node --test scripts/test-state.mjs
+fi
 cargo fmt --manifest-path desktop/Cargo.toml -- --check
 cargo clippy --manifest-path desktop/Cargo.toml --all-targets --locked -- -D warnings
 cargo test --manifest-path desktop/Cargo.toml --locked -- --include-ignored

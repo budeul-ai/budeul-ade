@@ -65,7 +65,10 @@
       <span class="spacer"></span><button type="button" id="cancelSettings" aria-label="Close settings">✕</button>
     </header>
     <div class="settings-body">
-      <label class="setting-key">Profile<select id="cfgProfile"></select></label>
+      <div class="profile-heading"><label for="cfgProfile">Profile</label>
+        <button type="button" id="openWorkspacePolicy">Workspace settings <span data-icon="right"></span></button>
+      </div>
+      <select id="cfgProfile"></select>
       <div class="settings-grid">
         <label>Model<select id="cfgModel" aria-describedby="modelHint"></select></label>
         <label>Effort<select id="cfgEffort"></select></label>
@@ -91,6 +94,40 @@
     <div class="dialog-actions">
       <button id="resetSettings" type="button">Reset to defaults</button><span class="spacer"></span>
       <button class="primary" id="saveSettings">Save settings</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="workspacePolicy" aria-labelledby="policyHeading">
+  <form id="workspaceForm">
+    <header class="settings-head"><span class="settings-icon" data-icon="details"></span>
+      <div><h2 id="policyHeading">Workspace settings</h2><small id="policyTitle"></small></div>
+      <span class="spacer"></span><button type="button" id="cancelPolicy" aria-label="Close workspace settings">✕</button>
+    </header>
+    <div class="settings-body">
+      <fieldset id="workspaceFields">
+        <legend>Models</legend>
+        <div id="builtinModels"></div>
+        <p id="catalogNote"></p>
+        <label class="setting-key">Profile<select id="policyProfile"></select></label>
+        <small id="managedProfiles"></small>
+        <label id="policyNewName" class="setting-key" hidden>New profile name<input id="profileName" maxlength="40" placeholder="review"></label>
+        <div class="settings-grid">
+          <label>Model<select id="policyModel"></select></label>
+          <label>Effort<select id="policyEffort"></select></label>
+          <label>Permission mode<select id="policyMode"></select></label>
+          <label>Run budget (USD)<input id="policyBudget" type="number" step="any" min="0.000001"></label>
+          <label>Max turns<input id="policySteps" type="number" step="1" min="1"></label>
+          <label>Timeout (seconds)<input id="policyTimeout" type="number" min="1" step="1"></label>
+        </div>
+        <label class="readonly-setting"><input id="policyRead" type="checkbox">Read-only</label>
+        <p>Saved profiles apply to future runs. Sessions using a removed profile must select another one.</p>
+        <button type="button" class="negative" id="deleteProfile" hidden>Remove profile</button>
+      </fieldset>
+      <p id="policyMessage" role="status" hidden></p>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" id="clearPolicy">Reset workspace</button>
+      <span class="spacer"></span><button id="savePolicy" class="primary">Save changes</button>
     </div>
   </form>
 </dialog>

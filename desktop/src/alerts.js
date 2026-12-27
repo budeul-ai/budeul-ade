@@ -1,5 +1,6 @@
 // One request at a time. A reply belongs only to the view that requested it.
-function setupReviewAlerts() {
+export function setupReviewAlerts({switcher,workspaceButton,invoke,openConnection,context,controller}){
+  const {view,runtime}=controller;
   const alerts=document.createElement("div");
   alerts.id="workspaceApprovals";
   alerts.hidden=true;
@@ -17,7 +18,7 @@ function setupReviewAlerts() {
     if(!marker){marker=document.createElement("span");marker.className="waiting-count";button.append(marker);}
     marker.textContent=count+" pending";
   };
-  window.decorateReview=decorate;
+
   function display(items) {
     pending=items;
     const count=items.reduce((total,item)=>total+item.count,0);
@@ -27,34 +28,34 @@ function setupReviewAlerts() {
     for (const item of items){
       const button=document.createElement("button");
       button.title="Review pending approvals in "+item.name;
-      button.innerHTML=icon("shield",14)+"<span class='clip'></span><b></b>";
+      button.innerHTML=view.icon("shield",14)+"<span class='clip'></span><b></b>";
       button.querySelector("span").textContent=item.name;
       button.querySelector("b").textContent=item.count+" pending";
       button.onclick=async()=>{
-        if (locked||connecting) return;
+        if (runtime.view.locked||context.busy()) return;
         await openConnection("recent",item.key);
-        if(connection?.instance!==item.instance) return;
-        const {owner,active}=currentJob();
-        if(owner && active?.approval){selectConversation(owner.id);render();void refresh(true);}
+        if(context.current()?.instance!==item.instance) return;
+        const {owner,active}=controller.currentJob();
+        if(owner && active?.approval){controller.selectConversation(owner.id);view.render();void controller.refresh(true);}
       };
       alerts.append(button);
     }
-    for(const row of $("recentList").querySelectorAll("button[data-review-key]"))
+    for(const row of view.$("recentList").querySelectorAll("button[data-review-key]"))
       decorate(row,{key:row.dataset.reviewKey});
   }
-  window.clearReviewAlerts=()=>display([]);
+
   async function refreshReviews(){
-    const view=connection;
-    if(querying||!view||connecting||expired)return;
+    const source=context.current();
+    if(querying||!source||context.busy()||runtime.view.expired)return;
     querying=true;
     try{
-      const items=await invoke("pending_reviews",{id:view.id});
-      if(view===connection && !connecting && !expired && JSON.stringify(items)!==JSON.stringify(pending)) display(items);
+      const items=await invoke("pending_reviews",{id:source.id});
+      if(source===context.current() && !context.busy() && !runtime.view.expired && JSON.stringify(items)!==JSON.stringify(pending)) display(items);
     }catch{
-      if(view===connection) display([]);
+      if(source===context.current()) display([]);
     }finally{querying=false;}
   }
   setInterval(refreshReviews,1800);
   document.addEventListener("visibilitychange",()=>{if(!document.hidden)refreshReviews();});
+  return {clear:()=>display([]),decorate};
 }
-setupReviewAlerts();

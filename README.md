@@ -34,8 +34,7 @@ Choose an allowed **Model** for a new session. The composer overrides **Model**,
 to save a session profile, import selected fields from Claude settings, or
 choose registered extensions. For headless control see [MCP settings and one-use
 approvals](docs/protocol.md#execution-settings-and-permissions) and
-[operator policy](docs/linux.md#claude-code-execution-policy). Configure the
-model catalog before using model overrides on an existing assignment.
+[operator policy](docs/linux.md#claude-code-execution-policy). Use **Workspace settings** to enable built-in aliases on an existing workspace without an execution block. An explicit operator catalog remains authoritative.
 
 Existing workspaces can save model aliases and profiles through
 [`workspace_settings`](docs/protocol.md#workspace-profiles). For headless

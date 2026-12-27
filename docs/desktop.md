@@ -112,3 +112,24 @@ It runs the installed CLI in a disposable directory using a local model stub
 and loopback-only sandbox profile. It checks a custom agent, selected prompt
 blocks, plugin and settings hooks, and actual calls to a fixture MCP tool and a native plugin skill.
 It does not require provider credentials.
+
+## Workspace settings
+
+Open **Workspace settings** in the sidebar or in the Claude Code settings
+dialog. For a legacy workspace without an execution block, enable the desired
+built-in aliases, choose defaults and save. When the operator supplied a catalog
+the aliases are displayed as managed. Choose **+ New profile** to save a named
+set of options. Existing session IDs and the original config.json are kept.
+Use Reset workspace twice to clear custom preferences.
+
+Switching connections keeps drafts, one-turn choices and uncertain requests
+with the specific open workspace instance. Returning to a new instance never
+restores an old pending operation. A denied operation that preserves the
+conversation accepts a new instruction. For an eligible older auto-closed
+session, use **Resume session** before typing the new instruction.
+
+The desktop and loopback console share ES modules. The native adapter uses
+Tauri IPC and the console adapter uses the private same-origin HTTP endpoint.
+Static exports are still standalone files. Run `node --test scripts/test-state.mjs`
+with Node 22 or later to test state isolation and lost-response recovery.
+Neither the standalone daemon nor the operator console needs a Node build.

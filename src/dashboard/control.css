@@ -78,22 +78,22 @@ dialog input{width:100%;padding:10px 12px;margin:7px 0 0;border:1px solid var(--
 @container(max-width:530px){#composeMode{display:none}#runChoices select{max-width:102px}}
 @container(max-width:410px){#runChoices{flex-basis:100%}#runChoices label{flex:1}#runChoices select{width:100%}}
 #operator #executionSettings{padding:0;width:30px}
-#executionDialog{width:min(548px,94vw);padding:0;overflow:hidden}
-#executionForm{display:flex;flex-direction:column;max-height:88dvh}
-#executionDialog .settings-head{padding:18px 22px;gap:12px;background:var(--pane)}
-#executionDialog .settings-head>div{min-width:0}
-#settingsScope{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--mute);margin-top:3px}
+:is(#executionDialog,#workspacePolicy){width:min(548px,94vw);padding:0;overflow:hidden}
+:is(#executionForm,#workspaceForm){display:flex;flex-direction:column;max-height:88dvh}
+:is(#executionDialog,#workspacePolicy) .settings-head{padding:18px 22px;gap:12px;background:var(--pane)}
+:is(#executionDialog,#workspacePolicy) .settings-head>div{min-width:0}
+#settingsScope,#policyTitle{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--mute);margin-top:3px}
 .settings-icon{padding:10px;color:var(--accent);background:var(--tint);border-radius:10px}
 .settings-icon svg{width:19px;height:19px}
 .settings-body{padding:20px 22px 4px;overflow:auto}
 .settings-body label{font-size:12px;font-weight:540;color:var(--text)}
 .settings-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px; margin:16px 0}
 .settings-grid label,.setting-key{min-width:0;display:grid;gap:6px}
-#executionDialog select,#executionDialog input[type=number]{width:100%;min-width:0;height:36px;margin:0;padding:0 10px;border:1px solid var(--edge);border-radius:8px;background:var(--paper);color:var(--ink);font-size:13px}
-#executionDialog input[type=checkbox]{margin:0;width:15px;height:15px;accent-color:var(--active)}
+:is(#executionDialog,#workspacePolicy) select,:is(#executionDialog,#workspacePolicy) input[type=number]{width:100%;min-width:0;height:36px;margin:0;padding:0 10px;border:1px solid var(--edge);border-radius:8px;background:var(--paper);color:var(--ink);font-size:13px}
+:is(#executionDialog,#workspacePolicy) input[type=checkbox]{margin:0;width:15px;height:15px;accent-color:var(--active)}
 .readonly-setting,#extensionList label,.settings-import{display:flex;gap:9px;align-items:center}
-#executionDialog p{font-size:12px;margin:8px 0 15px;line-height:1.55}
-#executionDialog #settingsMessage{color:var(--warn)}
+:is(#executionDialog,#workspacePolicy) p{font-size:12px;margin:8px 0 15px;line-height:1.55}
+:is(#executionDialog,#workspacePolicy) #settingsMessage{color:var(--warn)}
 #settingsMessage:empty{display:none}
 #extensionsPanel{border-block:1px solid var(--line);padding:13px 1px}
 #extensionsPanel summary{font-weight:550;font-size:13px;cursor:pointer}
@@ -103,8 +103,8 @@ dialog input{width:100%;padding:10px 12px;margin:7px 0 0;border:1px solid var(--
 #extensionList small{margin-left:auto;text-align:right;flex-shrink:0}
 .settings-import{margin:12px 0}
 .settings-import button{border:1px solid var(--edge);color:var(--text)}
-#executionDialog .dialog-actions{padding:14px 18px;border-top:1px solid var(--line);margin:0;background:var(--box)}
-@media(max-width:480px){.settings-body{padding:14px 15px 0}.settings-grid{gap:11px}.settings-import{flex-wrap:wrap}#executionDialog .dialog-actions{padding:10px}}
+:is(#executionDialog,#workspacePolicy) .dialog-actions{padding:14px 18px;border-top:1px solid var(--line);margin:0;background:var(--box)}
+@media(max-width:480px){.settings-body{padding:14px 15px 0}.settings-grid{gap:11px}.settings-import{flex-wrap:wrap}:is(#executionDialog,#workspacePolicy) .dialog-actions{padding:10px}}
 
 #createDialog{width:min(462px,94vw);max-height:92dvh;overflow:auto}
 #createDialog h2{color:var(--ink);font-size:18px}
@@ -115,7 +115,7 @@ dialog input{width:100%;padding:10px 12px;margin:7px 0 0;border:1px solid var(--
 .session-location{display:flex;align-items:center;gap:8px}
 #chooseSessionFolder{gap:6px;min-height:38px;border:1px solid var(--edge);color:var(--ink)}
 #chooseSessionFolder svg{width:15px;height:15px}
-#sessionPath,#sessionModelHint,#executionDialog #modelHint{color:var(--mute);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+#sessionPath,#sessionModelHint,:is(#executionDialog,#workspacePolicy) #modelHint{color:var(--mute);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
 #sessionPath{font-family:var(--mono);font-size:11.5px}
 #sessionModelHint:empty,#modelHint:empty{display:none}
 @media(max-width:420px){.session-location{flex-wrap:wrap}}
@@ -126,3 +126,17 @@ dialog input{width:100%;padding:10px 12px;margin:7px 0 0;border:1px solid var(--
 .review-diff pre .added{background:var(--insert);color:var(--add)}
 .review-diff pre .removed{background:var(--remove);color:var(--del)}
 @media(max-height:640px){.review-diff pre{max-height:88px}}
+
+#manageWorkspace{justify-content:flex-start;margin:8px 12px;padding:7px 10px;flex:none;font-size:12.5px}
+#workspaceFields{margin:0;padding:0;border:none;min-width:0}
+#workspaceFields legend{color:var(--ink);font-size:13px;font-weight:580;padding:0}
+#builtinModels,.profile-heading{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#builtinModels{margin:11px 0 0;word-break:break-word}
+#builtinModels label{display:flex;align-items:center;gap:6px;border-radius:8px;padding:6px 11px;background:var(--soft)}
+#builtinModels label:has(input:checked){color:var(--accent);background:var(--tint)}
+#workspacePolicy #policyMessage{color:var(--warn)}
+#managedProfiles{display:block;overflow-wrap:anywhere;margin-top:6px}
+#policyNewName{margin-top:12px;gap:0}
+.profile-heading{justify-content:space-between;margin:0 0 6px}
+#openWorkspacePolicy{color:var(--accent);padding:0 4px;min-height:24px}
+#openWorkspacePolicy svg{width:12px}

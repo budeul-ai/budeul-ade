@@ -44,38 +44,41 @@ fn snapshot(
     Ok(data.to_string().replace('<', "\\u003c"))
 }
 
-pub fn page(state: &str) -> String {
+fn shell(state: &str, entry: &str) -> String {
     include_str!("../dashboard/index.html")
         .replace("<!--ADE-ICON-->", include_str!("../dashboard/ade-32.uri"))
         .replace("<!--ADE-MARK-->", include_str!("../dashboard/ade.svg"))
         .replace("/*STYLE*/", include_str!("../dashboard/style.css"))
-        .replace("/*APP*/", include_str!("../dashboard/app.js"))
+        .replace("<!--APP-ENTRY-->", entry)
         .replace("<!--STATE-->", state)
 }
 
+pub fn page(state: &str) -> String {
+    // Keep exported files self contained and free of operator commands.
+    shell(
+        state,
+        concat!(
+            r#"<script type="module">"#,
+            include_str!("../dashboard/app.js"),
+            "\ncreateView();</script>"
+        ),
+    )
+}
+
 pub fn control_page() -> String {
-    page(r#"{"control":true}"#)
-        .replace(
-            "/*CONTROLS*/",
-            concat!(
-                include_str!("../dashboard/options.js"),
-                "\n",
-                include_str!("../dashboard/session.js"),
-                "\n",
-                include_str!("../dashboard/control.js"),
-                "\n",
-                include_str!("../dashboard/settings.js")
-            ),
-        )
-        .replace("/*COMPOSER*/", include_str!("../dashboard/control.css"))
-        .replace(
-            "<!--COMPOSER-->",
-            include_str!("../dashboard/composer.html"),
-        )
-        .replace(
-            "script-src 'unsafe-inline' file:",
-            "script-src 'unsafe-inline'; connect-src 'self'",
-        )
+    shell(
+        r#"{"control":true}"#,
+        r#"<script type="module" src="/ui/browser.js"></script>"#,
+    )
+    .replace("/*COMPOSER*/", include_str!("../dashboard/control.css"))
+    .replace(
+        "<!--COMPOSER-->",
+        include_str!("../dashboard/composer.html"),
+    )
+    .replace(
+        "script-src 'unsafe-inline' file:",
+        "script-src 'self'; connect-src 'self'",
+    )
 }
 
 /// A separate WAL reader lets approvals and cancellation commit during a
