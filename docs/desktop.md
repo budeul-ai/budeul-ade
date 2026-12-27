@@ -16,11 +16,11 @@ Recent workspaces appear first. Select one to return to its last explicitly sele
 
 | Option | What happens |
 | --- | --- |
-| 프로젝트 폴더 열기 | Pick a trusted folder, choose read-only or edit access and select a private model environment JSON. The app creates a persistent local workspace and enables explicit follow-ups. |
-| 로컬 설정 열기 | Pick an existing private `config.json`. This starts the bundled daemon with the selected workspace, launcher, permissions and lease. Inspect the file before accepting. Use this path for a specific evidence allowlist, check policy or launcher. |
+| 프로젝트 폴더 열기 | Pick a trusted folder, choose Claude Code login or a private environment JSON, then confirm read-only or edit access. The app creates a persistent local workspace and enables explicit follow-ups. |
+| 로컬 설정 열기 | Pick an existing private `config.json`. This starts the bundled daemon with the selected workspace, launcher, permissions and access policy. Inspect the file before accepting. Use this path for a specific evidence allowlist, check policy or launcher. |
 | 실행 중인 ADE 연결 | Pick the owner-only `open.html` from an existing local `serve --ui` instance. The native bridge reads its loopback address and UI capability. The file is never rendered. The external listener keeps its original lifetime. |
 
-Only use trusted projects and operator-controlled configurations. Selecting a configuration can execute its configured launcher. Choose the separate [model environment](linux.md#subscription-token) outside the project. A browser bearer, a Claude user home and a model environment JSON serve different purposes. Folder setup does not copy or persist a new model secret. It allows no Bash or independent test targets. Approve evidence files explicitly through a prepared configuration before the first turn.
+Only use trusted projects and operator-controlled configurations. Selecting a configuration can execute its configured launcher. If you choose **Use JSON…**, keep the [model environment](linux.md#subscription-token) outside the project. A browser bearer, a Claude user home and a model environment JSON serve different purposes. Folder setup does not copy or persist a new model secret. It allows no Bash or independent test targets. Approve evidence files explicitly through a prepared configuration before the first turn.
 
 The app stores local bookmarks in a private `workspaces.json` under `~/Library/Application Support/ai.budeul.ade/`. It imports the v0.1.1 `connection.json` once. Each bookmark records a file reference and fingerprint, a label, the last known read or edit access, and a selection scoped to the verified assignment and operator. Prompts, answers and connection tickets stay out of this file. An older daemon without operator identity support can connect without restoring a saved selection.
 
@@ -90,7 +90,19 @@ For a single-architecture test build, pass `aarch64` or `x86_64` to the packagin
 
 ## Claude Code settings
 
-New folder workspaces offer `haiku`, `opus` and `sonnet`. Existing configurations keep the operator's [model catalog](linux.md#claude-code-execution-policy). When `execution.models` is empty, the model picker is disabled and Claude Code uses its configured default. Choosing an alias requires provider access to that model.
+New folders query your trusted CLI before offering a **Model**. Choose
+**Use Claude Code login** for the OS account already signed in to Claude Code.
+The CLI manages the account and transcripts in its real user home. Choose
+**Use JSON…** for separate session homes. Both paths read the safe subset of
+[user preferences](linux.md#personal-claude-code-profile). Neither option
+copies a credential into the app or an MCP request. Use an isolated account
+for untrusted code. Existing configurations keep the operator's catalog.
+
+**Refresh models** in Claude Code settings requests a fresh list. An empty
+list can mean the CLI is unavailable, does not support discovery or uses
+private routing. A named choice that disappears requires another explicit
+selection. The label next to the picker describes CLI resolution. Check
+the completed turn in Details for the actual reported Model.
 
 **Permission mode** and **Effort** use the CLI spellings. Only allowed modes appear. Claude Code settings that use `default` for manual approval import as `manual`.
 
@@ -101,8 +113,8 @@ the app reads these settings from the daemon. Saving during execution affects
 future requests only. The Details panel shows the recorded choices for a turn.
 An older daemon without a catalog keeps the original composer.
 
-Choose a local settings.json (up to 256 KiB) to preview its model, effortLevel
-and permissions.defaultMode when they match this workspace. The import
+Choose a local settings.json (up to 256 KiB) to preview its `model`, model-specific
+`modelSettings[id].effortLevel`, `effortLevel` and `permissions.defaultMode` when they match this workspace. The import
 ignores credentials, env, hooks, executable definitions and unsupported
 choices. Review the fields and save explicitly. Manage selected [extension
 IDs](linux.md#operator-extension-catalog) from the same dialog.

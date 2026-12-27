@@ -130,8 +130,17 @@ pub struct Config {
     pub model_env_file: Option<PathBuf>,
     #[serde(default)]
     pub model_discovery: bool,
+    #[serde(default)]
+    pub claude_login: bool,
+    #[serde(default)]
+    pub claude_settings: bool,
+    pub claude_settings_file: Option<PathBuf>,
     #[serde(skip)]
     pub model_catalog: Option<crate::integrations::claude::catalog::Catalog>,
+    /// Private snapshot of the credential source and selected CLI capabilities.
+    /// This is restored on the supervisor pipe, never an operator-supplied field.
+    #[serde(skip)]
+    pub discovery_revision: Option<String>,
     #[serde(default)]
     pub tools: Tools,
     #[serde(default)]
@@ -241,6 +250,7 @@ impl Config {
             .map_err(|_| crate::Error::InvalidPrivateJson)?
             .get("execution")
             .is_none();
+        cfg.validate_claude_profile()?;
         cfg.validate_policy()?;
         crate::evidence::validate(&cfg)?;
         Ok(cfg)

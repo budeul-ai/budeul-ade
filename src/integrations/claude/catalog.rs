@@ -1,6 +1,7 @@
 //! Only a trusted, pinned launcher is queried. No user message is sent.
 //! Project files, CLI diagnostics, account details and provider routes never
 //! enter the public projection or a persisted cache.
+use super::profile::Preferences;
 use crate::{
     Error, Result,
     config::{Config, SETUP_TOKEN, digest},
@@ -41,6 +42,8 @@ pub struct Catalog {
     pub applied_model: Option<String>,
     pub applied_effort: Option<Effort>,
     pub cli_version: Option<String>,
+    pub model_efforts: BTreeMap<String, Effort>,
+    pub preference_unavailable: bool,
 }
 
 impl Catalog {
@@ -163,10 +166,13 @@ fn decode(bytes: &[u8]) -> Option<Catalog> {
         return None;
     }
     let mut seen = BTreeSet::new();
-    let models: Vec<_> = [&list, &init]
+    // Only use initialize for versions without list_models. A narrower
+    // authoritative list must not regain choices from the fallback.
+    let models: Vec<_> = list["models"]
+        .as_array()
+        .or_else(|| init["models"].as_array())?
         .iter()
-        .filter_map(|v| v["models"].as_array())
-        .flat_map(|items| items.iter().take(128))
+        .take(128)
         .filter_map(model)
         .filter(|item| seen.insert(item.value.clone()))
         .take(32)
@@ -194,6 +200,7 @@ fn decode(bytes: &[u8]) -> Option<Catalog> {
         applied_effort: serde_json::from_value(saved["applied"]["effort"].clone()).ok(),
         cli_version: version,
         models,
+        ..Catalog::default()
     })
 }
 
@@ -248,7 +255,11 @@ fn run(mut cmd: Command) -> Option<Catalog> {
     completed.flatten()
 }
 
-fn query(cfg: &Config, env: &BTreeMap<String, String>) -> Result<Option<Catalog>> {
+fn query(
+    cfg: &Config,
+    env: &BTreeMap<String, String>,
+    prefs: &Preferences,
+) -> Result<Option<Catalog>> {
     let (guard, program) = cfg
         .launcher
         .as_ref()
@@ -261,8 +272,6 @@ fn query(cfg: &Config, env: &BTreeMap<String, String>) -> Result<Option<Catalog>
     let mut cmd = Command::new(program);
     cmd.current_dir(tmp.path())
         .env_clear()
-        .env("HOME", tmp.path())
-        .env("CLAUDE_CONFIG_DIR", tmp.path().join(".claude"))
         .env("PATH", "/usr/local/bin:/usr/bin:/bin")
         .env("SHELL", "/bin/bash")
         .env("LANG", "en_US.UTF-8")
@@ -285,12 +294,17 @@ fn query(cfg: &Config, env: &BTreeMap<String, String>) -> Result<Option<Catalog>
             "--permission-mode",
             "dontAsk",
         ]);
+    cfg.claude_home(&mut cmd, tmp.path())?;
+    let settings = prefs.cli_settings();
+    if settings != json!({}) && cfg.execution.models.is_empty() {
+        cmd.arg("--settings").arg(settings.to_string());
+    }
     let catalog = run(cmd);
     drop(guard);
     Ok(catalog)
 }
 
-fn project(cfg: &mut Config, mut catalog: Catalog) {
+fn project(cfg: &mut Config, mut catalog: Catalog, prefs: Preferences) {
     let explicit = !cfg.execution.models.is_empty();
     catalog.models.retain_mut(|row| {
         if !explicit && cfg.local() {
@@ -325,6 +339,25 @@ fn project(cfg: &mut Config, mut catalog: Catalog) {
         catalog.applied_effort = None;
     }
     if !explicit && cfg.local() {
+        // A profile can pin the whole canonical ID even when the CLI lists
+        // the same model by family. Preserve both choices and their semantics.
+        if let Some(id) = prefs.model.as_deref().filter(|s| public_id(s))
+            && catalog.models.len() < 32
+            && !catalog.models.iter().any(|m| m.value == id)
+            && let Some(mut row) = catalog
+                .models
+                .iter()
+                .find(|m| {
+                    m.value != "default"
+                        && m.resolved_model.trim_end_matches("[1m]") == id.trim_end_matches("[1m]")
+                        && m.value.ends_with("[1m]") == id.ends_with("[1m]")
+                })
+                .cloned()
+        {
+            row.value = id.into();
+            row.display_name = id.into();
+            catalog.models.push(row);
+        }
         for item in &catalog.models {
             if item.value != "default" {
                 cfg.execution
@@ -335,6 +368,42 @@ fn project(cfg: &mut Config, mut catalog: Catalog) {
                     .or_insert(item.resolved_model.clone());
             }
         }
+    }
+    if cfg.local() && !explicit {
+        let defaults = &mut cfg.execution.defaults;
+        catalog.preference_unavailable = prefs.unsupported_model;
+        if defaults.model.is_none()
+            && let Some(id) = prefs.model.as_deref().filter(|v| *v != "default")
+        {
+            // Keep a selected long-context variant exact. Never silently
+            // downgrade a named [1m] selection to the base alias.
+            let row = catalog.models.iter().find(|r| r.value == id);
+            if let Some(model) = row {
+                defaults.model = Some(model.value.clone());
+            } else {
+                catalog.preference_unavailable = true;
+            }
+        }
+        for model in &catalog.models {
+            let selected = prefs
+                .per_model
+                .get(&model.value)
+                .or_else(|| prefs.per_model.get(&model.resolved_model))
+                .or_else(|| {
+                    prefs
+                        .per_model
+                        .get(model.resolved_model.trim_end_matches("[1m]"))
+                });
+            if let Some(level) = selected.copied().or(prefs.effort)
+                && model
+                    .efforts
+                    .as_ref()
+                    .is_none_or(|levels| levels.contains(&level))
+            {
+                catalog.model_efforts.insert(model.value.clone(), level);
+            }
+        }
+        defaults.permission_mode = defaults.permission_mode.or(prefs.mode);
     }
     cfg.legacy_catalog = false;
     catalog.available = !catalog.models.is_empty();
@@ -374,9 +443,17 @@ impl Cache {
         let env = base.model_env()?;
         let launcher = base.launcher.as_ref().ok_or(Error::LauncherMissing)?;
         drop(launcher.verified(&base.claude_path)?);
+        let prefs = base.preferences()?;
         let key = digest(
-            serde_json::to_vec(&(&env, launcher, &base.execution))
-                .map_err(|_| Error::InvalidExecutionPolicy)?,
+            serde_json::to_vec(&(
+                &env,
+                launcher,
+                &base.execution,
+                &prefs,
+                base.account_stamp()?,
+                base.claude_login,
+            ))
+            .map_err(|_| Error::InvalidExecutionPolicy)?,
         );
         let mut cache = self.0.lock().map_err(|_| Error::StorageUnavailable)?;
         if let Some(entry) = cache.as_ref()
@@ -388,11 +465,23 @@ impl Cache {
         let mut runtime = (**base).clone();
         let first_party = env.is_empty() || (env.len() == 1 && env.contains_key(SETUP_TOKEN));
         let catalog = if first_party {
-            query(base, &env)?
+            query(base, &env, &prefs)?
         } else {
             None
         };
-        project(&mut runtime, catalog.unwrap_or_default());
+        project(&mut runtime, catalog.unwrap_or_default(), prefs);
+        // Persist only a one-way policy fingerprint. Native profile metadata
+        // can change on every launch and only invalidates the probe cache.
+        runtime.discovery_revision = Some(digest(
+            serde_json::to_vec(&(
+                base.claude_login,
+                base.claude_settings,
+                &base.claude_settings_file,
+                &env,
+                &runtime.model_catalog,
+            ))
+            .map_err(|_| Error::InvalidExecutionPolicy)?,
+        ));
         let runtime = Arc::new(runtime);
         *cache = Some(Entry {
             key,

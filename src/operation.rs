@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct Job {
     pub(crate) cfg: Config,
     pub(crate) launcher: Launcher,
+    pub(crate) discovery_revision: Option<String>,
     pub(crate) grant: Grant,
     pub(crate) id: String,
     pub prompt: String,

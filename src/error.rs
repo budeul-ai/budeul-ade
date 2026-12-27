@@ -84,6 +84,7 @@ wire_errors! {
     StaleClient => "stale_client",
     LocalOnly => "local_only",
     InvalidAccessArguments => "invalid_access_arguments",
+    InvalidClaudeProfile => "invalid_claude_profile",
     InvalidAccessPolicy => "invalid_access_policy",
     ManagedOnly => "managed_only",
     InvalidArguments => "invalid_arguments",

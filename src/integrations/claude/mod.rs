@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod extensions;
 mod observations;
 mod permissions;
+mod profile;
 mod stream;
 
 use crate::{
@@ -134,7 +135,7 @@ pub(crate) fn spawn_cli(
     let (file, program) = job.launcher.verified(&cfg.claude_path)?;
     // Bare mode ignores setup tokens. Only the private operator file selects
     // subscription auth. All tool, session and permission controls stay fixed.
-    let mode = if capture.model_env.contains_key(SETUP_TOKEN) {
+    let mode = if cfg.claude_login || capture.model_env.contains_key(SETUP_TOKEN) {
         "--safe-mode"
     } else {
         "--bare"
@@ -142,8 +143,6 @@ pub(crate) fn spawn_cli(
     let mut cmd = Command::new(program);
     cmd.current_dir(&cfg.workspace)
         .env_clear()
-        .env("HOME", &home)
-        .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
         .env("PATH", "/usr/local/bin:/usr/bin:/bin")
         .env("LANG", "en_US.UTF-8")
         .env("SHELL", "/bin/bash")
@@ -157,6 +156,7 @@ pub(crate) fn spawn_cli(
             "--restricted",
             "--strict-mcp-config",
         ]);
+    cfg.claude_home(&mut cmd, &home)?;
     if options.native(cfg)? {
         cmd.args(["--setting-sources", ""]);
     } else {

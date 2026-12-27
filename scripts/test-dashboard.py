@@ -341,6 +341,74 @@ def check_profiles(browser, root):
         listener.wait(timeout=8)
 
 
+def check_personal_catalog(browser,root):
+    binary=Path(os.getenv("CARGO_TARGET_DIR", ROOT / "target"))/"debug/budeul-ade"
+    subprocess.run(["python3",ROOT/"scripts/workspace.py","local",root,ROOT/"fixtures/claude.py","--ephemeral-port"],check=True)
+    cfg=root/"config.json"
+    prefs=root/"settings.json"
+    model="claude-fable-5-2[1m]"
+    prefs.write_text(json.dumps({"model":model, "permissions":{"defaultMode":"plan"},
+        "modelSettings":{"claude-fable-5-2":{"effortLevel":"xhigh"},"claude-sonnet-5-6":{"effortLevel":"medium"}},
+        "hooks":"CANARY","mcpServers":"CANARY","env":{"SECRET":"CANARY"}}))
+    prefs.chmod(0o600)
+    cfg.write_text(json.dumps(dict(json.loads(cfg.read_bytes()),tools="edit",model_discovery=True,
+        claude_settings=True,claude_settings_file=str(prefs.resolve()),execution={"auto":True})))
+    page=browser.new_page(viewport={"width":1300,"height":820})
+    errors=[]
+    page.set_default_timeout(8000)
+    page.on("pageerror",lambda e:errors.append(str(e)))
+    ui=root/"console"
+    listener=subprocess.Popen([binary,"serve","--config",cfg,"--ui",ui],stdout=subprocess.PIPE,text=True)
+    try:
+        assert listener.stdout.readline().startswith("listening on http://127.0.0.1:")
+        page.goto((ui/"open.html").as_uri())
+        page.click("#newSession")
+        assert page.locator("#sessionModel option").first.inner_text()=="Fable 5.2 [1m] · Default"
+        assert page.locator("#sessionModelHint").inner_text()=="claude-fable-5-2"
+        if output:=os.environ.get("ADE_QA_OUTPUT"):
+            page.screenshot(path=Path(output)/"personal-model.png")
+        page.fill("#sessionName","Personal profile")
+        page.click("#createSession")
+        page.locator("#title",has_text="Personal profile").wait_for()
+        assert page.locator("#runModel option").first.inner_text()=="Fable 5.2 [1m]"
+        assert page.locator("#runMode option").first.inner_text()=="plan"
+        assert page.locator("#runEffort option").all_text_contents()==["xhigh","low","max"]
+        assert not page.locator("#runMode option[value=auto]").count()
+        page.select_option("#runModel","sonnet")
+        assert page.locator("#runEffort option").all_text_contents()==["medium","low"]
+        page.select_option("#runModel","future")
+        assert page.locator("#runEffort").is_disabled()
+        page.select_option("#runModel","")
+        page.click("#executionSettings")
+        page.locator("#cfgMode option[value=manual]").wait_for(state="attached")
+        assert page.locator("#cfgEffort option").all_text_contents()==["xhigh · Default","low","xhigh","max"]
+        page.select_option("#cfgModel","sonnet")
+        page.locator("#cfgMode option[value=auto]").wait_for(state="attached")
+        assert page.locator("#cfgEffort option").all_text_contents()==["medium · Default","low","medium"]
+        page.locator("#chooseSettings").set_input_files({"name":"settings.json","mimeType":"application/json","buffer":prefs.read_bytes()})
+        page.locator("#settingsMessage",has_text="3 settings").wait_for()
+        assert page.input_value("#cfgEffort")=="xhigh" and page.input_value("#cfgModel")==model
+        before=len((root/"data/probe-count").read_text().splitlines())
+        page.click("#refreshModels")
+        page.locator("#refreshModels:enabled").wait_for()
+        assert page.input_value("#cfgEffort")=="xhigh" and page.input_value("#cfgModel")==model
+        assert len((root/"data/probe-count").read_text().splitlines())==before+1
+        assert "CANARY" not in page.content()
+        if output:
+            page.screenshot(path=Path(output)/"personal-settings.png")
+        page.click("#openWorkspacePolicy")
+        page.locator("#policyModel option[value=sonnet]").wait_for(state="attached")
+        page.select_option("#policyModel","sonnet")
+        assert page.locator("#policyEffort option").all_text_contents()==["Inherit","low","medium"]
+        assert not (root/"work/launches").exists()
+        assert not errors,errors
+        print("Personal catalog, model-specific Effort, safe import, refresh, profile and session controls passed")
+    finally:
+        page.close()
+        listener.terminate()
+        listener.wait(timeout=8)
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as driver:
         demo = Path(tmp) / "view"
@@ -353,6 +421,7 @@ def main():
             check_updates(browser, Path(tmp) / "live")
             check_operator(browser, Path(tmp) / "operator")
             check_profiles(browser,Path(tmp)/"legacy")
+            check_personal_catalog(browser,Path(tmp).resolve()/"personal")
         finally:
             browser.close()
 

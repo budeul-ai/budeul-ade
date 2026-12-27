@@ -44,8 +44,16 @@ fn start() -> Result<()> {
     match args.as_slice() {
         [cmd, rest @ ..] if cmd == "access" => store::access::command(rest),
         [cmd, rest @ ..] if cmd == "lease" => lease::command(rest),
-        [cmd, flag, path] if cmd == "models" && flag == "--config" => {
-            let cfg = std::sync::Arc::new(config::Config::load(Path::new(path))?);
+        [cmd, flag, path, extra @ ..] if cmd == "models" && flag == "--config" => {
+            let approval = match extra {
+                [] => None,
+                [flag, hash] if flag == "--approved-profile" => {
+                    Some(hash.to_str().ok_or(Error::ProfileChanged)?)
+                }
+                _ => return Err(Error::InvalidOptions),
+            };
+            let cfg =
+                std::sync::Arc::new(config::Config::load_approved(Path::new(path), approval)?);
             let found = integrations::claude::catalog::Cache::default().current(&cfg, true)?;
             println!("{}", found.catalog());
             Ok(())

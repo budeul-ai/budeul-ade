@@ -10,6 +10,7 @@ export function setupApproval({$,icon,invoke,busy,showError}) {
     <p id="approvalNote">직접 준비한 신뢰할 수 있는 설정인지 확인하세요.</p>
     <div class="dialog-actions">
       <button type="button" data-reply="cancel" autofocus>취소</button>
+      <button type="button" data-reply="file" hidden>Use JSON…</button>
       <button type="button" data-reply="edit">편집 허용</button>
       <button type="button" data-reply="confirm" class="primary"></button>
     </div>`;
@@ -38,6 +39,7 @@ export function setupApproval({$,icon,invoke,busy,showError}) {
       }
       const confirm = approvalSheet.querySelector('[data-reply="confirm"]');
       approvalSheet.querySelector('[data-reply="edit"]').hidden = !prompt.chooseAccess;
+      approvalSheet.querySelector('[data-reply="file"]').hidden = !prompt.chooseLogin;
       confirm.textContent = prompt.chooseAccess ? "읽기 전용" : prompt.action;
       const reply = choice => {
         if (!approvalSheet.open) return;

@@ -77,7 +77,9 @@
         <label>Max turns<input id="cfgTurns" type="number" min="1" step="1"></label>
         <label>Timeout (seconds)<input id="cfgTime" type="number" min="1" step="1"></label>
       </div>
-      <p id="modelHint"></p>
+      <div class="model-info"><p id="modelHint"></p>
+        <button type="button" id="refreshModels" hidden>Refresh models</button>
+      </div>
       <label class="readonly-setting"><input type="checkbox" id="cfgRead">Read-only session</label>
       <p id="permissionHint"></p>
       <details id="extensionsPanel"><summary>Extensions and context <span id="extensionCount"></span></summary>
@@ -87,7 +89,7 @@
       <div class="settings-import">
         <button type="button" id="importSettings">Import settings</button>
         <input type="file" accept=".json,application/json" hidden id="chooseSettings">
-        <small>Import allowed model, effortLevel and permissions.defaultMode values from settings.json.</small>
+        <small>Import Model, Effort and Permission mode from settings.json.</small>
       </div>
       <p role="status" id="settingsMessage"></p>
     </div>

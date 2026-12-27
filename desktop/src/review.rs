@@ -14,6 +14,10 @@ pub struct Review {
     extensions: usize,
     #[serde(default)]
     native: bool,
+    #[serde(default)]
+    claude_login: bool,
+    #[serde(default)]
+    claude_settings: bool,
     checks: usize,
 }
 impl Review {
@@ -42,6 +46,8 @@ impl Review {
                 .map_or(0, |m| m.len()),
             native: data["execution"]["isolated_extensions"] == true,
             commands: data["test_commands"].as_array().map_or(0, Vec::len),
+            claude_login: data["claude_login"] == true,
+            claude_settings: data["claude_settings"] == true,
             checks: data["checks"]["targets"].as_array().map_or(0, Vec::len),
         })
     }
@@ -61,6 +67,10 @@ impl Review {
             }
             if old.commands != self.commands || old.checks != self.checks {
                 changes.push("검사 권한")
+            }
+            if (old.claude_login, old.claude_settings) != (self.claude_login, self.claude_settings)
+            {
+                changes.push("Claude Code login 및 사용자 설정")
             }
             if changes.is_empty() {
                 changes.push("설정 파일")
@@ -83,6 +93,14 @@ impl Review {
             "허용된 테스트 명령 {}개 · 독립 검사 {}개",
             self.commands, self.checks
         ));
+        if self.claude_login {
+            rows.push(
+                "Claude Code login 사용 · Claude Code가 계정과 대화 기록을 관리합니다".into(),
+            );
+        }
+        if self.claude_settings {
+            rows.push("사용자 설정 연동 · Model, Effort, Permission mode".into());
+        }
         if self.extensions > 0 {
             rows.push(format!("등록된 확장 {}개", self.extensions));
         }

@@ -92,3 +92,126 @@ async fn explicit_aliases_and_private_provider_details_stay_private() {
     assert_eq!(info["execution"]["model_catalog"]["available"], false);
     assert!(!h.work("launches").exists());
 }
+
+#[tokio::test]
+async fn personal_profile_projects_safe_preferences_and_resets_one_turn() {
+    let h = Host::configured(|cfg| {
+        cfg.as_object_mut().unwrap().remove("lease_file");
+        cfg["access"] = json!("local");
+        cfg["model_discovery"] = json!(true);
+        cfg["claude_settings"] = json!(true);
+        let file = Path::new(cfg["state_dir"].as_str().unwrap()).with_file_name("settings.json");
+        private(
+            &file,
+            &json!({"model":"claude-fable-5-2[1m]","effortLevel":"low",
+            "permissions":{"defaultMode":"plan","allow":["Bash(CANARY)"]},
+            "env":{"ANTHROPIC_API_KEY":"CANARY"},"hooks":"CANARY","plugins":"CANARY",
+            "modelSettings":{"claude-fable-5-2":{"effortLevel":"xhigh"},"claude-sonnet-5-6":{"effortLevel":"medium"}}}),
+        );
+        cfg["claude_settings_file"] = json!(file);
+    });
+    let worker = h
+        .client_with_token(true, access::issue(&h, "planner", "worker", None))
+        .await;
+    let info = call(&worker, "workspace_capabilities", json!({})).await;
+    assert!(!info.to_string().contains("CANARY"));
+    assert!(!info.to_string().contains("settings.json"));
+    let key = "claude-fable-5-2[1m]";
+    let base = &info["execution"]["defaults"];
+    assert_eq!(base["model"], key);
+    assert_eq!(base["effort"], "xhigh");
+    assert_eq!(base["permission_mode"], "plan");
+    let sid = open(&worker, "s").await;
+    let settings = call(&worker, "session_settings", json!({"session_id":sid})).await;
+    assert_eq!(settings["effective"], *base);
+    for (request, options, model, effort) in [
+        ("first", json!({}), key, "xhigh"),
+        ("different", json!({"model":"sonnet"}), "sonnet", "medium"),
+        (
+            "once",
+            json!({"model":"sonnet","effort":"low"}),
+            "sonnet",
+            "low",
+        ),
+        ("again", json!({}), key, "xhigh"),
+    ] {
+        call(&worker,"turn_start",json!({"session_id":sid,"request_id":request,"prompt":"inspect-options","options":options})).await;
+        let turn = finish(&worker, &sid, request).await;
+        let args: Value = serde_json::from_str(turn["answer"].as_str().unwrap()).unwrap();
+        assert_eq!(args[0], model);
+        assert_eq!(args[1], effort);
+        assert_eq!(args[2], "plan");
+    }
+    let path = h.root.path().join("settings.json");
+    private(
+        &path,
+        &json!({"model":"claude-sonnet-5-6","effortLevel":"low","permissions":{"defaultMode":"acceptEdits"}}),
+    );
+    let updated = call(&worker, "session_settings", json!({"session_id":sid})).await;
+    assert_eq!(updated["effective"]["model"], "claude-sonnet-5-6");
+    assert_eq!(updated["effective"]["effort"], "low");
+    assert_eq!(updated["effective"]["permission_mode"], "dontAsk");
+    private(&path, &json!({"model":"claude-sonnet-5-6[1m]"}));
+    let info = call(&worker, "workspace_capabilities", json!({})).await;
+    assert_eq!(
+        info["execution"]["model_catalog"]["preference_unavailable"],
+        true
+    );
+    rejected(
+        &worker,
+        "turn_start",
+        json!({"session_id":sid,"request_id":"unavailable","prompt":"inspect-options"}),
+        "model_unavailable",
+    )
+    .await;
+    assert_eq!(h.launches(), 4);
+    assert_eq!(
+        fs::read_to_string(h.root.path().join("data/probe-count"))
+            .unwrap()
+            .lines()
+            .count(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn profile_must_be_trusted_and_client_revocation_still_works_after_removal() {
+    let h = Host::configured(|cfg| {
+        cfg.as_object_mut().unwrap().remove("lease_file");
+        cfg["access"] = json!("local");
+        cfg["model_discovery"] = json!(true);
+        cfg["claude_settings"] = json!(true);
+        let file = Path::new(cfg["state_dir"].as_str().unwrap()).with_file_name("settings.json");
+        private(&file, &json!({"model":"sonnet"}));
+        cfg["claude_settings_file"] = json!(file);
+    });
+    let worker = h
+        .client_with_token(true, access::issue(&h, "planner", "worker", None))
+        .await;
+    let sid = open(&worker, "s").await;
+    let prefs = h.root.path().join("settings.json");
+    fs::remove_file(&prefs).unwrap();
+    let target = h.work("unsafe-settings");
+    private(&target, &json!({"model":"sonnet"}));
+    std::os::unix::fs::symlink(&target, &prefs).unwrap();
+    rejected(
+        &worker,
+        "workspace_capabilities",
+        json!({}),
+        "invalid_claude_profile",
+    )
+    .await;
+    let sessions = call(&worker, "session_list", json!({})).await;
+    assert_eq!(sessions["sessions"][0]["session_id"], sid);
+    fs::remove_file(prefs).unwrap();
+    assert!(
+        Command::new(BIN)
+            .args(["access", "revoke", "--config"])
+            .arg(h.config())
+            .args(["--client", "planner", "--expect", "1"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(!h.work("launches").exists());
+}

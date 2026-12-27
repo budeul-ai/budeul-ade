@@ -1,6 +1,6 @@
 // Public workspace preferences are versioned in ADE. Keep edits local to a
 // single modal and listener view until the operator chooses Save.
-import {fillChoice} from "./options.js";
+import {fillChoice,modelEfforts,modelInfo,modelLabel} from "./options.js";
 
 export function workspaceEditor(controller) {
   const {view,runtime,api,execute,currentJob}=controller;
@@ -16,12 +16,25 @@ export function workspaceEditor(controller) {
   const allModels=()=>[...new Set([...editing.operator_models,...models()])];
   const notice=text=>{note.hidden=!text;note.textContent=text||"";};
 
+  function updateModel() {
+    const policy=editing.effective || view.data.execution;
+    const id=$("policyModel").value || (selected() && editing.settings.defaults.model) || editing.operator_defaults?.model;
+    const levels=modelEfforts(policy,id);
+    const modes=policy.permission_modes.filter(m=>m!=="auto" || modelInfo(policy.model_catalog,id)?.supports_auto!==false);
+    for (const [el,values] of [["policyEffort",levels],["policyMode",modes]]) {
+      fillChoice($(el),[["","Inherit"],...values.map(m=>[m,m])],
+        values.includes($(el).value) ? $(el).value : "", !values.length);
+    }
+  }
   function changedModels() {
     const value=$("policyModel").value;
     const labels=allModels();
-    fillChoice($("policyModel"),[["","Inherit"],...labels.map(m=>[m,m])],
+    const catalog=(editing.effective || view.data.execution).model_catalog;
+    fillChoice($("policyModel"),[["","Inherit"],...labels.map(m=>[m,modelLabel(catalog,m)])],
       labels.includes(value)?value:"",!labels.length);
+    updateModel();
   }
+  $("policyModel").onchange=updateModel;
 
   function showProfile() {
     const key=selected();
@@ -32,12 +45,9 @@ export function workspaceEditor(controller) {
     $("profileName").value="";
     changedModels();
     const policy=editing.effective || view.data.execution;
-    for(const [el,entries,field] of [
-      ["policyEffort",policy.efforts,"effort"],["policyMode",policy.permission_modes,"permission_mode"]]){
-      fillChoice($(el),[["","Inherit"],...entries.map(m=>[m,m])], item[field],false);
-    }
     const chosen=key==="*"?{}:item;
     $("policyModel").value=chosen.model || "";
+    updateModel();
     $("policyEffort").value=chosen.effort || "";
     $("policyMode").value=chosen.permission_mode || "";
     $("policyRead").checked=view.data.access==="read" || !!chosen.read_only;
@@ -83,6 +93,7 @@ export function workspaceEditor(controller) {
       }
       $("catalogNote").textContent=result.builtin_models.length?
         "Enable built-in Claude Code aliases. Model availability depends on your account.":
+        result.effective?.model_catalog ? "Model and Effort choices come from the trusted Claude Code installation." :
         "These model aliases are managed by the operator.";
       fillChoice($("policyProfile"),[["","Workspace defaults"],
         ...Object.keys(result.settings.profiles).map(k=>[k,k]),["*","+ New profile"]],"",false);

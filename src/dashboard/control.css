@@ -63,7 +63,7 @@ dialog input{width:100%;padding:10px 12px;margin:7px 0 0;border:1px solid var(--
 #runChoices label{border-radius:7px;position:relative;background:var(--soft);color:var(--text)}
 #runChoices label:hover{background:var(--selected)}
 #runChoices .chosen{color:var(--accent);background:var(--tint)}
-#runChoices select{appearance:none;border:none;border-radius:7px;padding:6px 22px 6px 9px;font-size:12px;max-width:132px;cursor:pointer;background:transparent;text-overflow:ellipsis}
+#runChoices select{appearance:none;border:none;border-radius:7px;padding:6px 22px 6px 9px;font-size:12px;max-width:166px;cursor:pointer;background:transparent;text-overflow:ellipsis}
 #runChoices option{background:var(--pane);color:var(--text)}
 #runChoices select:disabled{cursor:default;opacity:.68}
 #runChoices [data-icon]{position:absolute;right:5px;pointer-events:none}
@@ -95,6 +95,10 @@ dialog input{width:100%;padding:10px 12px;margin:7px 0 0;border:1px solid var(--
 :is(#executionDialog,#workspacePolicy) p{font-size:12px;margin:8px 0 15px;line-height:1.55}
 :is(#executionDialog,#workspacePolicy) #settingsMessage{color:var(--warn)}
 #settingsMessage:empty{display:none}
+.model-info{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.model-info p{min-width:0;flex:1 1 180px}
+#refreshModels{margin:0 0 10px auto;color:var(--accent);font-size:12px}
+#refreshModels:hover{background:var(--tint)}
 #extensionsPanel{border-block:1px solid var(--line);padding:13px 1px}
 #extensionsPanel summary{font-weight:550;font-size:13px;cursor:pointer}
 #extensionCount{float:right;color:var(--accent);font-size:12px}
