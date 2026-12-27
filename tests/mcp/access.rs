@@ -68,6 +68,17 @@ async fn scoped_roles_rotation_and_independent_revocation_survive_restart() {
     .await;
     let other = Host::local();
     assert_eq!(post(&other.url, &a).send().await.unwrap().status(), 401);
+    let invalid = admin(
+        &h,
+        "issue",
+        &["--client", "unpublished", "--role", "worker", "--token-out"],
+    )
+    .arg(h.work("invalid.token"))
+    .output()
+    .unwrap();
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("invalid_credential_destination"));
+    assert!(!h.work("invalid.token").exists());
     let block = h.root.path().join("beta.token");
     let mut rotate = admin(
         &h,
@@ -246,4 +257,68 @@ async fn only_a_current_reviewer_may_answer_a_local_approval() {
     request["review_id"] = fresh["review_id"].clone();
     call(&next, "approval_respond", request).await;
     assert_eq!(finish(&w, &sid, "one").await["answer"], "denied");
+}
+
+#[tokio::test]
+async fn progress_cannot_delay_revocation_of_an_approval_only_subscriber() {
+    let h = Host::local();
+    let worker = h
+        .client_with_token(false, issue(&h, "agent", "worker", None))
+        .await;
+    let reviewer = h
+        .client_with_token(false, issue(&h, "observer", "reviewer", None))
+        .await;
+    let mut stream = reviewer
+        .listen(
+            SubscriptionFilter::builder()
+                .resource_subscription("ade://workspace/approvals")
+                .build(),
+        )
+        .await
+        .unwrap();
+    let sid = open(&worker, "active").await;
+    start(&worker, &sid, "work", "steady-progress").await;
+    for _ in 0..100 {
+        let state = call(&worker, "session_list", json!({})).await;
+        if state["sessions"][0]["latest_turn"]["last_seq"]
+            .as_u64()
+            .unwrap_or_default()
+            >= 4
+        {
+            break;
+        }
+        sleep(Duration::from_millis(30)).await;
+    }
+    ok(&mut admin(
+        &h,
+        "revoke",
+        &["--client", "observer", "--expect", "1"],
+    ));
+    let closed = timeout(Duration::from_secs(3), stream.next()).await;
+    fs::write(h.work("release"), "done").unwrap();
+    let result = finish(&worker, &sid, "work").await;
+    assert_eq!(result["status"], "succeeded");
+    let list = call(&worker, "session_list", json!({})).await;
+    assert!(
+        list["sessions"][0]["latest_turn"]["last_seq"]
+            .as_u64()
+            .unwrap()
+            > 4
+    );
+    assert!(matches!(closed, Ok(Ok(None) | Err(_))));
+}
+
+#[tokio::test]
+async fn a_listener_cannot_reuse_its_reader_after_the_database_is_replaced() {
+    let mut h = Host::local();
+    let key = issue(&h, "agent", "worker", None);
+    assert_eq!(post(&h.url, &key).send().await.unwrap().status(), 200);
+    let db = h.root.path().join("data/sessions.sqlite3");
+    let original = h.root.path().join("data/original.sqlite3");
+    fs::rename(&db, &original).unwrap();
+    fs::write(&db, []).unwrap();
+    let status = post(&h.url, &key).send().await.unwrap().status();
+    fs::rename(original, db).unwrap();
+    h.stop();
+    assert_eq!(status, 401);
 }

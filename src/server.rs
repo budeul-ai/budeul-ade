@@ -47,7 +47,7 @@ use tokio::{
 #[derive(Clone)]
 struct Ade {
     cfg: Arc<Config>,
-    settings_key: Option<Arc<crate::lease::SettingsKey>>,
+    authority: Arc<crate::authorization::ListenerAccess>,
     db: Arc<Mutex<Store>>,
     snapshots: Option<Arc<Mutex<store::dashboard::Reader>>>,
     slots: Arc<Semaphore>,
@@ -75,7 +75,7 @@ impl Ade {
         };
         let result = crate::application::execute(&self.db, &cfg, grant, action)?;
         let response = protocol::render(result)?;
-        if !self.cfg.permits(grant)? {
+        if !self.authority.permits(&self.cfg, grant)? {
             return Err(crate::Error::LeaseChanged);
         }
         Ok(response)
@@ -314,11 +314,11 @@ async fn guard(State(ade): State<Ade>, mut request: Request, next: Next) -> Resp
     }
     let raw = request.headers_mut().remove(header::AUTHORIZATION);
     let cfg = ade.cfg.clone();
-    let settings_key = ade.settings_key.clone();
+    let authority = ade.authority.clone();
     let grant = tokio::task::spawn_blocking(move || {
         let raw = raw?;
         let bearer = raw.to_str().ok()?.strip_prefix("Bearer ")?;
-        cfg.authenticate(bearer, settings_key.as_deref())
+        authority.authenticate(&cfg, bearer)
     })
     .await;
     let Ok(Some(grant)) = grant else {
@@ -332,7 +332,7 @@ async fn guard(State(ade): State<Ade>, mut request: Request, next: Next) -> Resp
     };
     // A slow body can straddle a controller handoff, even on tools/list.
     let admitted = tokio::task::spawn_blocking(move || {
-        if !ade.cfg.permits(&grant).ok()? {
+        if !ade.authority.permits(&ade.cfg, &grant).ok()? {
             return None;
         }
         ade.db.lock().ok()?.admit(&ade.cfg, &grant).ok()?;
@@ -367,13 +367,11 @@ pub async fn serve(cfg: Config, interface: Interface<'_>) -> Result<()> {
     let address = listener
         .local_addr()
         .map_err(|_| crate::Error::ListenFailed)?;
-    let settings_key = match &interface {
-        Interface::Headless(Some(_)) if cfg.local() => return Err(crate::Error::ManagedOnly),
-        Interface::Headless(Some(path)) => {
-            Some(Arc::new(crate::lease::SettingsKey::issue(&cfg, path)?))
-        }
+    let settings = match &interface {
+        Interface::Headless(path) => *path,
         _ => None,
     };
+    let authority = Arc::new(crate::authorization::ListenerAccess::open(&cfg, settings)?);
     let snapshots = if matches!(interface, Interface::Headless(_)) {
         None
     } else {
@@ -385,7 +383,7 @@ pub async fn serve(cfg: Config, interface: Interface<'_>) -> Result<()> {
         hub: subscriptions::Hub::start(cfg.clone(), db.clone())?,
         models: Default::default(),
         snapshots,
-        settings_key,
+        authority,
         cfg,
         db,
         slots: Arc::new(Semaphore::new(16)),

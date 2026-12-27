@@ -44,6 +44,8 @@ pub struct Catalog {
     pub cli_version: Option<String>,
     pub model_efforts: BTreeMap<String, Effort>,
     pub preference_unavailable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<Error>,
 }
 
 impl Catalog {
@@ -431,6 +433,22 @@ impl Entry {
 #[derive(Default)]
 pub struct Cache(Mutex<Option<Entry>>);
 impl Cache {
+    /// Invalid personal preferences must not hide history or prevent an
+    /// operator from cancelling a job. Mutations always use current().
+    pub fn for_display(&self, base: &Arc<Config>) -> Result<Arc<Config>> {
+        match self.current(base, false) {
+            Err(Error::InvalidClaudeProfile) => {
+                let mut runtime = (**base).clone();
+                runtime.preferences_invalid = true;
+                runtime.model_catalog = Some(Catalog {
+                    error: Some(Error::InvalidClaudeProfile),
+                    ..Default::default()
+                });
+                Ok(Arc::new(runtime))
+            }
+            other => other,
+        }
+    }
     pub fn current(&self, base: &Arc<Config>, refresh: bool) -> Result<Arc<Config>> {
         if !base.model_discovery {
             return if refresh {
@@ -443,7 +461,14 @@ impl Cache {
         let env = base.model_env()?;
         let launcher = base.launcher.as_ref().ok_or(Error::LauncherMissing)?;
         drop(launcher.verified(&base.claude_path)?);
-        let prefs = base.preferences()?;
+        let first_party = env.is_empty() || (env.len() == 1 && env.contains_key(SETUP_TOKEN));
+        // Never let the OS user's preferences constrain an unrelated route or
+        // a fixed operator catalog. These can have their own Model and Effort.
+        let prefs = if first_party && base.execution.models.is_empty() {
+            base.preferences()?
+        } else {
+            Preferences::default()
+        };
         let key = digest(
             serde_json::to_vec(&(
                 &env,
@@ -463,7 +488,6 @@ impl Cache {
             return Ok(entry.runtime.clone());
         }
         let mut runtime = (**base).clone();
-        let first_party = env.is_empty() || (env.len() == 1 && env.contains_key(SETUP_TOKEN));
         let catalog = if first_party {
             query(base, &env, &prefs)?
         } else {

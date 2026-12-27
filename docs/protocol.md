@@ -12,7 +12,9 @@ The service requires exactly one `Authorization: Bearer <credential>` header, a 
 
 ## Discover the assignment
 
-Start with these authenticated calls. Neither operation launches the CLI.
+Start with these authenticated calls. Neither starts a conversation.
+An opted-in model catalog can run a [bounded CLI probe](#claude-code-model-discovery)
+during capability discovery.
 
 ```json
 {"name":"workspace_capabilities","arguments":{}}
@@ -190,7 +192,7 @@ The integration uses one print-mode CLI invocation per instruction. `immediate` 
 
 The reply identifies the parent and request, plus `delivery` and a nullable `next_turn_id`. Retry the original queue request or request its status after losing a reply. A conflicting parent or prompt returns `request_conflict`. The request ID remains reserved even after withdrawal. A second pending item returns `followup_pending`. A new item after the parent leaves running state returns `turn_not_running`. Unknown records return `followup_not_found`.
 
-A successful parent and valid original grant schedule the next turn in the same transaction. The same supervisor claims it under the execution lock, rechecking the lease before launch. The `scheduled` state links to a normal turn. Use `turn_read` or `turn_cancel` on that ID. Withdrawal before promotion returns `withdrawn`. A later withdrawal reports the committed state. Failure, cancellation, uncertainty, missing private input or a replaced grant lead to `discarded`. An active session cannot close between parent and child. No operation changes the workspace permissions.
+A successful parent and valid original grant schedule the next turn in the same transaction. The same supervisor claims it under the execution lock, rechecking the submitting client's authority before launch. The `scheduled` state links to a normal turn. Use `turn_read` or `turn_cancel` on that ID. Withdrawal before promotion returns `withdrawn`. A later withdrawal reports the committed state. Failure, cancellation, uncertainty, missing private input or a replaced grant lead to `discarded`. An active session cannot close between parent and child. No operation changes the workspace permissions.
 
 ## Run an independent check
 
@@ -198,7 +200,7 @@ A successful parent and valid original grant schedule the next turn in the same 
 {"name":"check_start","arguments":{"session_id":"<session>","request_id":"baseline-test","target":"ade-test-unit"}}
 ```
 
-Select an exact name from `check_targets`. The default is disabled. See [Linux setup](linux.md#independent-linux-checks). The session groups the record with related work. No model or conversation history is used. The same execution slot, idempotency rules, `turn_read`, `turn_cancel`, lease and quarantine rules apply. Reusing an ID across a check and a coding turn returns `request_conflict`. Checks accept no follow-ups. A failed or cancelled check leaves the conversation available.
+Select an exact name from `check_targets`. The default is disabled. See [Linux setup](linux.md#independent-linux-checks). The session groups the record with related work. No model or conversation history is used. The same execution slot, idempotency rules, `turn_read`, `turn_cancel`, authorization and quarantine rules apply. Reusing an ID across a check and a coding turn returns `request_conflict`. Checks accept no follow-ups. A failed or cancelled check leaves the conversation available.
 
 `turn_read.check` gives the target and `snapshot_sha256` once staged. On success use the exit code and local test evidence. There is no model answer. A reported failing target returns `test_failed`. A missing runner or bootstrap failure returns `check_runner_failed` or `check_isolation_unavailable`. Other reasons include `check_snapshot_unavailable`, `check_log_limit` and `time_limit`. Invalid starts return `checks_disabled`, `unknown_target` or `invalid_arguments`.
 
@@ -273,7 +275,9 @@ or grant settings access. Settings clients can only inspect capabilities
 and update workspace preferences. The local owner is never a network role.
 
 Each expiry or revocation blocks future access and stops that client's
-subscription. The old bearer gets HTTP 401. A caller losing authority in
+subscription. Checks before notifications and a separate periodic check
+apply even to an idle approval feed while other progress continues.
+The old bearer gets HTTP 401. A caller losing authority in
 flight can see `lease_changed`. Active jobs belong to the supervisor once
 launched. A new authorized reviewer can still handle a pending request.
 A queued instruction must pass authorization again at promotion or it is
@@ -342,7 +346,8 @@ consults the final Model's `modelSettings[id].effortLevel`, then the user's
 model-specific fallback. An empty per-model `efforts` list means unavailable.
 A null list means unknown. `permissions.defaultMode` is constrained by
 workspace policy. `default` maps to `manual` and bypass modes are ignored.
-A fixed operator catalog takes precedence over automatic profile choices.
+A fixed operator catalog or a private provider environment takes precedence
+over automatic profile choices. These configurations skip personal settings.
 Raw settings, provider routes, CLI diagnostics and account details stay
 outside the response.
 
@@ -420,12 +425,19 @@ Timeout fails the turn with `approval_expired`. A verified denial leaves the con
 Use `execution.require_approval=true` on an edit workspace to restrict all
 controllers to manual or plan. Selecting manual as a preference alone does
 not impose this policy. Set `approval_seconds` (1–3600, default 120) and
-optionally `approval_sha256` to the lowercase SHA-256 of a separate random
+choose the appropriate approval channel.
+
+- Local owners can decide in Desktop or the operator console. Issue a separate
+  [reviewer credential](linux.md#independent-local-mcp-clients) for MCP and
+  always send the `review_id` from that reviewer's preview. Missing or stale
+  identifiers return `review_mismatch`. Another reviewer's identifier cannot
+  be reused after rotation. Re-read the proposal before responding.
+- For managed assignments only, optionally set `approval_sha256` to the lowercase SHA-256 of a separate random
 64-hex reviewer secret. Keep it outside all agent contexts. A trusted host
 can supply the current bearer, a dot and this secret as one HTTP bearer to
 a separate reviewer client. This client can inspect status, sessions, pending requests, previews and capabilities, and answer requests. Other actions return `reviewer_read_only`.
 A normal controller receives `approval_forbidden` when attempting a decision.
-Both clients still require the active lease. Without a reviewer secret, only
+Both managed clients still require the active lease. Without a managed reviewer secret, only
 the private local operator channel can respond. Isolate untrusted work with
 OS policy as described in the Linux guide.
 
@@ -472,7 +484,8 @@ and session remain available. Status, withdrawal and replay of previously
 accepted requests continue to work. Promotion discards a missing or mismatched
 settings snapshot without undoing the parent's result. To revoke an already
 accepted operation, use cancellation or a lease handoff. Changing configuration
-alone does not revoke work.
+alone does not revoke work. A local worker losing its individual credential
+leaves a running job in place. Use `turn_cancel` to explicitly stop it.
 
 ## Workspace profiles
 
@@ -543,14 +556,14 @@ requested alias. A provider can route an alias differently in plan mode.
 Check `workspace_capabilities.approval_recovery`. A reviewer can run
 `approval_read` with the three IDs from `approval_list`. The pending result
 also returns `state` and an opaque `review_id` for the exact proposal and
-lease. Store this identifier with the three IDs in the host's private
+authorized reviewer scope. Store this identifier with the three IDs in the host's private
 approval record. Do not persist diff text or send the reviewer bearer to a model.
 
 Pass the same `review_id` in `approval_respond` alongside the IDs and
 `decision`. A mismatch returns `review_mismatch`. A bound allow requires
 a complete preview and an unchanged source. Withheld previews return
 `preview_unavailable` on a bound allow. Denial remains available.
-Older clients can omit this optional field and retain their prior behavior.
+Managed clients may omit this field for backward compatibility. Local MCP reviewers must include it.
 
 After a disconnect, reconnect to the same assignment and call `approval_read`
 with the original three IDs and `status_only: true`. This reviewer-only

@@ -34,6 +34,7 @@ export function startOperator(host){
     workspace_settings_invalid:"Repair workspace settings before starting another turn.",
     workspace_settings_forbidden:"Only a workspace operator may change these settings.",
     invalid_profile:"Choose a unique profile name with letters, digits, hyphens, periods or underscores.",
+    invalid_claude_profile:"Check Claude Code settings.json and its file permissions. You can still review history and cancel work.",
     effort_unavailable:"This Model does not support the selected Effort. Check session settings.",
     model_unavailable: "Model unavailable. Choose a model allowed by this workspace.",
     approval_stale: "The target changed. Deny this request and ask for a new edit.",
@@ -132,6 +133,7 @@ export function startOperator(host){
     const canQueue =
       mine && active.status === "running" && !active.target && view.data.allowFollowups && !active.pendingTag;
     const stopped = runtime.view.expired || !runtime.view.online || view.data.quarantined;
+    const invalidProfile = view.data.execution?.model_catalog?.error;
     const past = view.turn && view.turn !== latest;
     const closingSession = view.session?.closed;
     const needsSession = !view.session || closingSession;
@@ -144,7 +146,7 @@ export function startOperator(host){
     }
     view.$("denialRecovery").hidden=!view.session?.resumeTurnId;
     view.$("resumeDenied").disabled=!!(stopped||runtime.view.locked||runtime.scope.retry);
-    view.$("newSession").disabled = stopped || runtime.view.locked || !!runtime.scope.retry;
+    view.$("newSession").disabled = !!invalidProfile || stopped || runtime.view.locked || !!runtime.scope.retry;
     view.$("closeSession").hidden = !view.session || closingSession;
     view.$("closeSession").disabled = stopped || runtime.view.locked || !!mine || !!runtime.scope.retry;
     view.$("railInfo").innerHTML =
@@ -192,8 +194,8 @@ export function startOperator(host){
     view.$("queuedTask").hidden = !mine || !active?.pendingTag;
     view.$("queueState").textContent = "성공 후 실행 예약 · " + (runtime.scope.sent.get(active?.pendingTag) || "후속 지시 1개");
     view.$("withdraw").disabled = runtime.view.locked || stopped || active?.status !== "running";
-    view.$("createSession").disabled = stopped || runtime.view.locked || !!runtime.scope.retry || sessionDialogBusy();
-    const disabled = stopped || runtime.view.locked || !!runtime.scope.retry || !!(active && !canQueue) || past;
+    view.$("createSession").disabled = !!invalidProfile || stopped || runtime.view.locked || !!runtime.scope.retry || sessionDialogBusy();
+    const disabled = !!invalidProfile || stopped || runtime.view.locked || !!runtime.scope.retry || !!(active && !canQueue) || past;
     draft.disabled = !!disabled;
     drawExecution(controller,id, disabled, needsSession, mine && active);
     draft.placeholder = stopped
@@ -222,7 +224,7 @@ export function startOperator(host){
         ? errors.offline
         : runtime.scope.retry
           ? "응답을 확인하지 못했습니다. 같은 요청 ID로 결과를 다시 확인하세요."
-          : runtime.view.errorMessage;
+          : runtime.view.errorMessage || (invalidProfile && explain(invalidProfile));
     banner.hidden = !issue && !past;
     banner.replaceChildren(document.createTextNode(issue || "이전 턴을 보고 있습니다."));
     if (!runtime.view.expired && runtime.view.online && (runtime.scope.retry || past)) {

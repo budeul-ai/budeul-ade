@@ -88,6 +88,10 @@ pub async fn run(port: u16, token: String) -> Result<()> {
             && review["approval_id"] == approval["approval_id"]
             && count < 2
             && status["execution"]["options"]["permission_mode"] == "manual";
+        if !review["review_id"].is_string() {
+            return Err("missing immutable review identifier".into());
+        }
+        request["review_id"] = review["review_id"].clone();
         request["decision"] = json!(if allow { "allow" } else { "deny" });
         let response = host.call("approval_respond", request.clone()).await?;
         if !allow || response["decision"] != "allow" {

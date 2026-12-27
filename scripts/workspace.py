@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Initialize one local test workspace or rotate its short-lived tool capability."""
+"""Create a persistent local workspace or manage a temporary host assignment."""
 import argparse
 import fcntl
 import hashlib

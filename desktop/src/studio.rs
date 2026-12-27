@@ -2,6 +2,7 @@
 use crate::{
     Result,
     connection::Connection,
+    desktop_approval::Launch,
     profile::{self, Profile, SessionFolder},
     registry::{Identity, Registry},
 };
@@ -19,7 +20,7 @@ struct Workspace {
     profile: Profile,
     identity: Option<Identity>,
     endpoint: Mutex<Option<String>>,
-    restart: Option<std::path::PathBuf>,
+    restart: Option<Launch>,
     link: Mutex<Connection>,
 }
 
@@ -38,7 +39,10 @@ impl Workspace {
             return Ok(());
         }
         self.profile.verify()?;
-        let mut next = Connection::start(program, &self.profile)?;
+        if Launch::inspect(&program.workspace, &program.executable)? != *program {
+            return Err("launcher_changed");
+        }
+        let mut next = Connection::start(&program.executable, &self.profile)?;
         if self.identity.is_none() || next.identity()? != self.identity {
             return Err("workspace_replaced");
         }
@@ -247,6 +251,14 @@ impl Studio {
                 return Err("workspace_connected");
             }
         }
+        let restart = if profile.owned_by(dir) {
+            Some(Launch::inspect(
+                profile.folder().ok_or("invalid_workspace")?,
+                program,
+            )?)
+        } else {
+            None
+        };
         let mut link = if profile.attached {
             Connection::attach(&profile)?
         } else {
@@ -259,7 +271,7 @@ impl Studio {
         let endpoint = link.endpoint().map(str::to_owned);
         Ok(Arc::new(Workspace {
             instance: Uuid::new_v4().to_string(),
-            restart: profile.owned_by(dir).then(|| program.to_owned()),
+            restart,
             profile,
             identity,
             endpoint: Mutex::new(endpoint),

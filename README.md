@@ -83,7 +83,7 @@ budeul-ade serve --config "$HOME/ade-demo/config.json" --ui "$HOME/ade-console"
 
 Open `$HOME/ade-console/open.html` locally. The page launches the authenticated console on a separate loopback port. Use **New Session** to name a conversation in this workspace, or type directly to start one. Enter sends, Shift+Enter inserts a newline. Enable `"allow_followups": true` in a new assignment to queue and withdraw a next instruction during execution. The console and MCP clients share the same durable execution slot, permissions, history and cancellation outcomes.
 
-Keep the launch file private. It grants control for the current lease. For details see [interactive console](docs/linux.md#interactive-console). The ordinary `serve` command opens only MCP.
+Keep the launch file private. It grants operator access while this listener is running and the assignment permits it. For details see [interactive console](docs/linux.md#interactive-console). The ordinary `serve` command opens only MCP.
 
 ### Inspect a run locally
 

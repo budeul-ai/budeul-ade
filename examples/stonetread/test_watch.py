@@ -2,11 +2,9 @@
 """Two live MCP subscriptions, one replaced listener, no model credentials."""
 
 import contextlib
-import hashlib
 import json
 import os
 import queue
-import secrets
 import subprocess
 import sys
 import tempfile
@@ -23,7 +21,9 @@ from smoke import connect, finish
 BINARY = Path(
     os.environ.get("ADE_TEST_BINARY", ROOT / "target/debug/budeul-ade")
 ).resolve()
-HOST = HERE / "target/debug/ade-stonetread"
+HOST = Path(
+    os.environ.get("ADE_TEST_CONTROLLER", HERE / "target/debug/ade-stonetread")
+).resolve()
 ENV = {
     k: os.environ[k]
     for k in ("HOME", "PATH", "LANG", "TMPDIR", "SHELL")
@@ -36,7 +36,7 @@ def prepare(root):
         [
             sys.executable,
             ROOT / "scripts/workspace.py",
-            "init",
+            "local",
             root,
             ROOT / "fixtures/claude.py",
             "--ephemeral-port",
@@ -44,20 +44,36 @@ def prepare(root):
         env=ENV,
         check=True,
     )
-    secret = secrets.token_hex(32)
     config = root / "config.json"
     cfg = json.loads(config.read_bytes())
-    cfg.update(
-        tools="edit",
-        execution={
-            "approval_seconds": 45,
-            "approval_sha256": hashlib.sha256(secret.encode()).hexdigest(),
-        },
-    )
+    cfg.update(tools="edit", execution={"approval_seconds": 45})
     config.write_text(json.dumps(cfg))
-    (root / "review.token").write_text(
-        (root / "client.token").read_text().strip() + "." + secret
+    assert not (root / "lease.json").exists() and not (root / "client.token").exists()
+
+
+def access(root, operation, *args):
+    return json.loads(
+        subprocess.check_output(
+            [BINARY, "access", operation, "--config", root / "config.json", *args],
+            env=ENV,
+            timeout=10,
+        )
     )
+
+
+def issue(root, name, role, path, until=None):
+    tail = ["--until", str(until)] if until is not None else []
+    result = access(
+        root, "issue", "--client", name, "--role", role, "--token-out", path, *tail
+    )
+    assert result["role"] == role and result["version"] == 1
+    assert result["expires_at"] == until and not path.stat().st_mode & 0o077
+
+
+def provision(root):
+    # Establish the binding only after the operator has finalized the policy.
+    issue(root, "planner", "worker", root / "client.token")
+    issue(root, "human", "reviewer", root / "review.token")
 
 
 @contextlib.contextmanager
@@ -141,6 +157,7 @@ def main():
         a, b = base / "a", base / "b"
         for workspace in [a, b]:
             prepare(workspace)
+            provision(workspace)
         service_a = stack.enter_context(contextlib.ExitStack())
         first, _ = service_a.enter_context(serve(a))
         other, _ = stack.enter_context(serve(b))
@@ -167,12 +184,17 @@ def main():
         recovered, url = stack.enter_context(serve(a, publish=False))
         item = recovered("approval_list")["pending"][0]
         assert item["turn_id"] == tid
-        reviewer = connect(url, (a / "review.token").read_text())
+        reviewer = connect(url, (a / "review.token").read_text().strip())
+        request = {
+            "session_id": sid,
+            "turn_id": tid,
+            "approval_id": item["approval_id"],
+        }
+        review = reviewer("approval_read", **request)
         reviewer(
             "approval_respond",
-            session_id=sid,
-            turn_id=tid,
-            approval_id=item["approval_id"],
+            **request,
+            review_id=review["review_id"],
             decision="deny",
         )
         assert finish(recovered, sid, "write")["answer"] == "denied"

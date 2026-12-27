@@ -20,7 +20,9 @@ from smoke import connect, finish
 BINARY = Path(
     os.environ.get("ADE_TEST_BINARY", ROOT / "target/debug/budeul-ade")
 ).resolve()
-HOST = HERE / "target/debug/ade-stonetread"
+HOST = Path(
+    os.environ.get("ADE_TEST_CONTROLLER", HERE / "target/debug/ade-stonetread")
+).resolve()
 ENV = {
     k: os.environ[k]
     for k in ("HOME", "PATH", "LANG", "TMPDIR", "SHELL")

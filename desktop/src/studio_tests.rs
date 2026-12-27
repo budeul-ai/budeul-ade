@@ -8,12 +8,16 @@ fn binary() -> PathBuf {
 }
 
 fn setup(dir: &Path, name: &str) -> Profile {
+    prepare_workspace(dir, name, "init")
+}
+
+fn prepare_workspace(dir: &Path, name: &str, kind: &str) -> Profile {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let root = dir.join(name);
     assert!(
         Command::new("python3")
             .arg(repo.join("scripts/workspace.py"))
-            .arg("init")
+            .arg(kind)
             .arg(&root)
             .arg(repo.join("fixtures/claude.py"))
             .arg("--ephemeral-port")
@@ -366,17 +370,14 @@ fn live_stonetread_switch() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let studio = Studio::default();
-    let config = setup(dir, "a").path;
-    let b = setup(dir, "b");
+    let config = prepare_workspace(dir, "a", "local").path;
+    let b = prepare_workspace(dir, "b", "local");
     let mut cfg: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
     let review = env::var_os("ADE_LIVE_APPROVAL").is_some();
-    let reviewer = dir.join("review.token");
+    let reviewer = dir.join("a/review.token");
     if review {
-        let secret = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-        let token = fs::read_to_string(dir.join("a/client.token")).unwrap();
-        write(&reviewer, format!("{}.{}", token.trim(), secret).as_bytes()).unwrap();
         cfg["execution"] = json!({
-            "require_approval":true, "approval_seconds":75, "approval_sha256":profile::hash(secret),
+            "require_approval":true, "approval_seconds":75,
             "models":{"quick":"sonnet"},
             "profiles":{"development":{"model":"quick","permission_mode":"manual","effort":"low"}}
         });
@@ -388,6 +389,22 @@ fn live_stonetread_switch() {
     cfg["model_env_file"] =
         json!(env::var("ADE_LIVE_MODEL_FILE").expect("private model environment file"));
     fs::write(&config, serde_json::to_vec(&cfg).unwrap()).unwrap();
+    assert!(!dir.join("a/lease.json").exists());
+    let issue = |role: &str, path: &Path| {
+        let result = Command::new(binary())
+            .env_clear()
+            .args(["access", "issue", "--config"])
+            .arg(&config)
+            .args(["--client", role, "--role", role, "--token-out"])
+            .arg(path)
+            .status()
+            .unwrap();
+        assert!(result.success());
+    };
+    issue("worker", &dir.join("a/client.token"));
+    if review {
+        issue("reviewer", &reviewer);
+    }
     let a = Profile::new(config, false).unwrap();
     let original = (Uuid::new_v4().as_u128() % 90_000 + 10_000) as u64;
     let marker = Uuid::new_v4().to_string();
@@ -935,4 +952,91 @@ fn local_workspace_restores_pins_and_recovers_only_on_read_after_sleep() {
         Err("profile_changed")
     );
     fresh.shutdown();
+}
+
+#[test]
+#[ignore = "requires the offline daemon binary"]
+fn previous_bookmarks_preserve_pins_and_profiles_when_the_daemon_upgrades() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let old = std::env::var_os("ADE_TEST_015_BINARY")
+        .map(PathBuf::from)
+        .unwrap_or_else(binary);
+    let a = setup(dir, "first");
+    let b = setup(dir, "second");
+    let original = Studio::default();
+    let mut expected = vec![];
+    for profile in [&a, &b] {
+        let view = original
+            .connect(dir, &old, |_| Ok(profile.clone()))
+            .unwrap();
+        let id = text(&view, "id");
+        let first = original
+            .operation(id, "session_open", json!({"request_id":"selected"}))
+            .unwrap();
+        original
+            .operation(id, "session_open", json!({"request_id":"later"}))
+            .unwrap();
+        original
+            .remember(dir, id, text(&first, "session_id").into(), 1)
+            .unwrap();
+        expected.push((text(&view, "key").to_owned(), first["session_id"].clone()));
+    }
+    original.shutdown();
+    let path = dir.join("workspaces.json");
+    let prior: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(prior["entries"].as_array().unwrap().len(), 2);
+    for entry in prior["entries"].as_array().unwrap() {
+        assert!(entry["profile"]["review"].get("claude_login").is_none());
+        assert!(entry["profile"]["review"].get("claude_settings").is_none());
+    }
+    let current = Studio::default();
+    for (key, sid) in &expected {
+        let view = current
+            .connect(dir, &binary(), |saved| {
+                Ok(saved.get(Some(key))?.profile.clone())
+            })
+            .unwrap();
+        assert_eq!(text(&view, "key"), key);
+        assert_eq!(view["initial"]["sessions"][0]["id"], *sid);
+        assert_eq!(view["initial"]["sessions"].as_array().unwrap().len(), 2);
+    }
+    current.shutdown();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(),
+        prior
+    );
+}
+
+#[test]
+#[ignore = "requires the offline daemon binary"]
+fn automatic_reconnect_does_not_run_a_replaced_bundled_daemon() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let work = root.join("project");
+    fs::create_dir(&work).unwrap();
+    let dir = root.join("desktop");
+    let profile = persistent_test_profile(&dir, &work);
+    let program = root.join("sidecar");
+    fs::copy(binary(), &program).unwrap();
+    let studio = Studio::default();
+    let view = studio.connect(&dir, &program, |_| Ok(profile)).unwrap();
+    let id = text(&view, "id");
+    studio
+        .state()
+        .unwrap()
+        .active(id)
+        .unwrap()
+        .link
+        .lock()
+        .unwrap()
+        .stop_test_child();
+    let next = root.join("new-sidecar");
+    fs::copy(binary(), &next).unwrap();
+    fs::rename(&next, &program).unwrap();
+    assert_eq!(
+        studio.operation(id, "state", json!({})),
+        Err("launcher_changed")
+    );
+    studio.shutdown();
 }

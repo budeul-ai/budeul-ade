@@ -14,9 +14,9 @@ pub struct Review {
     extensions: usize,
     #[serde(default)]
     native: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     claude_login: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     claude_settings: bool,
     checks: usize,
 }

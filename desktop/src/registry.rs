@@ -1,5 +1,5 @@
 //! Local bookmarks only. A profile is not an authorization to use any other
-//! assignment. Session pins are scoped to a verified lease and working tree.
+//! assignment. Session pins require a verified owner scope and working tree.
 use crate::{
     Result,
     profile::{Profile, hash, private_file, read_private, write},

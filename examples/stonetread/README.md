@@ -2,7 +2,7 @@
 
 # StoneTread controller
 
-Use sibling checkouts of `budeul-ade` and `stonetread`. The standalone Cargo manifest uses the local StoneTread crate with its `mcp` feature. The recovery and review tests use StoneTread 0.3.11 (`1f183e0`) and Rust 1.100. Run from the ADE root as an unprivileged user.
+Use sibling checkouts of `budeul-ade` and `stonetread`. The standalone Cargo manifest uses the local StoneTread crate with its `mcp` feature. The recovery and review tests use StoneTread 0.3.12 (`7585bac`) and Rust 1.100. Run from the ADE root as an unprivileged user.
 
 ```sh
 python3 examples/stonetread/run.py
@@ -105,11 +105,21 @@ reported outcomes independently. Run the commands from the ADE root.
 cargo build --locked
 cargo build --manifest-path examples/stonetread/Cargo.toml
 model="$HOME/ade-private/model.json"
+python3 scripts/test-claude-recovery.py --model-env "$model" --mode rotate
 python3 scripts/test-claude-recovery.py --model-env "$model" --mode cancel
 python3 scripts/test-claude-recovery.py --model-env "$model" --mode expire
 python3 scripts/test-claude-recovery.py --model-env "$model" --mode deny
 python3 scripts/test-claude-recovery.py --model-env "$model" --old /path/to/v0.1.3/budeul-ade
+python3 scripts/test-claude-recovery.py --model-env "$model" --old /path/to/v0.1.5/budeul-ade
 ```
+
+Fresh trials use independent local worker and reviewer tokens. In `rotate`
+the original worker loses access while a Write waits. Its replacement can
+read the turn. The reviewer allows only the exact disposable file creation.
+The running job finishes and the original worker's pending follow-up is
+discarded. With `--old` the assignment retains its managed authorization.
+For v0.1.5 the script also compares database rows, file contents, receipts,
+provider history and access before continuing the conversation.
 
 The Python host starts a Write, queues a correction and replaces the listener
 while approval is pending. In `cancel` and `expire` a new StoneTread runtime
@@ -225,7 +235,7 @@ and the example to exercise two workspaces and reconnect offline.
 
 ## Verify the complete flow
 
-The independent CI job checks out StoneTread 0.3.11 at `1f183e0` and runs
+The independent CI job checks out StoneTread 0.3.12 at `7585bac` and runs
 `scripts/check-stonetread.sh`. It uses temporary files, a fixture CLI and
 real protocol transports for interrupts, rejections, timeouts, listener
 replacement, event subscriptions and history projection. The main daemon
@@ -242,7 +252,16 @@ python3 examples/stonetread/test_live.py --model-env "$HOME/ade-private/model.js
 python3 examples/stonetread/test_live.py --model-env "$HOME/ade-private/model.json" --allow-test-diff
 ```
 
-The live planner must use `workspace_events` and `session_history` in
+The primary trial uses a synthetic preference file and a real isolated
+Claude Code session. Add `--worker-login` to exercise the coding CLI's own
+login, settings and transcript storage on a trusted computer. The planner
+continues to use the separate setup file. The test expects Opus, Sonnet and
+a personal default that differs from Opus with low Effort. It rotates a
+reviewer and retires two independent clients while an edit waits. Old
+credentials must receive HTTP 401. It verifies a one-turn override followed
+by a return to the configured Model and Effort.
+
+The live planner must use `workspace_capabilities`, `workspace_events` and `session_history` in
 addition to the editing tools. A second, offline assignment demonstrates
 isolation during approval. The test closes the first interrupted reviewer,
 reconstructs the question and checks the recorded decision in a new process.
@@ -251,4 +270,23 @@ a test adapter responds only to the expected disposable JSON edits.
 An approval run checks the patch, receipt digest, unmodified marker and
 conversation recall. A deliberate denial checks the blocked operation.
 Set `ADE_TEST_BINARY` to an absolute path to exercise a verified release
-daemon directly, including a sidecar from the installed macOS app.
+daemon directly, including a sidecar from the installed macOS app. For
+cross-compiled tests, set `ADE_TEST_CONTROLLER` to the matching StoneTread
+example executable.
+
+### Direct profile trial
+
+The following paid, opt-in checks drive ADE MCP directly. Each uses three
+turns in one read-only assignment with two listener replacements. Choose an
+alternate Model and Effort different from your configured defaults.
+The test checks CLI-reported Model IDs, requested Effort, replay, exact
+recall and an inert project hook. Native login uses the CLI user's transcript
+storage. Use the second command for isolated session homes.
+
+```sh
+python3 examples/stonetread/test_profile.py --login --alternate sonnet --effort low
+python3 examples/stonetread/test_profile.py --model-env "$HOME/ade-private/model.json" --alternate sonnet
+```
+
+Add `--preferences /absolute/owner/settings.json` to read a specific trusted
+settings projection. Never put authentication in the preferences file.

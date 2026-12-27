@@ -11,6 +11,7 @@ export function modelLabel(catalog, id, full=false) {
   return full && id && row.display_name !== id ? row.display_name + " · " + id : row.display_name;
 }
 export function modelHint(catalog, id, available) {
+  if (catalog?.error==="invalid_claude_profile") return "Check Claude Code settings.json and its file permissions.";
   if (catalog?.preference_unavailable && !id)
     return "Your Claude Code Model is unavailable. Choose another Model or refresh in settings.";
   if (catalog && !catalog.available)
@@ -37,6 +38,32 @@ export function fillChoice(el, entries, selected, disabled) {
   el.value = selected ?? "";
   el.disabled = !!disabled;
   el.parentElement.classList.toggle("chosen",!!selected);
+}
+// A different Model can make auto available again. Ask the same resolver
+// used at launch and drop replies that belong to a different view or draft.
+function permissionChoices(controller,id,policy,selection,overrides) {
+  const state=controller.runtime.view;
+  const current=selection?.permission_modes || policy.permission_modes;
+  if (!overrides.model || !policy.model_catalog) {
+    state.modePreview=null;
+    return current;
+  }
+  const saved=selection?.settings || {};
+  const preview={...saved,options:{...saved.options,...overrides}};
+  const key=JSON.stringify([id,preview,policy.model_catalog,policy.permission_modes,
+    policy.defaults,policy.profiles?.[saved.profile],selection?.revision]);
+  if (state.modePreview?.key!==key) {
+    const entry=state.modePreview={key,modes:current};
+    controller.api("workspace_capabilities",{preview}).then(result=>{
+      if (controller.runtime.view!==state || state.modePreview!==entry) return;
+      entry.modes=result.preview?.permission_modes || current;
+      controller.drawControls();
+    }).catch(()=>{
+      // Retain the narrower saved choices. The daemon still checks every start.
+      if (state.modePreview===entry) state.modePreview=null;
+    });
+  }
+  return state.modePreview.modes;
 }
 export function drawExecution(controller,id, disabled, fresh, active) {
   const {view,runtime}=controller;
@@ -148,6 +175,6 @@ export function drawExecution(controller,id, disabled, fresh, active) {
   const effort = selection?.settings?.options?.effort ??
     inheritedEffort(policy,selection?.settings?.profile,selected);
   choice("runEffort","effort",efforts,efforts.length ? "Effort" : "No Effort",effort || null);
-  const modes = selection?.permission_modes || policy.permission_modes;
+  const modes = permissionChoices(controller,id,policy,selection,overrides);
   choice("runMode","permission_mode",modes.filter(m=>m!=="auto" || model?.supports_auto!==false),"Permission mode");
 }

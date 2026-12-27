@@ -21,7 +21,7 @@ look up the original turn, and send a follow-up in the same session. The
 
 | Tool | Current behavior |
 | --- | --- |
-| `workspace_capabilities` | Inspect policy and supported operations without a model call. |
+| `workspace_capabilities` | Inspect policy, authorization mode and available CLI choices without starting a turn. |
 | `workspace_events` | Resume a workspace event cursor or wait for activity and pending approvals. |
 | `session_history` | Read bounded pages across selected conversations with optional verified answers. |
 | `session_list` | Discover sessions and their latest turns within an assignment. |
@@ -44,6 +44,13 @@ Sessions have independent histories and share files. The operator can enable
 edits, named test commands, and local export of selected evidence. A separate
 supervisor can continue a turn through a listener restart. If the outcome
 becomes uncertain, ADE blocks further execution in that assignment.
+
+Personal workspaces persist across restarts. The [local operator](docs/linux.md#personal-headless-workspace)
+can grant each MCP client independent worker, reviewer or settings access.
+A host can still assign work using an expiring managed lease. The
+[Claude Code integration](docs/protocol.md#claude-code-model-discovery) can
+query the installed CLI for allowed Model and Effort choices and apply
+trusted preferences to future turns.
 
 Try the [two-turn demo](README.md#try-two-turns-offline) without a model account.
 
