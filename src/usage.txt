@@ -5,6 +5,10 @@ budeul-ade snapshot --config FILE
 budeul-ade export-range --config FILE --from UUID --through UUID --base-sha256 HASH --out NEW_DIRECTORY
 budeul-ade receipt --config FILE --turn UUID
 budeul-ade export --config FILE --turn UUID --out NEW_DIRECTORY
+budeul-ade access list --config FILE
+budeul-ade access issue --config FILE --client NAME --role worker|reviewer|settings --token-out NEW_FILE [--until UNIX]
+budeul-ade access rotate --config FILE --client NAME --expect VERSION --token-out NEW_FILE [--until UNIX]
+budeul-ade access revoke --config FILE --client NAME --expect VERSION
 budeul-ade lease status --config FILE
 budeul-ade lease renew --config FILE --expect WORKSPACE GENERATION EPOCH EXPIRY --until UNIX
 budeul-ade lease handoff --config FILE --expect WORKSPACE GENERATION EPOCH EXPIRY --until UNIX --token-out NEW_FILE

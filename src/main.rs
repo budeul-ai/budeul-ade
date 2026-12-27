@@ -42,6 +42,7 @@ fn main() -> ExitCode {
 fn start() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
+        [cmd, rest @ ..] if cmd == "access" => store::access::command(rest),
         [cmd, rest @ ..] if cmd == "lease" => lease::command(rest),
         [cmd] if cmd == "__supervise" => runner::supervise(),
         [cmd] if cmd == "--version" => {

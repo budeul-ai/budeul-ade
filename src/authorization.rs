@@ -16,7 +16,7 @@ pub enum Access {
     Local,
 }
 
-#[derive(Clone, Copy, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Role {
     #[default]
     Worker,
@@ -28,13 +28,23 @@ pub enum Role {
 // A request keeps only the verified fingerprint. The bearer is discarded at entry.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Grant {
-    #[serde(skip)]
+    #[serde(default)]
     pub role: Role,
     pub epoch: i64,
     proof: String,
 }
 
 impl Grant {
+    pub(crate) fn client(role: Role, proof: String) -> Self {
+        Self {
+            role,
+            epoch: 1,
+            proof,
+        }
+    }
+    pub(crate) fn fingerprint(&self) -> &str {
+        &self.proof
+    }
     pub fn can_manage(&self) -> bool {
         matches!(self.role, Role::Settings | Role::Operator)
     }
@@ -96,6 +106,9 @@ impl Config {
     }
 
     pub fn authenticate(&self, bearer: &str, settings_key: Option<&SettingsKey>) -> Option<Grant> {
+        if self.local() {
+            return crate::store::access::authenticate(self, bearer);
+        }
         let lease = self.lease().ok()?;
         if let Some(primary) = lease.authenticate(bearer) {
             return Some(primary);
@@ -133,7 +146,13 @@ impl Config {
         Ok(self.lease()?.operator_grant())
     }
     pub fn permits(&self, grant: &Grant) -> Result<bool> {
+        self.permits_in(None, grant)
+    }
+    pub fn permits_in(&self, db: Option<&rusqlite::Connection>, grant: &Grant) -> Result<bool> {
         if self.local() {
+            if grant.role != Role::Operator {
+                return crate::store::access::permits(self, db, grant);
+            }
             let owner = self.owner_grant()?;
             return Ok(grant.epoch == owner.epoch
                 && bool::from(owner.proof.as_bytes().ct_eq(grant.proof.as_bytes())));
@@ -153,6 +172,11 @@ impl Config {
         Ok(deadline.min(self.lease()?.expires_at))
     }
     pub fn running_grant(&self, grant: &Grant) -> Result<bool> {
+        // After dispatch the local supervisor owns the running turn. Each
+        // pending approval and queued child still needs its own authorization.
+        if self.local() {
+            return Ok(true);
+        }
         self.permits(grant)
     }
 }

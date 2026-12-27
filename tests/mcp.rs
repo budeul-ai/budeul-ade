@@ -26,6 +26,9 @@ use tempfile::TempDir;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
+#[path = "mcp/access.rs"]
+mod access;
+
 #[path = "mcp/events.rs"]
 mod events;
 

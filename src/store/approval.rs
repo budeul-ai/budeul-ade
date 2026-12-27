@@ -147,6 +147,9 @@ pub(super) fn inspect(db: &Connection, cfg: &Config, grant: &Grant, a: Review) -
 }
 
 pub(super) fn decide(db: &Connection, cfg: &Config, grant: &Grant, a: Decide) -> Result<Value> {
+    if cfg.local() && grant.role == crate::config::Role::Reviewer && a.review_id.is_none() {
+        return Err(crate::Error::ReviewMismatch);
+    }
     let decision = match a.decision {
         Decision::Allow => "allow",
         Decision::Deny => "deny",
@@ -171,7 +174,7 @@ pub(super) fn decide(db: &Connection, cfg: &Config, grant: &Grant, a: Decide) ->
             }
             // The review check can read files. Recheck expiry and current
             // authorization just before publishing a decision.
-            if !cfg.permits(grant)? {
+            if !cfg.permits_in(Some(db), grant)? {
                 return Err(crate::Error::LeaseChanged);
             }
             if db.execute(

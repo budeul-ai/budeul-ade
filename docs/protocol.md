@@ -262,6 +262,25 @@ clock deadline. Loopback HTTP still requires an authorized bearer. Existing
 configurations containing `lease_file` retain the managed epoch, expiration,
 revocation, and handoff rules. A malformed or missing grant fails closed.
 
+### Client access
+
+In a local assignment, [issue independent credentials](linux.md#independent-local-mcp-clients)
+and send the one matching the caller as the MCP bearer. Workers share
+session control and can explicitly cancel a turn. Reviewers can discover
+sessions, read status and metadata, inspect pending decisions and respond
+using their own `review_id`. They cannot start or cancel turns, read answers
+or grant settings access. Settings clients can only inspect capabilities
+and update workspace preferences. The local owner is never a network role.
+
+Each expiry or revocation blocks future access and stops that client's
+subscription. The old bearer gets HTTP 401. A caller losing authority in
+flight can see `lease_changed`. Active jobs belong to the supervisor once
+launched. A new authorized reviewer can still handle a pending request.
+A queued instruction must pass authorization again at promotion or it is
+discarded. An explicit `turn_cancel` remains a separate operation. Status,
+review references and cursor access always require a current credential.
+Managed workspaces retain their previous handoff and expiration policy.
+
 ## Upgrades
 
 The listener upgrades schema versions 1, 2 and 3 to version 4 with additive
