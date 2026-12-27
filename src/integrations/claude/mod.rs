@@ -10,8 +10,8 @@ use crate::{
     config::{Config, SETUP_TOKEN, Tools},
     evidence::Capture,
     execution::{Effort, Mode, ResolvedExecution},
-    runner::Job,
-    store::{Outcome, Store},
+    operation::{Job, Outcome},
+    store::Store,
 };
 use serde_json::Value;
 use std::{

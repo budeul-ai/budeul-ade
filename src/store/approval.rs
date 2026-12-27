@@ -3,8 +3,8 @@
 use super::{Db, Store, event};
 use crate::{
     Result,
+    command::{Decide, Decision},
     config::{Grant, now},
-    protocol::{Decide, Decision},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};

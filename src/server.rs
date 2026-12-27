@@ -4,8 +4,9 @@ mod ui;
 
 use crate::{
     Result,
+    command::Action,
     config::{Config, Grant},
-    protocol::{self, Action},
+    protocol,
     store::{self, Store},
 };
 use axum::{
@@ -49,6 +50,15 @@ struct Ade {
 }
 
 impl Ade {
+    fn execute(&self, grant: &Grant, action: Action) -> Result<Value> {
+        let result = crate::application::execute(&self.db, &self.cfg, grant, action)?;
+        let response = protocol::render(result)?;
+        if !self.cfg.lease()?.permits(grant) {
+            return Err("lease_changed");
+        }
+        Ok(response)
+    }
+
     async fn dispatch(
         &self,
         request: CallToolRequestParams,
@@ -57,20 +67,6 @@ impl Ade {
         let grant = grant.ok_or("lease_changed")?;
         let args = Value::Object(request.arguments.unwrap_or_default());
         let mut action = Action::parse(request.name.as_ref(), args)?;
-        // A reviewer credential has a separate, read-and-decide-only tool surface.
-        if grant.role == crate::config::Role::Reviewer
-            && !matches!(
-                action,
-                Action::Decide(_) | Action::Read(_) | Action::Capabilities(_) | Action::List(_)
-            )
-        {
-            return Err("reviewer_read_only");
-        }
-        if grant.role == crate::config::Role::Settings
-            && !matches!(action, Action::Workspace(_) | Action::Capabilities(_))
-        {
-            return Err("settings_only");
-        }
         // Only turn_read can wait. Never put a mutation in a retry loop.
         let wait = match &action {
             Action::Read(a) if a.wait_ms > 0 => Some((
@@ -84,14 +80,9 @@ impl Ade {
         loop {
             let ade = self.clone();
             let current = grant.clone();
-            let page = tokio::task::spawn_blocking(move || {
-                ade.db
-                    .lock()
-                    .map_err(|_| "storage_unavailable")?
-                    .call(&ade.cfg, current, action)
-            })
-            .await
-            .map_err(|_| "internal_error")??;
+            let page = tokio::task::spawn_blocking(move || ade.execute(&current, action))
+                .await
+                .map_err(|_| "internal_error")??;
             let Some((read, deadline)) = &wait else {
                 return Ok(page);
             };

@@ -11,10 +11,10 @@ mod workspace;
 
 use crate::{
     Result,
+    command::{Action, Choice, Reply, Start},
     config::{Config, Grant, digest, now},
     evidence::Evidence,
-    protocol::{Action, Choice, Start},
-    runner,
+    operation::{Outcome, PendingTurn},
 };
 use nix::libc;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -39,33 +39,11 @@ impl<T> Db<T> for rusqlite::Result<T> {
 
 pub struct Store(Connection);
 
-pub struct Outcome {
-    pub status: &'static str,
-    pub error: Option<&'static str>,
-    pub answer: Option<String>,
-    pub claude_id: Option<String>,
-    pub exit_code: Option<i32>,
-    pub cost_usd: Option<f64>,
-}
-
-impl Outcome {
-    pub fn success() -> Self {
-        Self {
-            status: "succeeded",
-            error: None,
-            answer: None,
-            claude_id: None,
-            exit_code: None,
-            cost_usd: None,
-        }
-    }
-    pub fn error(status: &'static str, error: &'static str) -> Self {
-        Self {
-            status,
-            error: Some(error),
-            ..Self::success()
-        }
-    }
+/// Constructed only after a successful transaction. Consuming this value
+/// transfers the single launch instruction to the application.
+pub struct Committed {
+    pub reply: Reply,
+    pub launch: Option<(Config, PendingTurn)>,
 }
 
 pub fn lock(cfg: &Config, name: &str) -> Result<Option<File>> {
@@ -233,7 +211,7 @@ impl Store {
         tx.commit().db()
     }
 
-    pub fn call(&mut self, cfg: &Config, grant: Grant, action: Action) -> Result<Value> {
+    pub fn commit(&mut self, cfg: &Config, grant: &Grant, action: Action) -> Result<Committed> {
         self.reconcile(cfg, false)?;
         // Admission has already persisted any epoch advance. A read should not
         // block the independent supervisor while sizing a large result page.
@@ -245,7 +223,7 @@ impl Store {
         } else {
             self.tx()?
         };
-        authorize(&tx, cfg, &grant)?;
+        authorize(&tx, cfg, grant)?;
         let runtime = match &action {
             Action::Open(_)
             | Action::Settings(_)
@@ -257,10 +235,10 @@ impl Store {
         let cfg = runtime.as_ref();
         let mut start = None;
         let reply = match action {
-            Action::Workspace(a) => workspace::configure(&tx, cfg, &grant, a)?,
+            Action::Workspace(a) => workspace::configure(&tx, cfg, grant, a)?,
             Action::Settings(a) => settings::configure(&tx, cfg, a)?,
-            Action::Decide(a) => approval::decide(&tx, &grant, a)?,
-            Action::Followup(a) => followup::call(&tx, cfg, &grant, a)?,
+            Action::Decide(a) => approval::decide(&tx, grant, a)?,
+            Action::Followup(a) => followup::call(&tx, cfg, grant, a)?,
             Action::List(a) => read::sessions(&tx, a)?,
             Action::Capabilities(a) => {
                 let mut result = cfg.capabilities(quarantined(&tx)?);
@@ -370,7 +348,14 @@ impl Store {
                 start = pending;
                 reply
             }
-            Action::Read(a) => read::turn(&tx, a)?,
+            Action::Read(a) => {
+                let page = read::turn(&tx, a)?;
+                tx.commit().db()?;
+                return Ok(Committed {
+                    reply: Reply::Turn(Box::new(page)),
+                    launch: None,
+                });
+            }
             Action::Cancel(a) => {
                 let (request, status): (String, String) = tx
                     .query_row(
@@ -401,16 +386,10 @@ impl Store {
             }
         };
         tx.commit().db()?;
-        if let Some(PendingTurn { id, prompt }) = start {
-            // The committed request is the only thing that may cause a spawn.
-            // A retry after a lost reply only reads the captured identity.
-            runner::launch(cfg, grant.clone(), &id, prompt)?;
-        }
-        // Never disclose a result to a worker replaced during the operation.
-        if !cfg.lease()?.permits(&grant) {
-            return Err("lease_changed");
-        }
-        Ok(reply)
+        Ok(Committed {
+            reply: Reply::Value(reply),
+            launch: start.map(|pending| (runtime.into_owned(), pending)),
+        })
     }
 
     pub fn claim(
@@ -541,11 +520,6 @@ impl Store {
         tx.commit().db()?;
         Ok(next)
     }
-}
-
-pub struct PendingTurn {
-    pub id: String,
-    pub prompt: String,
 }
 
 fn reserve_turn(

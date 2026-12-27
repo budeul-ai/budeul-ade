@@ -1,7 +1,7 @@
 //! Explicitly opt into a previously confirmed conversation after upgrading.
 //! An old denial on the first turn has no trusted provider ID to resume.
 use super::{Db, export, quarantined, session};
-use crate::{Result, protocol::Cancel};
+use crate::{Result, command::Cancel};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use uuid::Uuid;

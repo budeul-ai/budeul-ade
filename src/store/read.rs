@@ -2,14 +2,11 @@
 use super::{Db, STORAGE, quarantined, reference, references, session};
 use crate::{
     Result,
-    protocol::{List, Read, View},
+    command::{EVENT_PAGE as PAGE, List, Read, TurnData, View, position},
 };
-use rmcp::model::CallToolResult;
+
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
-
-const PAGE: i64 = 32;
-const SMALL: &str = "budget_too_small";
 
 pub(super) fn sessions(db: &Connection, args: List) -> Result<Value> {
     // Anchor by immutable public ID. No offset scan or private row ID on the wire.
@@ -46,70 +43,7 @@ pub(super) fn sessions(db: &Connection, args: List) -> Result<Value> {
     Ok(json!({"sessions": rows, "next_cursor":next, "quarantined":quarantined(db)?}))
 }
 
-fn encoded_size(value: &Value) -> usize {
-    serde_json::to_vec(&CallToolResult::structured(value.clone())).map_or(usize::MAX, |v| v.len())
-}
-
-fn position(a: &Read, prefix: &str) -> Result<usize> {
-    match &a.page_token {
-        None => Ok(a.cursor as usize),
-        Some(token) => token
-            .strip_prefix(prefix)
-            .and_then(|s| s.parse::<usize>().ok())
-            .filter(|v| *v <= i64::MAX as usize)
-            .ok_or("invalid_cursor"),
-    }
-}
-
-fn answer_page(
-    mut result: Value,
-    answer: Option<String>,
-    prefix: &str,
-    start: usize,
-    budget: usize,
-) -> Result<Value> {
-    let Some(text) = answer else {
-        if start != 0 {
-            return Err("invalid_cursor");
-        }
-        result["has_more"] = json!(false);
-        return Ok(result);
-    };
-    if !text.is_char_boundary(start) {
-        return Err("invalid_cursor");
-    }
-    // Reserve the largest possible cursor. Each input byte occurs in structured
-    // JSON and in an escaped JSON string. Count both in one pass, then verify
-    // the complete serialized result in the caller.
-    result["answer_chunk"] = json!("");
-    result["has_more"] = json!(false);
-    result["next_page_token"] = json!(format!("{prefix}{}", text.len()));
-    let mut left = budget.saturating_sub(encoded_size(&result));
-    let mut end = start;
-    for byte in text[start..].bytes() {
-        let size = match byte {
-            b'"' | b'\\' => 6,
-            b'\n' | b'\t' | b'\r' | 8 | 12 => 5,
-            0..=31 => 13,
-            _ => 2,
-        };
-        if size > left {
-            break;
-        }
-        left -= size;
-        end += 1;
-    }
-    let end = text.floor_char_boundary(end);
-    if start == end && end != text.len() {
-        return Err(SMALL);
-    }
-    result["answer_chunk"] = json!(&text[start..end]);
-    result["has_more"] = json!(end < text.len());
-    result["next_page_token"] = json!(format!("{prefix}{end}"));
-    Ok(result)
-}
-
-pub(super) fn turn(db: &Connection, a: Read) -> Result<Value> {
+pub(super) fn turn(db: &Connection, a: Read) -> Result<TurnData> {
     let (selector, key) = match (&a.turn_id, &a.request_id) {
         (Some(id), None) => ("id", id),
         (None, Some(id)) => ("request_id", id),
@@ -174,7 +108,6 @@ pub(super) fn turn(db: &Connection, a: Read) -> Result<Value> {
         result["check"] = check;
     }
     result["artifacts"] = Value::Array(references(db, &id)?);
-    let budget = a.max_bytes.unwrap_or(60 * 1024) as usize;
     let prefix = format!(
         "{}:{id}:",
         if a.view == Some(View::Answer) {
@@ -184,64 +117,35 @@ pub(super) fn turn(db: &Connection, a: Read) -> Result<Value> {
         }
     );
     let start = position(&a, &prefix)?;
-    match a.view {
-        Some(View::Status) => {
-            return (encoded_size(&result) <= budget)
-                .then_some(result)
-                .ok_or(SMALL);
-        }
-        Some(View::Answer) => {
-            let page = answer_page(result, answer, &prefix, start, budget)?;
-            return (encoded_size(&page) <= budget).then_some(page).ok_or(SMALL);
-        }
-        None => {
-            if let Some(answer) = answer {
-                result["answer"] = json!(answer);
-            }
-        }
-        Some(View::Events) => (),
-    }
-    let mut stmt = db
+    let events = if matches!(a.view, Some(View::Events) | None) {
+        let mut stmt = db
         .prepare(
             "SELECT seq,kind,text FROM events WHERE turn_id=?1 AND seq>?2 ORDER BY seq LIMIT ?3",
         )
         .db()?;
-    let mut events = stmt.query_map(params![id, start as i64, PAGE+1], |r| {
+        let events = stmt.query_map(params![id, start as i64, PAGE+1], |r| {
         Ok(json!({"seq":r.get::<_,i64>(0)?,"kind":r.get::<_,String>(1)?,"text":r.get::<_,String>(2)?}))
     }).db()?.collect::<rusqlite::Result<Vec<_>>>().db()?;
-    if events.is_empty() {
-        let last: i64 = db
-            .query_row("SELECT max(seq) FROM events WHERE turn_id=?1", [id], |r| {
-                r.get(0)
-            })
-            .db()?;
-        if start as i64 > last {
-            return Err("invalid_cursor");
-        }
-    }
-    let count = events.len();
-    if a.view == Some(View::Events) {
-        // A single event is atomic. Return an explicit error if it cannot fit.
-        let mut n = count.min(PAGE as usize);
-        loop {
-            let seq = start + n;
-            result["next_page_token"] = json!(format!("{prefix}{seq}"));
-            result["has_more"] = json!(n < count);
-            result["events"] = json!(&events[..n]);
-            if encoded_size(&result) <= budget {
-                return Ok(result);
+        if events.is_empty() {
+            let last: i64 = db
+                .query_row("SELECT max(seq) FROM events WHERE turn_id=?1", [id], |r| {
+                    r.get(0)
+                })
+                .db()?;
+            if start as i64 > last {
+                return Err("invalid_cursor");
             }
-            if n <= 1 {
-                return Err(SMALL);
-            }
-            n /= 2;
         }
-    }
-    result["has_more"] = json!(count > PAGE as usize);
-    events.truncate(PAGE as usize);
-    result["next_cursor"] = events
-        .last()
-        .map_or_else(|| json!(a.cursor), |e| e["seq"].clone());
-    result["events"] = Value::Array(events);
-    Ok(result)
+        events
+    } else {
+        Vec::new()
+    };
+    Ok(TurnData {
+        request: a,
+        result,
+        answer,
+        events,
+        start,
+        prefix,
+    })
 }

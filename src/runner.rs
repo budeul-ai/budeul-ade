@@ -7,8 +7,8 @@ use crate::{
     Result,
     config::{Config, Grant},
     evidence::{Capture, Evidence},
-    launcher::Launcher,
-    store::{self, Outcome, Store},
+    operation::{Job, Outcome},
+    store::{self, Store},
 };
 use nix::{
     errno::Errno,
@@ -16,7 +16,7 @@ use nix::{
     unistd::Pid,
 };
 use rustix::process::{WaitId, WaitIdOptions, waitid};
-use serde::{Deserialize, Serialize};
+
 use std::{
     env,
     io::{self, Read},
@@ -27,27 +27,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Serialize, Deserialize)]
-pub(crate) struct Job {
-    pub(crate) cfg: Config,
-    pub(crate) launcher: Launcher,
-    pub(crate) grant: Grant,
-    pub(crate) id: String,
-    prompt: String,
-}
-
-pub fn launch(cfg: &Config, grant: Grant, id: &str, prompt: String) -> Result<()> {
+pub fn launch(cfg: Config, grant: Grant, id: String, prompt: String) -> Result<()> {
     let job = Job {
-        cfg: cfg.clone(),
         launcher: cfg.launcher.clone().ok_or("launcher_unavailable")?,
         grant,
-        id: id.into(),
+        id,
+        cfg,
         prompt,
     };
     let mut child = Command::new(env::current_exe().map_err(|_| "supervisor_unavailable")?)
         .arg("__supervise")
         .env_clear()
-        .current_dir(&cfg.state_dir)
+        .current_dir(&job.cfg.state_dir)
         .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())

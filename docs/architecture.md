@@ -80,8 +80,9 @@ quarantines the assignment. Never retry uncertain work automatically.
 7. Test the full upgrade and recovery matrix again. Remove obsolete paths
    only after their callers and supported data versions are accounted for.
 
-These are proposed boundaries. The current store still dispatches a newly
-committed launch. The [protocol guide](protocol.md) defines the external
+These are proposed boundaries. The [application](../src/application.rs) consumes a committed launch once
+after dropping the store lock. The [MCP page encoder](../src/protocol/page.rs)
+enforces wire-size limits outside SQLite. The [protocol guide](protocol.md) defines the external
 contract.
 
 ## Repeat the operator baseline

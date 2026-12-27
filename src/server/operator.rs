@@ -1,6 +1,6 @@
 //! The browser adapter and the private desktop pipe have the same command policy.
 use super::Ade;
-use crate::{Result, config::Grant, protocol::Action};
+use crate::{Result, command::Action, config::Grant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
@@ -42,7 +42,8 @@ pub(super) fn dispatch(ade: &Ade, grant: &Grant, bytes: &[u8]) -> Result<Option<
                 json!({"session_id":args["session_id"],
                   "turn_id":parent,"request_id":key,"action":"withdraw"}),
             )?;
-            let result = db.call(cfg, grant.clone(), action)?;
+            drop(db);
+            let result = ade.execute(grant, action)?;
             Some(json!({"delivery":result["delivery"]}).to_string())
         }
         "workspace_settings"
@@ -57,7 +58,8 @@ pub(super) fn dispatch(ade: &Ade, grant: &Grant, bytes: &[u8]) -> Result<Option<
         | "turn_cancel"
         | "turn_read" => {
             let action = Action::parse(&call.name, call.arguments)?;
-            Some(db.call(cfg, grant.clone(), action)?.to_string())
+            drop(db);
+            Some(ade.execute(grant, action)?.to_string())
         }
         _ => return Err("unknown_tool"),
     };

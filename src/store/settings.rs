@@ -3,9 +3,9 @@
 use super::{Db, STORAGE};
 use crate::{
     Result,
+    command::{Choice, Settings},
     config::{Config, digest},
     execution::ResolvedExecution,
-    protocol::{Choice, Settings},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
