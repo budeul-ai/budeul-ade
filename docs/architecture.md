@@ -83,3 +83,16 @@ quarantines the assignment. Never retry uncertain work automatically.
 These are proposed boundaries. The current store still dispatches a newly
 committed launch. The [protocol guide](protocol.md) defines the external
 contract.
+
+## Repeat the operator baseline
+
+Run `cargo build --release --locked --features query-metrics` followed by
+`python3 scripts/benchmark-control.py`. The optional diagnostic build emits
+one statement count on stderr for each assembled snapshot. It never prints
+SQL text or parameter values. The standard build omits the counter.
+
+The fixture seeds 50 sessions with 20 small turns each. It times three full
+refreshes and then sends a reviewer decision or a cancellation two milliseconds
+after requesting another refresh. Each latency sample ends at the MCP reply.
+Run on the same host and compare identical workloads. These are local diagnostic
+measurements. They do not measure process termination or a remote network.

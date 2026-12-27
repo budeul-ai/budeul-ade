@@ -160,6 +160,8 @@ fn snapshot(
     revision: Option<&str>,
     pinned: Option<&str>,
 ) -> Result<String> {
+    #[cfg(feature = "query-metrics")]
+    let _measurement = metrics::begin(conn);
     let db = conn.transaction().db()?;
     ensure_binding(&db, cfg)?;
     let mut remaining = if metadata_only { 0 } else { OUTPUT_LIMIT };
@@ -299,5 +301,27 @@ pub fn write(cfg: &Config, out: &Path, watch: bool, metadata_only: bool) -> Resu
         }
         replace(&dir, "watch.js", &format!("pulse({last},{})", now()))?;
         thread::sleep(Duration::from_secs(1));
+    }
+}
+
+#[cfg(feature = "query-metrics")]
+mod metrics {
+    use rusqlite::{Connection, trace::TraceEventCodes};
+    use std::cell::Cell;
+    thread_local! {static COUNT:Cell<usize>=const {Cell::new(0)};}
+
+    pub struct Measurement;
+    pub fn begin(conn: &Connection) -> Measurement {
+        COUNT.set(0);
+        conn.trace_v2(
+            TraceEventCodes::SQLITE_TRACE_STMT,
+            Some(|_| COUNT.set(COUNT.get() + 1)),
+        );
+        Measurement
+    }
+    impl Drop for Measurement {
+        fn drop(&mut self) {
+            eprintln!("snapshot_statements {}", COUNT.get());
+        }
     }
 }
