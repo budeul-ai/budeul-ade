@@ -5,6 +5,7 @@ pub mod dashboard;
 mod denial;
 pub mod export;
 mod followup;
+mod history;
 mod migrations;
 mod read;
 mod settings;
@@ -208,6 +209,7 @@ impl Store {
         let tx = if matches!(
             action,
             Action::List(_)
+                | Action::History(_)
                 | Action::Read(_)
                 | Action::Capabilities(_)
                 | Action::Approvals(_)
@@ -235,6 +237,14 @@ impl Store {
             Action::Review(a) => approval::inspect(&tx, cfg, grant, a)?,
             Action::Decide(a) => approval::decide(&tx, cfg, grant, a)?,
             Action::Followup(a) => followup::call(&tx, cfg, grant, a)?,
+            Action::History(a) => {
+                let page = history::read(&tx, cfg, grant, a)?;
+                tx.commit().db()?;
+                return Ok(Committed {
+                    reply: Reply::Page(Box::new(page)),
+                    launch: None,
+                });
+            }
             Action::List(a) => read::sessions(&tx, a)?,
             Action::Capabilities(a) => {
                 let mut result = cfg.capabilities(quarantined(&tx)?);

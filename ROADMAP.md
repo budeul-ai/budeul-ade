@@ -22,6 +22,7 @@ look up the original turn, and send a follow-up in the same session. The
 | Tool | Current behavior |
 | --- | --- |
 | `workspace_capabilities` | Inspect policy and supported operations without a model call. |
+| `session_history` | Read bounded pages across selected conversations with optional verified answers. |
 | `session_list` | Discover sessions and their latest turns within an assignment. |
 | `session_settings` | Inspect allowed modes and replace future defaults using a revision check. |
 | `workspace_settings` | Configure public profiles with dedicated operator authority. |

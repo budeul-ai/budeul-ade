@@ -61,6 +61,7 @@ fn answer_page(
 pub fn render(reply: Reply) -> Result<Value> {
     let data = match reply {
         Reply::Value(v) => return Ok(v),
+        Reply::Page(page) => return collection(*page),
         Reply::Turn(d) => d,
     };
     let TurnData {
@@ -114,4 +115,42 @@ pub fn render(reply: Reply) -> Result<Value> {
         .map_or_else(|| json!(a.cursor), |e| e["seq"].clone());
     result["events"] = Value::Array(events);
     Ok(result)
+}
+
+// Measure serialized rows in both the structured result and its escaped text
+// copy. Check the final result with rmcp too, outside the writer lock.
+fn collection(page: crate::command::Page) -> Result<Value> {
+    let mut body = page.body;
+    body[page.key] = json!([]);
+    body["has_more"] = json!(false);
+    let mut content = Vec::new();
+    let mut cost = 0;
+    let total = page.rows.len();
+    for (value, cursor) in page.rows {
+        let text = value.to_string();
+        let delta = text.len()
+            + serde_json::to_vec(&text)
+                .map_err(|_| crate::Error::InternalFailure)?
+                .len()
+            - 2
+            + if content.is_empty() { 0 } else { 2 };
+        let last = body["next_cursor"].take();
+        body["next_cursor"] = Value::String(cursor);
+        let more = content.len() + 1 < total || page.more;
+        body["has_more"] = json!(more);
+        if encoded_size(&body) + cost + delta > page.max_bytes {
+            if content.is_empty() {
+                return Err(SMALL);
+            }
+            body["next_cursor"] = last;
+            body["has_more"] = json!(true);
+            break;
+        }
+        cost += delta;
+        content.push(value);
+    }
+    body[page.key] = Value::Array(content);
+    (encoded_size(&body) <= page.max_bytes)
+        .then_some(body)
+        .ok_or(SMALL)
 }

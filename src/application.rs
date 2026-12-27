@@ -20,6 +20,7 @@ pub fn execute(db: &Mutex<Store>, cfg: &Config, grant: &Grant, action: Action) -
                 | Action::Read(_)
                 | Action::Capabilities(_)
                 | Action::List(_)
+                | Action::History(_)
         )
     {
         return Err(crate::Error::ReviewerReadOnly);

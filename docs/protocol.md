@@ -25,6 +25,35 @@ Start with these authenticated calls. Neither operation launches the CLI.
 
 A replacement worker should match the returned session with its own assignment records before reading or cancelling it. The list omits prompts, request IDs, answers, private paths and provider session identifiers. A quarantined assignment still supports inspection.
 
+## Batched history
+
+```json
+{"name":"session_history","arguments":{"session_ids":["<first>","<second>"],"include_answers":true,"limit":32,"max_bytes":16384}}
+```
+
+Use one to 50 distinct session IDs from the authenticated assignment. Unknown
+sessions return `session_not_found`. Each page contains `turns`, `has_more`
+and `next_cursor`. Rows are ordered newest first across the selection. Each
+includes both IDs, status, timestamps, last sequence and any recorded error
+and receipt hash. No prompt, private provider ID, tool input, patch or log is
+returned. An idle session contributes no rows.
+
+The default is 64 turns, capped at 128 per page. The serialized MCP budget
+defaults to 61,440 bytes and is capped at 65,536, including the escaped text
+copy. A first item too large for a requested budget returns `budget_too_small`.
+While `has_more` is true, send `next_cursor` as `cursor` with the same ordered
+IDs and answer flag. It is bound to the assignment and controller. Wrong
+selections or stale cursors return `invalid_cursor`. A fresh first request
+sees new turns. Insertion order is stable across restarts, while an unfinished
+turn may complete between reads.
+
+Answers are opt-in. Only complete successful answers up to 8,192 UTF-8 bytes
+are included after checking the receipt and answer digest. For
+`answer_omitted`, page the answer with `turn_read`. A missing or inconsistent
+receipt or digest sets `unverified` and withholds that answer. Inspect the
+operator's records before relying on that result. The receipt hash is a
+reference for independent verification of locally exported artifacts.
+
 ## One conversation
 
 The host should generate and persist unique opaque request IDs before dispatch. IDs are case-sensitive printable ASCII without spaces, 1–128 bytes. Do not embed a prompt, private path or credential in one. Do not replace the ID on a timeout.

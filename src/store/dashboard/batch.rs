@@ -38,16 +38,34 @@ pub(super) fn load(
     } else {
         "NULL"
     };
+    let bulk = if control && args["format"] == "histories" {
+        let ids: Vec<String> = serde_json::from_value(args["session_ids"].clone())
+            .map_err(|_| crate::Error::InvalidArguments)?;
+        if !crate::command::valid_sessions(&ids) {
+            return Err(crate::Error::InvalidArguments);
+        }
+        Some((args["session_ids"].to_string(), ids.len()))
+    } else {
+        None
+    };
+    let (base, order, parameter) = match &bulk {
+        Some((list, _)) => (
+            "json_each(?1) j JOIN sessions s ON s.id=j.value",
+            "j.key",
+            Some(list.as_str()),
+        ),
+        None => ("sessions s", "(s.id=?1) DESC,latest DESC,s.rowid DESC", pin),
+    };
     let mut stmt = db
         .prepare_cached(&format!(
             "SELECT s.id,s.closed,s.rowid,l.label,{recovery},
         (SELECT MAX(rowid) FROM turns WHERE session_id=s.id) AS latest,
         (SELECT COUNT(*) FROM turns WHERE session_id=s.id)
-        FROM sessions s LEFT JOIN session_labels l ON s.id=l.session_id
-        ORDER BY (s.id=?1) DESC,latest DESC,s.rowid DESC LIMIT 50"
+        FROM {base} LEFT JOIN session_labels l ON s.id=l.session_id
+        ORDER BY {order} LIMIT 50"
         ))
         .db()?;
-    let mut rows = stmt.query([pin]).db()?;
+    let mut rows = stmt.query([parameter]).db()?;
     let mut counts = Vec::new();
     while let Some(row) = rows.next().db()? {
         let id: String = row.get(0).db()?;
@@ -58,12 +76,15 @@ pub(super) fn load(
         if entry["resumeTurnId"].is_null() {
             entry.as_object_mut().ok_or(STORAGE)?.remove("resumeTurnId");
         }
-        if selected {
+        if selected || bulk.is_some() {
             entry["turnCount"] = json!(count);
         }
         sessions.push(entry);
         ids.push(id);
         counts.push(count);
+    }
+    if bulk.is_some_and(|(_, count)| sessions.len() != count) {
+        return Err(crate::Error::SessionNotFound);
     }
     if sessions.is_empty() {
         return Ok(sessions);
