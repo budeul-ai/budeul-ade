@@ -97,6 +97,42 @@ impl Lease {
     }
 }
 
+/// Only the listener owns an authentication reader. Jobs carry the verified
+/// fingerprint over their private pipe and recheck it inside the claim.
+pub(crate) enum ListenerAccess {
+    Managed(Option<SettingsKey>),
+    Local(crate::store::access::Verifier),
+}
+impl ListenerAccess {
+    pub fn open(cfg: &Config, settings: Option<&std::path::Path>) -> Result<Self> {
+        if cfg.local() {
+            if settings.is_some() {
+                return Err(Error::ManagedOnly);
+            }
+            return Ok(Self::Local(crate::store::access::Verifier::open(cfg)?));
+        }
+        Ok(Self::Managed(
+            settings
+                .map(|path| SettingsKey::issue(cfg, path))
+                .transpose()?,
+        ))
+    }
+
+    pub fn authenticate(&self, cfg: &Config, bearer: &str) -> Option<Grant> {
+        match self {
+            Self::Local(reader) => reader.authenticate(cfg, bearer),
+            Self::Managed(key) => cfg.authenticate_managed(bearer, key.as_ref()),
+        }
+    }
+
+    pub fn permits(&self, cfg: &Config, grant: &Grant) -> Result<bool> {
+        match self {
+            Self::Local(reader) => reader.permits(cfg, grant),
+            Self::Managed(_) => cfg.permits(grant),
+        }
+    }
+}
+
 impl Config {
     pub fn local(&self) -> bool {
         self.access == Access::Local
@@ -105,10 +141,11 @@ impl Config {
         self.lease_file.as_deref().ok_or(Error::ManagedOnly)
     }
 
-    pub fn authenticate(&self, bearer: &str, settings_key: Option<&SettingsKey>) -> Option<Grant> {
-        if self.local() {
-            return crate::store::access::authenticate(self, bearer);
-        }
+    fn authenticate_managed(
+        &self,
+        bearer: &str,
+        settings_key: Option<&SettingsKey>,
+    ) -> Option<Grant> {
         let lease = self.lease().ok()?;
         if let Some(primary) = lease.authenticate(bearer) {
             return Some(primary);

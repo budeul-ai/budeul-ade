@@ -113,7 +113,8 @@ impl Ade {
     async fn authorized(&self, grant: &Grant) -> bool {
         let cfg = self.cfg.clone();
         let grant = grant.clone();
-        tokio::task::spawn_blocking(move || cfg.permits(&grant).unwrap_or(false))
+        let authority = self.authority.clone();
+        tokio::task::spawn_blocking(move || authority.permits(&cfg, &grant).unwrap_or(false))
             .await
             .unwrap_or(false)
     }
@@ -140,6 +141,11 @@ impl Ade {
         let mut changes = self.hub.subscribe();
         let mut last = Head::default();
         let sink = ctx.sink();
+        // A busy event journal must not reset the timer for a client that
+        // only watches approvals. No notification may skip its own recheck.
+        let period = Duration::from_secs(1);
+        let mut recheck = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             if self.hub.stopping() {
                 break;
@@ -147,7 +153,7 @@ impl Ade {
             tokio::select! {
                 _=ctx.cancelled()=>break,
                 wake=changes.changed()=>if wake.is_err(){break;},
-                _=tokio::time::sleep(Duration::from_secs(1))=> {
+                _=recheck.tick()=> {
                     if !self.authorized(&grant).await{break;}
                     continue
                 }

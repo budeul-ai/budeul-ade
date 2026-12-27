@@ -275,7 +275,9 @@ or grant settings access. Settings clients can only inspect capabilities
 and update workspace preferences. The local owner is never a network role.
 
 Each expiry or revocation blocks future access and stops that client's
-subscription. The old bearer gets HTTP 401. A caller losing authority in
+subscription. Checks before notifications and a separate periodic check
+apply even to an idle approval feed while other progress continues.
+The old bearer gets HTTP 401. A caller losing authority in
 flight can see `lease_changed`. Active jobs belong to the supervisor once
 launched. A new authorized reviewer can still handle a pending request.
 A queued instruction must pass authorization again at promotion or it is
@@ -344,7 +346,8 @@ consults the final Model's `modelSettings[id].effortLevel`, then the user's
 model-specific fallback. An empty per-model `efforts` list means unavailable.
 A null list means unknown. `permissions.defaultMode` is constrained by
 workspace policy. `default` maps to `manual` and bypass modes are ignored.
-A fixed operator catalog takes precedence over automatic profile choices.
+A fixed operator catalog or a private provider environment takes precedence
+over automatic profile choices. These configurations skip personal settings.
 Raw settings, provider routes, CLI diagnostics and account details stay
 outside the response.
 

@@ -205,6 +205,12 @@ def main():
     if prompt == "live-fixture":
         # Provider announcements cannot grant live input to a print-mode integration.
         emit("system", subtype="capabilities", live_input=True)
+    if prompt == "steady-progress":
+        for step in range(100):
+            if (workspace / "release").exists():
+                break
+            emit("assistant", message={"content": [{"type": "text", "text": f"progress {step}"}]})
+            time.sleep(0.08)
     if prompt == "dashboard-live":
         emit("assistant", message={"content": [{"type": "text", "text": "Checking the execution lock."}]})
         emit("assistant", message={"content": [

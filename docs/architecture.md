@@ -51,6 +51,12 @@ credential or endpoint can be supplied in a tool call. The digest does not attes
 to every external file. Keep external plugin installations and dependencies
 immutable. Model environment files are revalidated on each turn.
 
+Each local listener reuses a dedicated read-only SQLite connection for
+client verification. Every check opens a fresh transaction, verifies the
+assignment binding and checks that the database is still the same file.
+The write transaction rechecks the grant. A subscription also rechecks
+authority on a timer independent of update traffic and before delivery.
+
 ## Request and retry path
 
 ```text

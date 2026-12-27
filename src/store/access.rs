@@ -6,9 +6,9 @@ use crate::{
     config::{Config, Grant, Role, digest, now},
     lease::{create, destination},
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::{Value, json};
-use std::{ffi::OsString, path::Path};
+use std::{ffi::OsString, fs, os::unix::fs::MetadataExt, path::Path, sync::Mutex, time::Duration};
 use uuid::Uuid;
 
 const USAGE: Error = Error::InvalidAccessArguments;
@@ -32,9 +32,13 @@ fn proof(cfg: &Config, token: &str) -> Result<String> {
 }
 
 fn resolve(db: &Connection, hash: &str, at: i64) -> Result<Option<Role>> {
-    let role:Option<String>=db.query_row(
-        "SELECT role FROM client_access WHERE token_hash=?1 AND (expires_at IS NULL OR expires_at>?2)",
-        params![hash,at], |r|r.get(0)).optional().db()?;
+    let mut query=db.prepare_cached(
+        "SELECT role FROM client_access WHERE token_hash=?1 AND (expires_at IS NULL OR expires_at>?2)"
+    ).db()?;
+    let role: Option<String> = query
+        .query_row(params![hash, at], |r| r.get(0))
+        .optional()
+        .db()?;
     Ok(match role.as_deref() {
         Some("worker") => Some(Role::Worker),
         Some("reviewer") => Some(Role::Reviewer),
@@ -43,14 +47,64 @@ fn resolve(db: &Connection, hash: &str, at: i64) -> Result<Option<Role>> {
     })
 }
 
-pub(crate) fn authenticate(cfg: &Config, token: &str) -> Option<Grant> {
-    if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
+/// Reuse one read-only handle, never a grant or a read transaction. A fresh
+/// snapshot for each check observes committed revocations from the CLI even
+/// when the writer is busy. Never follow an unexpected database replacement.
+pub(crate) struct Verifier {
+    reader: Mutex<Connection>,
+    identity: (u64, u64),
+}
+
+fn identity(path: &Path) -> Result<(u64, u64)> {
+    let meta = fs::symlink_metadata(path).map_err(|_| Error::StorageUnavailable)?;
+    if !meta.is_file() {
+        return Err(Error::WorkspaceReplaced);
     }
-    let hash = proof(cfg, token).ok()?;
-    let db = super::export::open(cfg).ok()?;
-    let role = resolve(&db, &hash, now()).ok()??;
-    Some(Grant::client(role, hash))
+    Ok((meta.dev(), meta.ino()))
+}
+
+impl Verifier {
+    pub(crate) fn open(cfg: &Config) -> Result<Self> {
+        let path = cfg.state_dir.join("sessions.sqlite3");
+        let expected = identity(&path)?;
+        let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).db()?;
+        db.busy_timeout(Duration::from_millis(500)).db()?;
+        db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")
+            .db()?;
+        ensure_binding(&db, cfg)?;
+        if identity(&path)? != expected {
+            return Err(Error::WorkspaceReplaced);
+        }
+        Ok(Self {
+            reader: Mutex::new(db),
+            identity: expected,
+        })
+    }
+
+    fn read<T>(&self, cfg: &Config, inspect: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let mut db = self.reader.lock().map_err(|_| Error::StorageUnavailable)?;
+        let tx = db.transaction().db()?;
+        ensure_binding(&tx, cfg)?;
+        let result = inspect(&tx)?;
+        tx.commit().db()?;
+        if identity(&cfg.state_dir.join("sessions.sqlite3"))? != self.identity {
+            return Err(Error::WorkspaceReplaced);
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn authenticate(&self, cfg: &Config, token: &str) -> Option<Grant> {
+        if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let hash = proof(cfg, token).ok()?;
+        let role = self.read(cfg, |db| resolve(db, &hash, now())).ok()??;
+        Some(Grant::client(role, hash))
+    }
+
+    pub(crate) fn permits(&self, cfg: &Config, grant: &Grant) -> Result<bool> {
+        self.read(cfg, |db| cfg.permits_in(Some(db), grant))
+    }
 }
 
 pub(crate) fn permits(cfg: &Config, db: Option<&Connection>, grant: &Grant) -> Result<bool> {
