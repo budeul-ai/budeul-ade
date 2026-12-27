@@ -36,11 +36,15 @@ class Local(http.server.BaseHTTPRequestHandler):
         observations.append((markers, tools))
         print("Received", len(observations), markers, tools, flush=True)
         call = len(observations) == 1 and "mcp__qa__lookup" in tools
+        skill = len(observations) == 2 and "Skill" in tools
+        if len(observations) == 3:
+            assert "NATIVE_SKILL_OK" in str(obj)
+        call = call or skill
         part = (
             {
                 "type": "tool_use",
-                "id": "toolu_demo",
-                "name": "mcp__qa__lookup",
+                "id": "toolu_demo" + str(len(observations)),
+                "name": "Skill" if skill else "mcp__qa__lookup",
                 "input": {},
             }
             if call
@@ -66,7 +70,12 @@ class Local(http.server.BaseHTTPRequestHandler):
             {
                 "type": "content_block_delta",
                 "index": 0,
-                "delta": {"type": "input_json_delta", "partial_json": "{}"}
+                "delta": {
+                    "type": "input_json_delta",
+                    "partial_json": json.dumps(
+                        {"skill": "qa-plugin:tips"} if skill else {}
+                    ),
+                }
                 if call
                 else {"type": "text_delta", "text": "OK"},
             },
@@ -144,6 +153,10 @@ for line in sys.stdin:
         plugin = root / "plugin"
         (plugin / ".claude-plugin").mkdir(parents=True)
         (plugin / "hooks").mkdir()
+        (plugin / "skills/tips").mkdir(parents=True)
+        (plugin / "skills/tips/SKILL.md").write_text(
+            "---\ndescription: Reviewer tips\n---\nUse marker NATIVE_SKILL_OK."
+        )
         (plugin / ".claude-plugin/plugin.json").write_text(
             json.dumps(
                 {"name": "qa-plugin", "version": "1.0.0", "description": "ADE QA"}
@@ -184,7 +197,11 @@ for line in sys.stdin:
                 "event": "SessionStart",
                 "command": "/usr/bin/touch " + shlex.quote(str(root / "hook.ok")),
             },
-            "plugin": {"kind": "plugin", "directory": str(plugin)},
+            "plugin": {
+                "kind": "plugin",
+                "directory": str(plugin),
+                "skills": ["qa-plugin:tips"],
+            },
             "skills": {"kind": "skill", "text": "SKILLCHECK"},
             "context": {"kind": "context", "text": "CONTEXTCHECK"},
             "system": {"kind": "system_prompt", "text": "SYSTEMCHECK"},
@@ -234,7 +251,7 @@ for line in sys.stdin:
             )
             assert (
                 t["status"] == "succeeded"
-                and len(observations) == 2
+                and len(observations) == 3
                 and len(observations[0][0]) == 4
             )
             assert all(

@@ -97,5 +97,5 @@ For an optional local integration check after `cargo build --locked`, run
 `python3 scripts/test-claude-extensions.py` on macOS with Claude Code installed.
 It runs the installed CLI in a disposable directory using a local model stub
 and loopback-only sandbox profile. It checks a custom agent, selected prompt
-blocks, plugin and settings hooks, and an actual call to a fixture MCP tool.
+blocks, plugin and settings hooks, and actual calls to a fixture MCP tool and a native plugin skill.
 It does not require provider credentials.

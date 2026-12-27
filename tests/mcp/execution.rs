@@ -201,7 +201,7 @@ async fn extension_selections_never_publish_operator_inputs() {
             "docs":{"kind":"mcp","server":{"command":"example-service"},"tools":["lookup"]},
             "notify":{"kind":"hook","event":"SessionStart","command":"example-hook"},
             "research":{"kind":"agent","description":"researcher","prompt":"Summarize."},
-            "sample":{"kind":"plugin","directory":plugin}
+            "sample":{"kind":"plugin","directory":plugin,"skills":["demo:review"]}
         }});
     });
     let c = h.client(false).await;

@@ -19,13 +19,32 @@ use std::{
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Extension {
-    SystemPrompt { text: String },
-    Context { text: String },
-    Skill { text: String },
-    Agent { description: String, prompt: String },
-    Mcp { server: Value, tools: Vec<String> },
-    Hook { event: String, command: String },
-    Plugin { directory: PathBuf },
+    SystemPrompt {
+        text: String,
+    },
+    Context {
+        text: String,
+    },
+    Skill {
+        text: String,
+    },
+    Agent {
+        description: String,
+        prompt: String,
+    },
+    Mcp {
+        server: Value,
+        tools: Vec<String>,
+    },
+    Hook {
+        event: String,
+        command: String,
+    },
+    Plugin {
+        directory: PathBuf,
+        #[serde(default)]
+        skills: Vec<String>,
+    },
 }
 
 impl Extension {
@@ -67,14 +86,19 @@ impl Extension {
                     && (1..=24).contains(&tools.len())
                     && tools.iter().all(|t| label(t) && !t.contains("__"))
             }
-            Self::Plugin { directory } => {
-                directory.is_absolute()
+            Self::Plugin { directory, skills } => {
+                skills.len() <= 16
+                    && skills.iter().all(|name| {
+                        name.split_once(':')
+                            .is_some_and(|(plugin, skill)| label(plugin) && label(skill))
+                    })
+                    && directory.is_absolute()
                     && directory.is_dir()
                     && directory.canonicalize().is_ok_and(|path| {
                         path == *directory
                             && [&cfg.workspace, &cfg.state_dir, &cfg.runner_home]
                                 .iter()
-                                .all(|base| !path.starts_with(base))
+                                .all(|base| !path.starts_with(base) && !base.starts_with(&path))
                     })
             }
         };
@@ -178,6 +202,9 @@ impl Inputs {
                     prompt,
                 } => {
                     let mut tools = vec!["Read", "Glob", "Grep", "Edit", "Write"];
+                    if !options.skill_rules(cfg)?.is_empty() {
+                        tools.push("Skill");
+                    }
                     let servers = options.mcp_tools(cfg)?;
                     tools.extend(servers.iter().map(String::as_str));
                     let data =
@@ -193,7 +220,7 @@ impl Inputs {
                 Extension::Mcp { server, .. } => {
                     servers.insert(name, server);
                 }
-                Extension::Plugin { directory } => {
+                Extension::Plugin { directory, .. } => {
                     cmd.arg("--plugin-dir").arg(directory);
                 }
             }
@@ -229,6 +256,15 @@ impl Drop for Inputs {
 impl Options {
     pub fn native(&self, cfg: &Config) -> Result<bool> {
         Ok(cfg.selected(self)?.iter().any(|(_, ext)| ext.native()))
+    }
+    pub fn skill_rules(&self, cfg: &Config) -> Result<Vec<String>> {
+        let mut rules = Vec::new();
+        for (_, ext) in cfg.selected(self)? {
+            if let Extension::Plugin { skills, .. } = ext {
+                rules.extend(skills.iter().map(|name| format!("Skill({name})")));
+            }
+        }
+        Ok(rules)
     }
     pub fn mcp_tools(&self, cfg: &Config) -> Result<Vec<String>> {
         let mut result = Vec::new();

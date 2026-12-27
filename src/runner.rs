@@ -188,7 +188,6 @@ fn spawn_cli(
             "--verbose",
             "--restricted",
             "--strict-mcp-config",
-            "--disable-slash-commands",
         ]);
     if options.native(cfg)? {
         cmd.args(["--setting-sources", ""]);

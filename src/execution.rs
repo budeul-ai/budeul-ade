@@ -157,6 +157,14 @@ impl Options {
         if let Some(amount) = self.max_budget_usd {
             cmd.arg("--max-budget-usd").arg(amount.to_string());
         }
+        let skills = self.skill_rules(cfg)?;
+        if skills.is_empty() {
+            cmd.arg("--disable-slash-commands");
+        } else {
+            cmd.env("ENABLE_TOOL_SEARCH", "false");
+            tools.push("Skill");
+            allowed.extend(skills);
+        }
         allowed.extend(self.mcp_tools(cfg)?);
         cmd.arg("--tools")
             .arg(tools.join(","))

@@ -79,9 +79,12 @@ def main():
         assert "Bash" not in argv[argv.index("--tools") + 1]
     for option in (
         "-p", "--verbose", "--restricted", "--strict-mcp-config",
-        "--disable-slash-commands",
     ):
         assert option in argv
+    if "Skill" in argv[argv.index("--tools")+1].split(","):
+        assert native and "Skill(demo:review)" in argv and "--disable-slash-commands" not in argv
+    else:
+        assert "--disable-slash-commands" in argv
     assert argv[argv.index("--output-format") + 1] == "stream-json"
     mode = argv[argv.index("--permission-mode") + 1]
     assert mode in ("dontAsk", "plan", "manual", "acceptEdits", "auto")
