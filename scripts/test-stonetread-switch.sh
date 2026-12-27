@@ -8,6 +8,12 @@ case "$ADE_LIVE_PLANNER" in
   claude-planner) unset OPENAI_API_KEY ;;
   *) echo "choose terra or claude-planner" >&2; exit 2 ;;
 esac
+unset ADE_LIVE_APPROVAL
+case "${3:-direct}" in
+  direct) ;;
+  review) export ADE_LIVE_APPROVAL=1 ;;
+  *) echo "choose direct or review" >&2; exit 2 ;;
+esac
 export ADE_LIVE_MODEL_FILE="${1:?path to a private Claude environment file}"
 export ADE_LIVE_CLAUDE
 ADE_LIVE_CLAUDE=$(command -v claude)

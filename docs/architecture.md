@@ -124,7 +124,14 @@ From a clone with the v0.1.4 series history fetch the baseline commit
 scripts/benchmark-reference.sh
 cargo build --release --locked --features query-metrics
 python3 scripts/benchmark-control.py --raw target/operator-raw.jsonl --rounds 3 --samples 20
+python3 scripts/report-control.py target/operator-raw.jsonl > target/operator-results.md
 ```
+
+Choose a fresh filename for each run. The driver refuses to overwrite raw
+measurements. The table generator uses nearest-rank p95 and compares each
+variant to the matching reference. It rejects missing measurements or unequal
+sample counts. Only operator reads count SQL statements and response bytes.
+The two MCP operations measure elapsed time under concurrent read load.
 
 The reference script applies only the same full-request SQL counter to a
 temporary source copy. This counts admission and reconciliation too. It emits

@@ -369,6 +369,18 @@ fn live_stonetread_switch() {
     let config = setup(dir, "a").path;
     let b = setup(dir, "b");
     let mut cfg: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    let review = env::var_os("ADE_LIVE_APPROVAL").is_some();
+    let reviewer = dir.join("review.token");
+    if review {
+        let secret = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let token = fs::read_to_string(dir.join("a/client.token")).unwrap();
+        write(&reviewer, format!("{}.{}", token.trim(), secret).as_bytes()).unwrap();
+        cfg["execution"] = json!({
+            "require_approval":true, "approval_seconds":75, "approval_sha256":profile::hash(secret),
+            "models":{"quick":"sonnet"},
+            "profiles":{"development":{"model":"quick","permission_mode":"manual","effort":"low"}}
+        });
+    }
     cfg["tools"] = json!("edit");
     cfg["evidence_files"] = json!(["retry.json"]);
     cfg["timeout_seconds"] = json!(100);
@@ -382,9 +394,11 @@ fn live_stonetread_switch() {
     let settings = dir.join("a/work/retry.json");
     write(
         &settings,
-        json!({"attempts":1,"timeoutMs":original,"marker":marker})
-            .to_string()
-            .as_bytes(),
+        format!(
+            "{}\n",
+            json!({"attempts":1,"timeoutMs":original,"marker":marker})
+        )
+        .as_bytes(),
     )
     .unwrap();
     let first = studio.connect(dir, &binary(), |_| Ok(a.clone())).unwrap();
@@ -421,6 +435,9 @@ fn live_stonetread_switch() {
         }
         _ => panic!("unsupported planner"),
     }
+    if review {
+        command.env("ADE_EXECUTION_TRIAL", "1");
+    }
     let mut controller = command
         .env("ADE_PORT", address)
         .env("ADE_TOKEN_FILE", &token)
@@ -448,7 +465,7 @@ fn live_stonetread_switch() {
         std::thread::sleep(Duration::from_millis(80));
     };
     // The controller already has A's address. Never provide a second one.
-    let visible = studio.connect(dir, &binary(), |_| Ok(b)).unwrap();
+    let mut visible = studio.connect(dir, &binary(), |_| Ok(b.clone())).unwrap();
     let token = fs::read_to_string(token).unwrap();
     let status = call(
         url,
@@ -460,6 +477,68 @@ fn live_stonetread_switch() {
         "Foreground B, original endpoint A reports {} after switch",
         status["status"]
     );
+    if review {
+        // Switch away while Claude runs. Discover the decision through A's
+        // original endpoint, without passing the review key to the planner.
+        let pending = loop {
+            assert!(start.elapsed() < Duration::from_secs(120));
+            assert!(controller.try_wait().unwrap().is_none());
+            let list = call(url, &token, "approval_list", json!({"wait_ms":3000}));
+            assert_eq!(list["can_review"], false);
+            if list["count"] == 1 {
+                break list["pending"][0].clone();
+            }
+        };
+        assert_eq!(pending["session_id"], sid);
+        assert_eq!(pending["turn_id"], turn);
+        let notices = studio.pending_reviews(dir, text(&visible, "id")).unwrap();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0]["instance"], first["instance"]);
+        assert_eq!(notices[0]["count"], 1);
+        assert!(!notices[0].to_string().contains("retry.json"));
+        assert_eq!(
+            studio.operation(text(&first, "id"), "approval_respond", json!({})),
+            Err("stale_connection")
+        );
+        let restored = studio.connect(dir, &binary(), |_| Ok(a.clone())).unwrap();
+        assert_eq!(restored["mcp"], first["mcp"]);
+        assert_eq!(
+            restored["initial"]["sessions"][0]["turns"][0]["approval"]["approval_id"],
+            pending["approval_id"]
+        );
+        visible = studio.connect(dir, &binary(), |_| Ok(b)).unwrap();
+        let paused = call(
+            url,
+            &token,
+            "turn_read",
+            json!({"session_id":sid,"turn_id":turn,"view":"status"}),
+        );
+        assert_eq!(paused["phase"], "waiting_for_approval");
+        assert_eq!(paused["approval"]["approval_id"], pending["approval_id"]);
+        assert_eq!(paused["execution"]["profile"], "development");
+        assert_eq!(paused["execution"]["options"]["permission_mode"], "manual");
+        assert_eq!(paused["execution"]["options"]["model"], "quick");
+        eprintln!(
+            "PASS pending decision across A/B/A/B, background count, stale view blocked, same endpoint"
+        );
+        let reviewed = Command::new(env::var_os("ADE_LIVE_CONTROLLER").unwrap())
+            .env_clear()
+            .arg("--review-only")
+            .env("ADE_PORT", address)
+            .env("ADE_TOKEN_FILE", reviewer)
+            .env("ADE_TRIAL_ORIGINAL", original.to_string())
+            .env("ADE_TRIAL_MARKER", &marker)
+            .stdin(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(reviewed.success());
+        assert!(
+            studio
+                .pending_reviews(dir, text(&visible, "id"))
+                .unwrap()
+                .is_empty()
+        );
+    }
     let result = controller.wait_with_output().unwrap();
     assert!(result.status.success());
     assert_eq!(status["status"], "running");
@@ -484,7 +563,14 @@ fn live_stonetread_switch() {
     let back = studio.connect(dir, &binary(), |_| Ok(a)).unwrap();
     assert_eq!(first["instance"], back["instance"]);
     assert_eq!(first["mcp"], back["mcp"]);
-    let session = &back["initial"]["sessions"][0];
+    let history = studio
+        .operation(
+            text(&back, "id"),
+            "state",
+            json!({"format":"selection","session_id":sid,"history":true}),
+        )
+        .unwrap();
+    let session = &history["sessions"][0];
     assert_eq!(session["id"], sid);
     assert_eq!(session["closed"], true);
     let turns = session["turns"].as_array().unwrap();
@@ -492,6 +578,17 @@ fn live_stonetread_switch() {
     assert!(turns.iter().all(|t| t["status"] == "succeeded"));
     assert_eq!(turns[1]["id"], turn);
     assert!(turns[1]["output"]["patch"].is_string());
+    if review {
+        let recall = call(
+            url,
+            &token,
+            "turn_read",
+            json!({"session_id":sid,"request_id":"recall","view":"status"}),
+        );
+        assert_eq!(recall["execution"]["options"]["permission_mode"], "plan");
+        assert_eq!(recall["execution"]["options"]["effort"], "low");
+        assert_eq!(recall["turn_id"], turns[0]["id"]);
+    }
     assert_eq!(
         text(&turns[0]["output"], "answer").trim(),
         original.to_string()
