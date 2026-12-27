@@ -6,7 +6,7 @@ use crate::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, process::Command};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -56,7 +56,7 @@ pub struct Policy {
     pub models: BTreeMap<String, String>,
     pub auto: bool,
     pub isolated_extensions: bool,
-    pub extensions: BTreeMap<String, crate::extensions::Extension>,
+    pub extensions: BTreeMap<String, crate::integrations::claude::extensions::Extension>,
     pub approval_sha256: Option<String>,
     pub approval_seconds: u32,
     pub require_approval: bool,
@@ -121,78 +121,6 @@ pub struct ResolvedExecution {
     pub effort: Option<Effort>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extensions: Vec<String>,
-}
-
-impl ResolvedExecution {
-    pub fn apply(&self, cfg: &Config, cmd: &mut Command) -> Result<()> {
-        let readonly = self.read_only;
-        let mut tools = vec!["Read", "Grep", "Glob"];
-        if !readonly {
-            tools.extend(["Edit", "Write"]);
-        }
-        let mut allowed: Vec<String> = tools[..3].iter().map(|v| v.to_string()).collect();
-        // Mode-specific auto approval must never turn a named test rule into a shell.
-        let mode = self.permission_mode;
-        if mode == Mode::DontAsk {
-            allowed.extend(tools[3..].iter().map(|v| v.to_string()));
-        }
-        if mode == Mode::DontAsk
-            && !cfg.test_commands.is_empty()
-            && (!readonly || cfg.tools == Tools::Read)
-        {
-            tools.push("Bash");
-            allowed.extend(cfg.test_commands.iter().map(|name| format!("Bash({name})")));
-        }
-        if mode == Mode::Manual {
-            cmd.args([
-                "--input-format",
-                "stream-json",
-                "--permission-prompt-tool",
-                "stdio",
-            ]);
-        }
-        cmd.env("BUDEUL_ADE_ACCESS", if readonly { "read" } else { "edit" });
-        cmd.arg("--permission-mode")
-            .arg(match mode {
-                Mode::DontAsk => "dontAsk",
-                Mode::Plan => "plan",
-                Mode::AcceptEdits => "acceptEdits",
-                Mode::Auto => "auto",
-                Mode::Manual => "manual",
-            })
-            .arg("--max-turns")
-            .arg(self.max_turns.to_string());
-        if let Some(model) = &self.model {
-            cmd.arg("--model")
-                .arg(cfg.execution.models.get(model).ok_or("model_unavailable")?);
-        }
-        if let Some(e) = self.effort {
-            cmd.arg("--effort").arg(match e {
-                Effort::Low => "low",
-                Effort::Medium => "medium",
-                Effort::High => "high",
-                Effort::Xhigh => "xhigh",
-                Effort::Max => "max",
-            });
-        }
-        if let Some(amount) = self.max_budget_usd {
-            cmd.arg("--max-budget-usd").arg(amount.to_string());
-        }
-        let skills = self.skill_rules(cfg)?;
-        if skills.is_empty() {
-            cmd.arg("--disable-slash-commands");
-        } else {
-            cmd.env("ENABLE_TOOL_SEARCH", "false");
-            tools.push("Skill");
-            allowed.extend(skills);
-        }
-        allowed.extend(self.mcp_tools(cfg)?);
-        cmd.arg("--tools")
-            .arg(tools.join(","))
-            .arg("--allowedTools")
-            .args(allowed);
-        Ok(())
-    }
 }
 
 impl Config {
@@ -378,6 +306,7 @@ fn valid_budget(x: f64) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::process::Command;
     fn workspace() -> Config {
         serde_json::from_value(
             json!({"listen":"127.0.0.1:0","workspace_id":"demo","generation":1,

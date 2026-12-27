@@ -1,12 +1,11 @@
 //! A supervisor is a short-lived, independent process. It owns a process group,
 //! monitors a cancellation record, and stores the result even if HTTP disappears.
 pub mod check;
-mod permissions;
-mod stream;
+use crate::integrations::claude;
 
 use crate::{
     Result,
-    config::{Config, Grant, SETUP_TOKEN},
+    config::{Config, Grant},
     evidence::{Capture, Evidence},
     launcher::Launcher,
     store::{self, Outcome, Store},
@@ -19,25 +18,21 @@ use nix::{
 use rustix::process::{WaitId, WaitIdOptions, waitid};
 use serde::{Deserialize, Serialize};
 use std::{
-    env, fs,
-    io::{self, Read, Write},
-    os::unix::{
-        fs::{DirBuilderExt, MetadataExt},
-        process::CommandExt,
-    },
-    path::PathBuf,
+    env,
+    io::{self, Read},
+    os::unix::process::CommandExt,
     process::{Child, Command, ExitStatus, Stdio},
-    sync::mpsc::{self, RecvTimeoutError},
+    sync::mpsc::RecvTimeoutError,
     thread,
     time::{Duration, Instant},
 };
 
 #[derive(Serialize, Deserialize)]
-struct Job {
-    cfg: Config,
-    launcher: Launcher,
-    grant: Grant,
-    id: String,
+pub(crate) struct Job {
+    pub(crate) cfg: Config,
+    pub(crate) launcher: Launcher,
+    pub(crate) grant: Grant,
+    pub(crate) id: String,
     prompt: String,
 }
 
@@ -139,87 +134,6 @@ pub fn supervise() -> Result<()> {
     }
 }
 
-fn home(cfg: &Config, session: &str, resume: bool) -> Result<PathBuf> {
-    let path = cfg.runner_home.join(session);
-    if !resume {
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&path)
-            .map_err(|_| "home_create_failed")?;
-    }
-    let meta = fs::symlink_metadata(&path).map_err(|_| "session_home_missing")?;
-    if !meta.is_dir()
-        || meta.mode() & 0o077 != 0
-        || meta.uid() != nix::unistd::Uid::effective().as_raw()
-    {
-        return Err("invalid_session_home");
-    }
-    Ok(path)
-}
-
-fn spawn_cli(
-    job: &Job,
-    session: &str,
-    resume: Option<&str>,
-    capture: &Capture,
-    options: &crate::execution::ResolvedExecution,
-) -> Result<(Child, crate::extensions::Inputs)> {
-    let cfg = &job.cfg;
-    let home = home(cfg, session, resume.is_some())?;
-    let (file, program) = job.launcher.verified(&cfg.claude_path)?;
-    // Bare mode ignores setup tokens. Only the private operator file selects
-    // subscription auth. All tool, session and permission controls stay fixed.
-    let mode = if capture.model_env.contains_key(SETUP_TOKEN) {
-        "--safe-mode"
-    } else {
-        "--bare"
-    };
-    let mut cmd = Command::new(program);
-    cmd.current_dir(&cfg.workspace)
-        .env_clear()
-        .env("HOME", &home)
-        .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
-        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
-        .env("LANG", "en_US.UTF-8")
-        .env("SHELL", "/bin/bash")
-        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
-        .envs(&capture.model_env)
-        .args([
-            "-p",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--restricted",
-            "--strict-mcp-config",
-        ]);
-    if options.native(cfg)? {
-        cmd.args(["--setting-sources", ""]);
-    } else {
-        cmd.arg(mode);
-    }
-    let mut inputs = crate::extensions::Inputs::default();
-    inputs.configure(cfg, options, &mut cmd)?;
-    options.apply(cfg, &mut cmd)?;
-    if let Some(id) = resume {
-        // Claude Code remembers the previous turn's model on --resume. Clear a
-        // one-turn choice without overriding the operator's model environment.
-        if options.model.is_none()
-            && !cfg.execution.models.is_empty()
-            && !capture.model_env.contains_key("ANTHROPIC_MODEL")
-        {
-            cmd.args(["--model", "default"]);
-        }
-        cmd.args(["--resume", id]);
-    }
-    cmd.process_group(0)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let child = cmd.spawn().map_err(|_| "cli_unavailable");
-    drop(file);
-    Ok((child?, inputs))
-}
-
 fn run(
     job: &Job,
     prompt: String,
@@ -237,34 +151,15 @@ fn run(
         Ok(o) => o,
         Err(e) => return Outcome::error("failed", e),
     };
-    let (child, _inputs) = match spawn_cli(job, session, resume, capture, &options) {
+    let (child, _inputs) = match claude::spawn_cli(job, session, resume, capture, &options) {
         Ok(child) => child,
         Err(code) => return Outcome::error("failed", code),
     };
     let mut group = Group::new(child);
-    let mut stdin = group.child.stdin.take().expect("piped stdin");
-    let stdout = group.child.stdout.take().expect("piped stdout");
-    let (send, recv) = mpsc::sync_channel(8);
-    thread::spawn(move || stream::read(stdout, send));
-    let manual = options.permission_mode == crate::execution::Mode::Manual;
-    let mut channel = permissions::Channel::default();
-    let (writer, inputs) = mpsc::sync_channel::<serde_json::Value>(16);
-    let mut pipe = manual.then_some(writer);
-    let submitted = thread::spawn(move || -> io::Result<()> {
-        if !manual {
-            return stdin.write_all(prompt.as_bytes());
-        }
-        let user = serde_json::json!({"type":"user","message":{"role":"user","content":prompt}});
-        for frame in std::iter::once(user).chain(inputs) {
-            serde_json::to_writer(&mut stdin, &frame)?;
-            stdin.write_all(b"\n")?;
-            stdin.flush()?;
-        }
-        Ok(())
-    });
+    let mut io = claude::SessionIo::attach(&mut group.child, prompt, resume, &options);
     let deadline = Instant::now() + Duration::from_secs(options.timeout_seconds);
     let mut next_check = Instant::now();
-    let mut output = stream::Transcript::new(resume);
+
     let mut eof = false;
     let mut quiet_after_exit = None;
     loop {
@@ -277,9 +172,7 @@ fn run(
                 Ok(true) => return group.stop("cancelled", "cancelled"),
                 Err(_) => return group.stop("failed", "lease_or_storage_lost"),
             }
-            if let Some(writer) = &pipe
-                && let Err(error) = channel.flush(job, db, writer)
-            {
+            if let Err(error) = io.flush(job, db) {
                 return group.stop("failed", error);
             }
             next_check = Instant::now() + Duration::from_millis(150);
@@ -290,25 +183,10 @@ fn run(
             if group.sweep_on_exit().is_err() {
                 return group.stop("unknown", "process_group_unconfirmed");
             }
-            match recv.recv_timeout(Duration::from_millis(40)) {
+            match io.events.recv_timeout(Duration::from_millis(40)) {
                 Ok(Ok(frame)) => {
                     quiet_after_exit = None;
-                    if let Some(writer) = &pipe
-                        && matches!(
-                            frame["type"].as_str(),
-                            Some("control_request" | "control_cancel_request")
-                        )
-                    {
-                        if let Err(e) = channel.accept(job, db, &capture.filter, &frame, writer) {
-                            return group.stop("failed", e);
-                        }
-                        continue;
-                    }
-                    if frame["type"] == "result" {
-                        pipe.take();
-                    }
-                    capture.observe(&job.cfg, &frame);
-                    match output.accept(frame, &capture.filter) {
+                    match io.accept(job, db, frame, capture) {
                         Ok(Some((kind, text))) => {
                             if db.progress(&job.id, kind, &text).is_err() {
                                 return group.stop("unknown", "progress_storage_failed");
@@ -333,11 +211,7 @@ fn run(
         }
         match group.exited() {
             Ok(Some(status)) => {
-                pipe.take();
-                if !matches!(submitted.join(), Ok(Ok(()))) {
-                    return Outcome::error("unknown", "input_interrupted");
-                }
-                return output.finish(status);
+                return io.finish(status);
             }
             Ok(None) => thread::sleep(Duration::from_millis(20)),
             Err(_) => return Outcome::error("unknown", "process_group_unconfirmed"),

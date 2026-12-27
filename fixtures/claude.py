@@ -240,7 +240,7 @@ def main():
     if prompt == "too-large":
         print("x" * (2 * 1024 * 1024 + 1))
         return
-    if prompt == "mismatch":
+    if prompt in ("mismatch", "denied-mismatch"):
         session = str(uuid.uuid4())
     if prompt.startswith("demo-"):
         answer = demo_output(prompt, workspace)
@@ -251,10 +251,10 @@ def main():
             {"type": "thinking", "thinking": "HIDDEN_CANARY"},
             {"type": "tool_use", "input": {"value": "ARGUMENT_CANARY"}},
         ]})
-    denied = [{"tool_name": "Read", "tool_input": "DENIED_CANARY"}] if prompt == "denied" else []
+    denied = [{"tool_name": "Read", "tool_input": "DENIED_CANARY"}] if prompt in ("denied","denied-bad-exit","denied-mismatch") else []
     emit("result", session_id=session, subtype="success", is_error=False, result=answer,
          permission_denials=denied, total_cost_usd=0.0123)
-    if prompt == "bad-exit":
+    if prompt in ("bad-exit","denied-bad-exit"):
         sys.exit(1)
 
 

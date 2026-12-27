@@ -126,7 +126,7 @@ Select an exact name from `check_targets`. The default is disabled. See [Linux s
 | `running` | A supervisor claimed the request. Poll with backoff or cancel. |
 | `cancelling` | Wait for termination confirmation. |
 | `succeeded` | Validate the actual changes and test results independently. |
-| `failed` | Check the reason, permissions and tree. A failed live session closes. |
+| `failed` | Check the reason, permissions and tree. A confirmed permission denial can keep the session open. Other failed executions close the session. |
 | `cancelled` | Review partial changes before opening more work. |
 | `unknown` | Quarantine the assignment. Inspect the supervisor and workspace externally before retiring it. |
 
@@ -225,8 +225,7 @@ same decision after a lost response. A conflicting decision returns
 listener restart preserves a pending decision. A worker handoff invalidates
 the old decision and stops a waiting turn. A decision acknowledges receipt,
 not execution. Check the terminal outcome, especially after cancellation.
-Timeout fails the turn with `approval_expired`. A provider-reported permission
-denial can close the session according to the existing failure policy.
+Timeout fails the turn with `approval_expired`. A verified denial leaves the conversation available for a new instruction.
 
 Use `execution.require_approval=true` on an edit workspace to restrict all
 controllers to manual or plan. Selecting manual as a preference alone does
@@ -323,3 +322,29 @@ operator policy invalidates saved preferences, history stays readable and
 launches fail with `workspace_settings_invalid` until the operator repairs
 or resets the settings. Invalid aliases, duplicate names and unknown fields
 return `model_unavailable`, `invalid_profile` or `invalid_arguments`.
+
+## Continue after a denial
+
+A denial is still a failed turn with `permission_denied`. A consistent
+terminal success frame containing permission denials, an exit code of zero
+and a verified conversation ID preserve that conversation. Check
+`turn_read.session_open` on the denied result and send a different instruction
+with a fresh request ID. Repeating the original request returns the denied
+turn. Any queued follow-up is discarded. Inconsistent exits and mismatched
+conversation IDs still quarantine the assignment.
+
+During upgrade from database version 2 a closed session may have an earlier
+successful Claude turn and a final clean-exit denial. In that case
+`session_list` offers `resume_turn_id`. Explicitly call `session_resume` with
+the same `session_id` and that value as `turn_id`. This verifies the receipt
+and reopens the previously confirmed conversation without sending a prompt.
+A replay cannot undo a later close. Missing history, a denial on the first
+legacy turn, other errors and unrelated closed sessions are ineligible.
+No session is reopened automatically. Provider transcript availability
+is confirmed only when the next turn calls Claude.
+
+Local receipts distinguish `model.requested` (public alias or mapped
+environment selection), `model.cli_selection` (alias, environment,
+provider_default or reset_default) and `model.observed` (an unambiguous
+operator-mapped assistant model). Never infer the observed model from the
+requested alias. A provider can route an alias differently in plan mode.

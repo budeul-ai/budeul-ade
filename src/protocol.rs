@@ -192,6 +192,7 @@ pub enum Action {
     Check(Check),
     Read(Read),
     Cancel(Cancel),
+    Resume(Cancel),
     Close(Close),
 }
 
@@ -215,6 +216,7 @@ impl Action {
             "turn_start" => Self::Start(parse(args)?),
             "turn_read" => Self::Read(parse(args)?),
             "turn_cancel" => Self::Cancel(parse(args)?),
+            "session_resume" => Self::Resume(parse(args)?),
             "session_close" => Self::Close(parse(args)?),
             _ => return Err("unknown_tool"),
         };
@@ -281,7 +283,7 @@ impl Action {
                         .or(a.request_id.as_deref())
                         .is_some_and(valid_id)
             }
-            Self::Cancel(a) => valid_id(&a.session_id) && valid_id(&a.turn_id),
+            Self::Cancel(a) | Self::Resume(a) => valid_id(&a.session_id) && valid_id(&a.turn_id),
             Self::Close(a) => valid_id(&a.session_id),
         };
         valid.then_some(action).ok_or(INVALID)
@@ -361,6 +363,10 @@ fn build_tools() -> Vec<Tool> {
         spec::<WorkspaceSettings>(
             "workspace_settings",
             "Read the workspace model catalog and profiles with {}. A settings operator may replace preferences for future turns with settings, expected_revision and a new request_id.",
+        ),
+        spec::<Cancel>(
+            "session_resume",
+            "Reopen a legacy denial only when session_list advertises resume_turn_id. Supply that exact turn_id and session_id. Never starts a CLI or replays the turn.",
         ),
     ]
 }
