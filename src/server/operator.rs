@@ -23,7 +23,7 @@ pub(super) fn dispatch(ade: &Ade, grant: &Grant, bytes: &[u8]) -> Result<Option<
         .db
         .lock()
         .map_err(|_| crate::Error::StorageUnavailable)?;
-    if !cfg.lease()?.permits(grant) {
+    if !cfg.permits(grant)? {
         return Err(crate::Error::LeaseChanged);
     }
     db.admit(cfg, grant)?;
@@ -74,7 +74,7 @@ pub(super) fn dispatch(ade: &Ade, grant: &Grant, bytes: &[u8]) -> Result<Option<
         }
         _ => return Err(crate::Error::UnknownTool),
     };
-    if !cfg.lease()?.permits(grant) {
+    if !cfg.permits(grant)? {
         return Err(crate::Error::LeaseChanged);
     }
     Ok(payload)

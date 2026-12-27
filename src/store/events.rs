@@ -48,7 +48,7 @@ impl Monitor {
 
     pub fn sample(&mut self, cfg: &Config) -> Result<Head> {
         let tx = self.0.transaction().db()?;
-        let epoch = cfg.lease()?.worker_epoch;
+        let epoch = cfg.runtime_epoch()?;
         if epoch < ensure_binding(&tx, cfg)? {
             return Err(Error::LeaseChanged);
         }

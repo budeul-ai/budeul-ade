@@ -12,7 +12,6 @@ use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
-use subtle::ConstantTimeEq;
 
 pub const MAX_PROMPT: usize = 64 * 1024;
 pub const SETUP_TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
@@ -164,69 +163,7 @@ pub struct Lease {
     pub token_sha256: String,
 }
 
-#[derive(Clone, Copy, Default, Eq, PartialEq)]
-pub enum Role {
-    #[default]
-    Worker,
-    Reviewer,
-    Settings,
-    Operator,
-}
-
-// A request keeps only the verified fingerprint. The bearer is discarded at entry.
-#[derive(Clone, Serialize, Deserialize)]
-pub struct Grant {
-    #[serde(skip)]
-    pub role: Role,
-    pub epoch: i64,
-    proof: String,
-}
-
-impl Grant {
-    pub fn can_manage(&self) -> bool {
-        matches!(self.role, Role::Settings | Role::Operator)
-    }
-    pub fn can_review(&self) -> bool {
-        matches!(self.role, Role::Reviewer | Role::Operator)
-    }
-    /// An equality hint for a private operator view. It never authorizes a request.
-    pub fn view_scope(&self, cfg: &Config) -> Result<String> {
-        Ok(digest(format!(
-            "view:{}:{}:{}",
-            cfg.binding()?,
-            self.epoch,
-            self.proof
-        )))
-    }
-}
-
-impl Lease {
-    /// Only an explicit local operator launch can create the separate browser capability.
-    pub fn operator_grant(&self) -> Grant {
-        Grant {
-            role: Role::Operator,
-            epoch: self.worker_epoch,
-            proof: self.token_sha256.clone(),
-        }
-    }
-
-    pub fn authenticate(&self, bearer: &str) -> Option<Grant> {
-        if !(32..=512).contains(&bearer.len()) || !bearer.bytes().all(|c| c.is_ascii_graphic()) {
-            return None;
-        }
-        let proof = digest(bearer);
-        bool::from(self.token_sha256.as_bytes().ct_eq(proof.as_bytes())).then_some(Grant {
-            role: Role::Worker,
-            epoch: self.worker_epoch,
-            proof,
-        })
-    }
-
-    pub fn permits(&self, grant: &Grant) -> bool {
-        self.worker_epoch == grant.epoch
-            && bool::from(self.token_sha256.as_bytes().ct_eq(grant.proof.as_bytes()))
-    }
-}
+pub use crate::authorization::{Grant, Role};
 
 impl Config {
     /// Evidence must remain available to the operator after capability revocation.
@@ -383,11 +320,7 @@ impl Config {
     }
 
     pub fn lease(&self) -> Result<Lease> {
-        let lease = self.inspect_lease()?;
-        if lease.expires_at <= now() {
-            return Err(crate::Error::LeaseInvalidOrExpired);
-        }
-        Ok(lease)
+        self.inspect_lease()?.valid_at(now())
     }
 
     pub fn inspect_lease(&self) -> Result<Lease> {

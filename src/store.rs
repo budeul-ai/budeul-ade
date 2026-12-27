@@ -92,7 +92,7 @@ fn ensure_binding(db: &Connection, cfg: &Config) -> Result<i64> {
 
 fn authorize(db: &Connection, cfg: &Config, grant: &Grant) -> Result<()> {
     let epoch = ensure_binding(db, cfg)?;
-    if grant.epoch < epoch || !cfg.lease()?.permits(grant) {
+    if grant.epoch < epoch || !cfg.permits(grant)? {
         return Err(crate::Error::LeaseChanged);
     }
     if grant.epoch > epoch {
@@ -479,7 +479,7 @@ impl Store {
     }
 
     pub fn should_stop(&self, cfg: &Config, id: &str) -> Result<bool> {
-        if cfg.lease()?.worker_epoch < ensure_binding(&self.0, cfg)? {
+        if cfg.runtime_epoch()? < ensure_binding(&self.0, cfg)? {
             return Err(crate::Error::LeaseChanged);
         }
         self.0

@@ -171,7 +171,7 @@ pub(super) fn decide(db: &Connection, cfg: &Config, grant: &Grant, a: Decide) ->
             }
             // The review check can read files. Recheck expiry and current
             // authorization just before publishing a decision.
-            if !cfg.lease()?.permits(grant) {
+            if !cfg.permits(grant)? {
                 return Err(crate::Error::LeaseChanged);
             }
             if db.execute(

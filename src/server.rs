@@ -59,7 +59,7 @@ impl Ade {
     fn execute(&self, grant: &Grant, action: Action) -> Result<Value> {
         let result = crate::application::execute(&self.db, &self.cfg, grant, action)?;
         let response = protocol::render(result)?;
-        if !self.cfg.lease()?.permits(grant) {
+        if !self.cfg.permits(grant)? {
             return Err(crate::Error::LeaseChanged);
         }
         Ok(response)
@@ -302,30 +302,7 @@ async fn guard(State(ade): State<Ade>, mut request: Request, next: Next) -> Resp
     let grant = tokio::task::spawn_blocking(move || {
         let raw = raw?;
         let bearer = raw.to_str().ok()?.strip_prefix("Bearer ")?;
-        let lease = cfg.lease().ok()?;
-        if let Some(primary) = lease.authenticate(bearer) {
-            return Some(primary);
-        }
-        if let Some(key) = settings_key
-            && let Some(grant) = key.authenticate(bearer, &lease)
-        {
-            return Some(grant);
-        }
-        let (token, secret) = bearer.rsplit_once('.')?;
-        let expected = cfg.execution.approval_sha256.as_ref()?;
-        use subtle::ConstantTimeEq;
-        if !(32..=256).contains(&secret.len())
-            || !bool::from(
-                expected
-                    .as_bytes()
-                    .ct_eq(crate::config::digest(secret).as_bytes()),
-            )
-        {
-            return None;
-        }
-        let mut grant = lease.authenticate(token)?;
-        grant.role = crate::config::Role::Reviewer;
-        Some(grant)
+        cfg.authenticate(bearer, settings_key.as_deref())
     })
     .await;
     let Ok(Some(grant)) = grant else {
@@ -339,7 +316,7 @@ async fn guard(State(ade): State<Ade>, mut request: Request, next: Next) -> Resp
     };
     // A slow body can straddle a controller handoff, even on tools/list.
     let admitted = tokio::task::spawn_blocking(move || {
-        if !ade.cfg.lease().ok()?.permits(&grant) {
+        if !ade.cfg.permits(&grant).ok()? {
             return None;
         }
         ade.db.lock().ok()?.admit(&ade.cfg, &grant).ok()?;
@@ -400,7 +377,7 @@ pub async fn serve(cfg: Config, interface: Interface<'_>) -> Result<()> {
         Interface::Headless(_) => (None, None),
         Interface::Browser(dir) => (Some(ui::prepare(service.clone(), dir).await?), None),
         Interface::Desktop => {
-            let grant = service.cfg.lease()?.operator_grant();
+            let grant = service.cfg.owner_grant()?;
             service
                 .db
                 .lock()

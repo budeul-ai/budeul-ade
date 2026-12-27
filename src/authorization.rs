@@ -1,0 +1,148 @@
+//! A caller grant is distinct from the assignment binding, a provider
+//! conversation ID and the supervisor's exclusive execution lock.
+use crate::{
+    Error, Result,
+    config::{Config, Lease, digest},
+    lease::SettingsKey,
+};
+use serde::{Deserialize, Serialize};
+use subtle::ConstantTimeEq;
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub enum Role {
+    #[default]
+    Worker,
+    Reviewer,
+    Settings,
+    Operator,
+}
+
+// A request keeps only the verified fingerprint. The bearer is discarded at entry.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Grant {
+    #[serde(skip)]
+    pub role: Role,
+    pub epoch: i64,
+    proof: String,
+}
+
+impl Grant {
+    pub fn can_manage(&self) -> bool {
+        matches!(self.role, Role::Settings | Role::Operator)
+    }
+    pub fn can_review(&self) -> bool {
+        matches!(self.role, Role::Reviewer | Role::Operator)
+    }
+    /// An equality hint for a private operator view. It never authorizes a request.
+    pub fn view_scope(&self, cfg: &Config) -> Result<String> {
+        Ok(digest(format!(
+            "view:{}:{}:{}",
+            cfg.binding()?,
+            self.epoch,
+            self.proof
+        )))
+    }
+}
+
+impl Lease {
+    /// Only an explicit local operator launch can create the separate browser capability.
+    pub fn operator_grant(&self) -> Grant {
+        Grant {
+            role: Role::Operator,
+            epoch: self.worker_epoch,
+            proof: self.token_sha256.clone(),
+        }
+    }
+
+    pub fn authenticate(&self, bearer: &str) -> Option<Grant> {
+        if !(32..=512).contains(&bearer.len()) || !bearer.bytes().all(|c| c.is_ascii_graphic()) {
+            return None;
+        }
+        let proof = digest(bearer);
+        bool::from(self.token_sha256.as_bytes().ct_eq(proof.as_bytes())).then_some(Grant {
+            role: Role::Worker,
+            epoch: self.worker_epoch,
+            proof,
+        })
+    }
+
+    pub fn permits(&self, grant: &Grant) -> bool {
+        self.worker_epoch == grant.epoch
+            && bool::from(self.token_sha256.as_bytes().ct_eq(grant.proof.as_bytes()))
+    }
+
+    pub fn valid_at(self, at: i64) -> Result<Self> {
+        if self.expires_at <= at {
+            return Err(Error::LeaseInvalidOrExpired);
+        }
+        Ok(self)
+    }
+}
+
+impl Config {
+    pub fn authenticate(&self, bearer: &str, settings_key: Option<&SettingsKey>) -> Option<Grant> {
+        let lease = self.lease().ok()?;
+        if let Some(primary) = lease.authenticate(bearer) {
+            return Some(primary);
+        }
+        if let Some(key) = settings_key
+            && let Some(grant) = key.authenticate(bearer, &lease)
+        {
+            return Some(grant);
+        }
+        let (token, secret) = bearer.rsplit_once('.')?;
+        let expected = self.execution.approval_sha256.as_ref()?;
+
+        if !(32..=256).contains(&secret.len())
+            || !bool::from(
+                expected
+                    .as_bytes()
+                    .ct_eq(crate::config::digest(secret).as_bytes()),
+            )
+        {
+            return None;
+        }
+        let mut grant = lease.authenticate(token)?;
+        grant.role = crate::config::Role::Reviewer;
+        Some(grant)
+    }
+
+    pub fn owner_grant(&self) -> Result<Grant> {
+        Ok(self.lease()?.operator_grant())
+    }
+    pub fn permits(&self, grant: &Grant) -> Result<bool> {
+        Ok(self.lease()?.permits(grant))
+    }
+    pub fn runtime_epoch(&self) -> Result<i64> {
+        Ok(self.lease()?.worker_epoch)
+    }
+    pub fn approval_deadline(&self, deadline: i64) -> Result<i64> {
+        Ok(deadline.min(self.lease()?.expires_at))
+    }
+    pub fn running_grant(&self, grant: &Grant) -> Result<bool> {
+        self.permits(grant)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn managed(until: i64) -> Lease {
+        serde_json::from_value(
+            serde_json::json!({"workspace_id":"dev","generation":4,"worker_epoch":9,
+            "expires_at":until,"token_sha256":digest("x".repeat(48))}),
+        )
+        .unwrap()
+    }
+    #[test]
+    fn expiration_is_inclusive_and_renewal_preserves_the_same_controller() {
+        let current = managed(100).valid_at(99).unwrap();
+        let grant = current.authenticate(&"x".repeat(48)).unwrap();
+        assert!(managed(500).valid_at(400).unwrap().permits(&grant));
+        assert!(managed(100).valid_at(100).is_err());
+        assert!(managed(0).valid_at(99).is_err());
+        let mut next = managed(500);
+        next.worker_epoch += 1;
+        assert!(!next.permits(&grant));
+    }
+}

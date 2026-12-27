@@ -350,3 +350,59 @@ async fn live_operator_view_separates_assistant_text_tool_requests_and_final_out
         "The execution lock is held by the supervisor."
     );
 }
+
+#[tokio::test]
+async fn an_expired_managed_caller_cannot_reopen_itself_or_erase_conversation_history() {
+    let mut host = Host::new();
+    let worker = host.client(false).await;
+    let sid = open(&worker, "persistent-conversation").await;
+    start(&worker, &sid, "original", "first").await;
+    let done = finish(&worker, &sid, "original").await;
+    let bytes = receipt(&host, &done);
+    let old = host.token.clone();
+    let expired = now() - 1;
+    host.issue(1, expired);
+    assert_eq!(post(&host.url, &old).send().await.unwrap().status(), 401);
+    let until = (now() + 600).to_string();
+    let expected = [
+        "--expect",
+        "work",
+        "1",
+        "1",
+        &expired.to_string(),
+        "--until",
+        &until,
+    ];
+    assert!(
+        !lease_command(&host, "renew", &expected)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let file = host.root.path().join("next.token");
+    assert!(
+        lease_command(&host, "handoff", &expected)
+            .arg("--token-out")
+            .arg(&file)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    host.token = fs::read_to_string(file).unwrap().trim().to_string();
+    host.start();
+    assert_eq!(post(&host.url, &old).send().await.unwrap().status(), 401);
+    let next = host.client(true).await;
+    assert_eq!(open(&next, "persistent-conversation").await, sid);
+    assert_eq!(
+        receipt(&host, &finish(&next, &sid, "original").await),
+        bytes
+    );
+    start(&next, &sid, "next", "second").await;
+    assert_eq!(
+        finish(&next, &sid, "next").await["answer"],
+        "first -> second"
+    );
+    assert_eq!(host.launches(), 2);
+}
