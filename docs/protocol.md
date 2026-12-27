@@ -199,6 +199,9 @@ workspace default after a one-turn override. On resume, ADE explicitly passes
 `--model default` when neither the resolved options nor the operator's
 `ANTHROPIC_MODEL` select a model. A launcher that sets its own default should
 declare it via the operator configuration so it takes precedence on resume.
+Removing the last alias between turns still clears a previous one-turn
+selection, even across a listener restart. A workspace without aliases or a
+previous selection keeps its original launcher defaults.
 Model aliases are resolved by Claude Code and can depend on the permission mode.
 
 Read `session_settings` with just `session_id`. To replace future defaults pass

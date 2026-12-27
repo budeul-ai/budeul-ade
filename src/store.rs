@@ -15,7 +15,7 @@ use crate::{
     command::{Action, Choice, Reply, Start},
     config::{Config, Grant, digest, now},
     evidence::Evidence,
-    operation::{Outcome, PendingTurn},
+    operation::{Conversation, Outcome, PendingTurn},
 };
 use nix::libc;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -394,12 +394,35 @@ impl Store {
         grant: &Grant,
         id: &str,
         prompt: &str,
-    ) -> Result<(String, Option<String>)> {
+    ) -> Result<Conversation> {
         let tx = self.tx()?;
-        let (session, resume, hash): (String, Option<String>, String) = tx.query_row(
-            "SELECT s.id,s.claude_id,t.prompt_hash FROM turns t JOIN sessions s ON s.id=t.session_id
-             WHERE t.id=?1 AND t.status='queued' AND s.closed=0", [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))
-        ).optional().db()?.ok_or(crate::Error::TurnNotQueued)?;
+        // The current catalog may have been reset between turns. Inspect only
+        // the last confirmed coding turn, skipping checks and pre-launch failures.
+        let (conversation, hash) = tx
+            .query_row(
+                "SELECT s.id,s.claude_id,t.prompt_hash,
+                (SELECT json_type(c.effective,'$.options.model')='text'
+                 FROM turns p JOIN turn_settings c ON c.turn_id=p.id
+                 WHERE p.session_id=s.id AND (p.status='succeeded' OR
+                       (p.status='failed' AND p.error='permission_denied' AND p.exit_code=0))
+                 ORDER BY p.rowid DESC LIMIT 1)
+             FROM turns t JOIN sessions s ON s.id=t.session_id
+             WHERE t.id=?1 AND t.status='queued' AND s.closed=0",
+                [id],
+                |r| {
+                    Ok((
+                        Conversation {
+                            session: r.get(0)?,
+                            resume: r.get(1)?,
+                            previous_model_selected: r.get::<_, Option<bool>>(3)?.unwrap_or(false),
+                        },
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .db()?
+            .ok_or(crate::Error::TurnNotQueued)?;
         if digest(prompt) != hash {
             return Err(crate::Error::RequestConflict);
         }
@@ -418,7 +441,7 @@ impl Store {
             .db()?;
         event(&tx, id, "state", "running")?;
         tx.commit().db()?;
-        Ok((session, resume))
+        Ok(conversation)
     }
 
     pub fn verify_start(&self, cfg: &Config, capture: &crate::evidence::Capture) -> Result<()> {

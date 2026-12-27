@@ -10,7 +10,7 @@ use crate::{
     config::{Config, SETUP_TOKEN, Tools},
     evidence::Capture,
     execution::{Effort, Mode, ResolvedExecution},
-    operation::{Job, Outcome},
+    operation::{Conversation, Job, Outcome},
     store::Store,
 };
 use serde_json::Value;
@@ -123,13 +123,13 @@ fn home(cfg: &Config, session: &str, resume: bool) -> Result<PathBuf> {
 
 pub(crate) fn spawn_cli(
     job: &Job,
-    session: &str,
-    resume: Option<&str>,
+    conversation: &Conversation,
     capture: &mut Capture,
     options: &crate::execution::ResolvedExecution,
 ) -> Result<(Child, extensions::Inputs)> {
     let cfg = &job.cfg;
-    let home = home(cfg, session, resume.is_some())?;
+    let resume = conversation.resume.as_deref();
+    let home = home(cfg, &conversation.session, resume.is_some())?;
     let (file, program) = job.launcher.verified(&cfg.claude_path)?;
     // Bare mode ignores setup tokens. Only the private operator file selects
     // subscription auth. All tool, session and permission controls stay fixed.
@@ -183,7 +183,7 @@ pub(crate) fn spawn_cli(
         // Claude Code remembers the previous turn's model on --resume. Clear a
         // one-turn choice without overriding the operator's model environment.
         if options.model.is_none()
-            && !cfg.execution.models.is_empty()
+            && (conversation.previous_model_selected || !cfg.execution.models.is_empty())
             && !capture.model_env.contains_key("ANTHROPIC_MODEL")
         {
             cmd.args(["--model", "default"]);

@@ -179,3 +179,69 @@ async fn settings_reject_private_values_collisions_and_changes_during_execution(
     start(&c, &sid, "stop", "xyz").await;
     assert_eq!(finish(&c, &sid, "stop").await["answer"], "wait -> xyz");
 }
+
+#[tokio::test]
+async fn resetting_the_catalog_does_not_pin_a_removed_one_turn_model_on_resume() {
+    for env_default in [false, true] {
+        let mut h = Host::configured(|cfg| {
+            if env_default {
+                let file =
+                    Path::new(cfg["state_dir"].as_str().unwrap()).with_file_name("model.json");
+                private(&file, &json!({"ANTHROPIC_MODEL":"operator-choice"}));
+                cfg["model_env_file"] = json!(file);
+            }
+        });
+        let (admin, _) = manager(&mut h).await;
+        let client = h.client(false).await;
+        let sid = open(&client, "unpinned").await;
+        let inspect = |key: &str, options: Value| {
+            json!({
+                "session_id":sid, "request_id":key, "prompt":"inspect-options", "options":options
+            })
+        };
+        let selected = |turn: &Value| {
+            let args: Value = serde_json::from_str(turn["answer"].as_str().unwrap()).unwrap();
+            args[0].clone()
+        };
+        // A workspace that never selected an alias retains its original launcher defaults.
+        for key in ["first", "ordinary-resume"] {
+            call(&client, "turn_start", inspect(key, json!({}))).await;
+            assert!(selected(&finish(&client, &sid, key).await).is_null());
+        }
+        call(
+            &admin,
+            "workspace_settings",
+            update("enable", 0, json!({"models":["haiku"]})),
+        )
+        .await;
+        call(
+            &client,
+            "turn_start",
+            inspect("once", json!({"model":"haiku"})),
+        )
+        .await;
+        assert_eq!(selected(&finish(&client, &sid, "once").await), "haiku");
+        call(&admin, "workspace_settings", update("reset", 1, json!({}))).await;
+        h.stop();
+        h.start();
+        let client = h.client(true).await;
+        let args = inspect("return", json!({}));
+        let started = call(&client, "turn_start", args.clone()).await;
+        let done = finish(&client, &sid, "return").await;
+        assert_eq!(
+            call(&client, "turn_start", args).await["turn_id"],
+            started["turn_id"]
+        );
+        assert!(done["execution"]["options"]["model"].is_null());
+        let receipt = receipt(&h, &done);
+        assert!(receipt["model"]["requested"].is_null());
+        if env_default {
+            assert!(selected(&done).is_null());
+            assert_eq!(receipt["model"]["cli_selection"], "environment");
+        } else {
+            assert_eq!(selected(&done), "default");
+            assert_eq!(receipt["model"]["cli_selection"], "reset_default");
+        }
+        assert_eq!(h.launches(), 4);
+    }
+}

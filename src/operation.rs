@@ -15,6 +15,14 @@ pub(crate) struct Job {
     pub prompt: String,
 }
 
+/// The previous verified conversation and its public selection, captured
+/// while claiming the turn. No provider model identifier crosses this boundary.
+pub struct Conversation {
+    pub session: String,
+    pub resume: Option<String>,
+    pub previous_model_selected: bool,
+}
+
 pub struct PendingTurn {
     pub id: String,
     pub prompt: String,
