@@ -37,6 +37,11 @@ approvals](docs/protocol.md#execution-settings-and-permissions) and
 [operator policy](docs/linux.md#claude-code-execution-policy). Configure the
 model catalog before using model overrides on an existing assignment.
 
+Existing workspaces can save model aliases and profiles through
+[`workspace_settings`](docs/protocol.md#workspace-profiles). For headless
+management issue a [separate operator token](docs/linux.md#settings-client).
+Back up idle state before upgrading to database version 3.
+
 ## Try two turns offline
 
 Use an unprivileged account on macOS or Linux with Rust 1.97+, a C compiler, Git and Python 3.9+. The fixture uses no provider credentials or network service.
@@ -49,7 +54,7 @@ python3 scripts/smoke.py
 The script starts the actual server on a random loopback port. It negotiates MCP, lists the available tools, opens one conversation and asks a deterministic CLI to remember its previous input. It removes the disposable workspace on exit.
 
 ```text
-Connected: workspace_capabilities, session_list, session_open, turn_start, check_start, turn_read, turn_followup, turn_cancel, session_close, session_settings, approval_respond
+Connected: workspace_capabilities, session_list, session_open, turn_start, check_start, turn_read, turn_followup, turn_cancel, session_close, session_settings, approval_respond, workspace_settings
 Turn a: first
 Turn b: first -> second
 ```

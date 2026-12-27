@@ -31,7 +31,7 @@ pub enum Effort {
 
 #[derive(Clone, Default, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(default, deny_unknown_fields)]
-pub struct Options {
+pub struct ExecutionOverrides {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -62,8 +62,8 @@ pub struct Policy {
     pub require_approval: bool,
     pub max_turns: u32,
     pub max_budget_usd: Option<f64>,
-    pub defaults: Options,
-    pub profiles: BTreeMap<String, Options>,
+    pub defaults: ExecutionOverrides,
+    pub profiles: BTreeMap<String, ExecutionOverrides>,
 }
 impl Default for Policy {
     fn default() -> Self {
@@ -77,7 +77,7 @@ impl Default for Policy {
             require_approval: false,
             max_turns: 24,
             max_budget_usd: None,
-            defaults: Options::default(),
+            defaults: ExecutionOverrides::default(),
             profiles: BTreeMap::new(),
         }
     }
@@ -90,7 +90,7 @@ pub fn label(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
 
-impl Options {
+impl ExecutionOverrides {
     pub fn overlay(mut self, other: &Self) -> Self {
         self.extensions = other.extensions.clone().or(self.extensions);
         self.model = other.model.clone().or(self.model);
@@ -102,16 +102,37 @@ impl Options {
         self.read_only = other.read_only.or(self.read_only);
         self
     }
+}
 
+/// A complete, provider-independent plan. Only validated public labels are
+/// serialized to history. There are no implicit permission or limit defaults.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ResolvedExecution {
+    pub read_only: bool,
+    pub permission_mode: Mode,
+    pub timeout_seconds: u64,
+    pub max_turns: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_budget_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extensions: Vec<String>,
+}
+
+impl ResolvedExecution {
     pub fn apply(&self, cfg: &Config, cmd: &mut Command) -> Result<()> {
-        let readonly = self.read_only.unwrap_or(true);
+        let readonly = self.read_only;
         let mut tools = vec!["Read", "Grep", "Glob"];
         if !readonly {
             tools.extend(["Edit", "Write"]);
         }
         let mut allowed: Vec<String> = tools[..3].iter().map(|v| v.to_string()).collect();
         // Mode-specific auto approval must never turn a named test rule into a shell.
-        let mode = self.permission_mode.unwrap_or_default();
+        let mode = self.permission_mode;
         if mode == Mode::DontAsk {
             allowed.extend(tools[3..].iter().map(|v| v.to_string()));
         }
@@ -140,7 +161,7 @@ impl Options {
                 Mode::Manual => "manual",
             })
             .arg("--max-turns")
-            .arg(self.max_turns.ok_or("invalid_options")?.to_string());
+            .arg(self.max_turns.to_string());
         if let Some(model) = &self.model {
             cmd.arg("--model")
                 .arg(cfg.execution.models.get(model).ok_or("model_unavailable")?);
@@ -195,7 +216,11 @@ impl Config {
 
     /// Evaluate each candidate against the same unresolved options as a real
     /// turn. Plan temporarily removes write tools without changing inheritance.
-    pub fn preview(&self, profile: Option<&str>, options: &Options) -> serde_json::Value {
+    pub fn preview(
+        &self,
+        profile: Option<&str>,
+        options: &ExecutionOverrides,
+    ) -> serde_json::Value {
         let effective = self.resolve(profile, options);
         let mut allowed = Vec::new();
         let mut restricted = serde_json::Map::new();
@@ -226,8 +251,8 @@ impl Config {
     pub fn catalog(&self) -> serde_json::Value {
         let p = &self.execution;
         serde_json::json!({"extensions":self.extension_catalog(),"models":p.models.keys().collect::<Vec<_>>(),"profiles":p.profiles,
-            "defaults":self.resolve(None,&Options::default()).ok(),
-            "default_settings":self.preview(None,&Options::default()),
+            "defaults":self.resolve(None,&ExecutionOverrides::default()).ok(),
+            "default_settings":self.preview(None,&ExecutionOverrides::default()),
             "default_read_only":self.tools==Tools::Read || p.defaults.read_only==Some(true),
             "permission_modes":self.modes(),"efforts":["low","medium","high","xhigh","max"],
             "max_turns":p.max_turns,"max_budget_usd":p.max_budget_usd,"timeout_seconds":self.timeout_seconds,
@@ -261,12 +286,12 @@ impl Config {
             return Err("invalid_execution_policy");
         }
         self.validate_extensions()?;
-        self.resolve(None, &Options::default())?;
+        self.resolve(None, &ExecutionOverrides::default())?;
         for key in p.profiles.keys() {
             if !label(key) {
                 return Err("invalid_profile");
             }
-            self.resolve(Some(key), &Options::default())?;
+            self.resolve(Some(key), &ExecutionOverrides::default())?;
         }
         Ok(())
     }
@@ -285,8 +310,15 @@ impl Config {
         modes
     }
 
-    pub fn resolve(&self, profile: Option<&str>, requested: &Options) -> Result<Options> {
+    pub fn resolve(
+        &self,
+        profile: Option<&str>,
+        requested: &ExecutionOverrides,
+    ) -> Result<ResolvedExecution> {
         let p = &self.execution;
+        if self.preferences_invalid {
+            return Err("workspace_settings_invalid");
+        }
         let mut base = p.defaults.clone();
         if let Some(name) = profile {
             base = base.overlay(p.profiles.get(name).ok_or("profile_unavailable")?);
@@ -314,7 +346,6 @@ impl Config {
         {
             return Err("permission_mode_unavailable");
         }
-        o.read_only = Some(read);
         let max = *o.max_turns.get_or_insert(p.max_turns);
         let timeout = *o.timeout_seconds.get_or_insert(self.timeout_seconds);
         o.max_budget_usd = o.max_budget_usd.or(p.max_budget_usd);
@@ -325,8 +356,18 @@ impl Config {
         {
             return Err("execution_limit_exceeded");
         }
-        self.selected(&o)?;
-        Ok(o)
+        let plan = ResolvedExecution {
+            permission_mode: mode,
+            read_only: read,
+            model: o.model,
+            effort: o.effort,
+            max_turns: max,
+            timeout_seconds: timeout,
+            max_budget_usd: o.max_budget_usd,
+            extensions: o.extensions.unwrap_or_default(),
+        };
+        self.selected(&plan)?;
+        Ok(plan)
     }
 }
 fn valid_budget(x: f64) -> bool {
@@ -353,7 +394,7 @@ mod tests {
         let o = cfg
             .resolve(
                 Some("review"),
-                &Options {
+                &ExecutionOverrides {
                     model: Some("fast".into()),
                     ..Default::default()
                 },
@@ -385,7 +426,7 @@ mod tests {
             json!({"permission_mode":"bypassPermissions"}),
             json!({"args":["--tools"]}),
         ] {
-            assert!(serde_json::from_value::<Options>(bad).is_err());
+            assert!(serde_json::from_value::<ExecutionOverrides>(bad).is_err());
         }
     }
 }

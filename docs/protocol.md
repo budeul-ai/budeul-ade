@@ -285,3 +285,41 @@ accepted requests continue to work. Promotion discards a missing or mismatched
 settings snapshot without undoing the parent's result. To revoke an already
 accepted operation, use cancellation or a lease handoff. Changing configuration
 alone does not revoke work.
+
+## Workspace profiles
+
+`workspace_settings` with `{}` returns a public catalog, saved preferences,
+`revision`, `can_manage`, and the effective choices or an error code.
+Ordinary controllers can inspect and select approved profiles. The local
+operator or a separate [settings client](linux.md#settings-client) can replace
+the saved preferences. Example for a legacy workspace
+
+```json
+{
+  "request_id":"setup-1",
+  "expected_revision":0,
+  "settings":{
+    "models":["sonnet","haiku"],
+    "defaults":{"model":"sonnet"},
+    "profiles":{"explore":{"model":"haiku","read_only":true}}
+  }
+}
+```
+
+Use an empty settings object to reset. The saved preferences live in the
+assignment database. They leave the operator configuration file unchanged.
+`models` can enable only the advertised built-in aliases. It must be empty
+when an explicit execution block defines the catalog. Profile names may
+not shadow operator profiles. The existing permission, extension and limit
+checks apply. Mutations require an idle, non-quarantined workspace. A successful
+update affects future turns, including in existing sessions. A missing profile
+must be reset using `session_settings` before continuing.
+
+A retry with the same request ID and body returns the recorded result. Conflicts
+return `request_conflict`, stale revisions return `settings_changed`, and
+oversized saved preferences (over 16 KiB) return `settings_too_large`.
+Unauthorized updates return `workspace_settings_forbidden`. If a changed
+operator policy invalidates saved preferences, history stays readable and
+launches fail with `workspace_settings_invalid` until the operator repairs
+or resets the settings. Invalid aliases, duplicate names and unknown fields
+return `model_unavailable`, `invalid_profile` or `invalid_arguments`.

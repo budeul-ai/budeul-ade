@@ -4,7 +4,7 @@ use super::{Db, STORAGE};
 use crate::{
     Result,
     config::{Config, digest},
-    execution::Options,
+    execution::ResolvedExecution,
     protocol::{Choice, Settings},
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -183,7 +183,10 @@ pub(super) fn turn(db: &Connection, id: &str) -> Result<Option<Value>> {
 }
 
 impl super::Store {
-    pub fn options(&self, id: &str) -> Result<Options> {
+    pub fn options(&self, id: &str, cfg: &Config) -> Result<ResolvedExecution> {
+        if !matches_policy(&self.0, cfg, id)? {
+            return Err("execution_policy_changed");
+        }
         let value = turn(&self.0, id)?.ok_or(STORAGE)?;
         serde_json::from_value(value["options"].clone()).map_err(|_| STORAGE)
     }

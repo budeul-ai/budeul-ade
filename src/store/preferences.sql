@@ -1,0 +1,11 @@
+-- v3 is additive. Session IDs, bindings, turns and receipts remain untouched.
+CREATE TABLE IF NOT EXISTS workspace_settings (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    revision INTEGER NOT NULL,
+    body TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS workspace_updates (
+    request_id TEXT PRIMARY KEY,
+    hash TEXT NOT NULL,
+    result TEXT NOT NULL
+) STRICT;

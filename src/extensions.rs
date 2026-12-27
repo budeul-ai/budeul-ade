@@ -3,7 +3,7 @@
 use crate::{
     Result,
     config::{Config, Tools},
-    execution::{Mode, Options, label},
+    execution::{Mode, ResolvedExecution, label},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -135,11 +135,14 @@ impl Config {
         }
         json!(entries)
     }
-    pub fn selected<'a>(&'a self, options: &'a Options) -> Result<Vec<(&'a str, &'a Extension)>> {
+    pub fn selected<'a>(
+        &'a self,
+        options: &'a ResolvedExecution,
+    ) -> Result<Vec<(&'a str, &'a Extension)>> {
         let mut seen = BTreeSet::new();
         let mut agent = false;
         let mut chosen = Vec::new();
-        for name in options.extensions.iter().flatten() {
+        for name in &options.extensions {
             let ext = self
                 .execution
                 .extensions
@@ -147,9 +150,7 @@ impl Config {
                 .ok_or("extension_unavailable")?;
             if !seen.insert(name)
                 || (matches!(ext, Extension::Agent { .. }) && std::mem::replace(&mut agent, true))
-                || (ext.native()
-                    && (options.read_only != Some(false)
-                        || options.permission_mode != Some(Mode::DontAsk)))
+                || (ext.native() && (options.read_only || options.permission_mode != Mode::DontAsk))
             {
                 return Err("extension_conflict");
             }
@@ -180,7 +181,12 @@ impl Inputs {
         Ok(path)
     }
 
-    pub fn configure(&mut self, cfg: &Config, options: &Options, cmd: &mut Command) -> Result<()> {
+    pub fn configure(
+        &mut self,
+        cfg: &Config,
+        options: &ResolvedExecution,
+        cmd: &mut Command,
+    ) -> Result<()> {
         let mut instructions = Vec::new();
         let mut servers = BTreeMap::new();
         let mut hooks: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
@@ -253,7 +259,7 @@ impl Drop for Inputs {
         }
     }
 }
-impl Options {
+impl ResolvedExecution {
     pub fn native(&self, cfg: &Config) -> Result<bool> {
         Ok(cfg.selected(self)?.iter().any(|(_, ext)| ext.native()))
     }

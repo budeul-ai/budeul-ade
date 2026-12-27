@@ -17,7 +17,7 @@ pub(super) fn pending(db: &Connection, turn: &str) -> Result<Option<Value>> {
         "target":r.get::<_,String>(2)?,"expires_at":r.get::<_,i64>(3)?}))).optional().db()
 }
 pub(super) fn decide(db: &Connection, grant: &Grant, a: Decide) -> Result<Value> {
-    if !grant.approver {
+    if !grant.can_review() {
         return Err("approval_forbidden");
     }
     let decision = match a.decision {

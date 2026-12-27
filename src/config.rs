@@ -126,6 +126,11 @@ pub struct Config {
     pub tools: Tools,
     #[serde(default)]
     pub execution: crate::execution::Policy,
+    /// Only a legacy workspace with no execution block may opt in to built-in aliases.
+    #[serde(skip)]
+    pub legacy_catalog: bool,
+    #[serde(skip)]
+    pub preferences_invalid: bool,
     #[serde(default = "timeout")]
     pub timeout_seconds: u64,
     /// Exact, operator-installed test entry points. No shell expansion here.
@@ -154,16 +159,31 @@ pub struct Lease {
     pub token_sha256: String,
 }
 
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub enum Role {
+    #[default]
+    Worker,
+    Reviewer,
+    Settings,
+    Operator,
+}
+
 // A request keeps only the verified fingerprint. The bearer is discarded at entry.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Grant {
     #[serde(skip)]
-    pub approver: bool,
+    pub role: Role,
     pub epoch: i64,
     proof: String,
 }
 
 impl Grant {
+    pub fn can_manage(&self) -> bool {
+        matches!(self.role, Role::Settings | Role::Operator)
+    }
+    pub fn can_review(&self) -> bool {
+        matches!(self.role, Role::Reviewer | Role::Operator)
+    }
     /// An equality hint for a private operator view. It never authorizes a request.
     pub fn view_scope(&self, cfg: &Config) -> Result<String> {
         Ok(digest(format!(
@@ -179,7 +199,7 @@ impl Lease {
     /// Only an explicit local operator launch can create the separate browser capability.
     pub fn operator_grant(&self) -> Grant {
         Grant {
-            approver: true,
+            role: Role::Operator,
             epoch: self.worker_epoch,
             proof: self.token_sha256.clone(),
         }
@@ -191,7 +211,7 @@ impl Lease {
         }
         let proof = digest(bearer);
         bool::from(self.token_sha256.as_bytes().ct_eq(proof.as_bytes())).then_some(Grant {
-            approver: false,
+            role: Role::Worker,
             epoch: self.worker_epoch,
             proof,
         })
@@ -263,6 +283,10 @@ impl Config {
         {
             return Err("invalid_model_label");
         }
+        cfg.legacy_catalog = serde_json::from_slice::<serde_json::Value>(bytes)
+            .map_err(|_| "invalid_private_json")?
+            .get("execution")
+            .is_none();
         cfg.validate_policy()?;
         crate::evidence::validate(&cfg)?;
         Ok(cfg)

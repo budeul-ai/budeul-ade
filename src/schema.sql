@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS events (
     text TEXT NOT NULL,
     PRIMARY KEY(turn_id, seq)
 ) STRICT;
-PRAGMA user_version=2;
+
 CREATE TABLE IF NOT EXISTS artifacts (
     turn_id TEXT NOT NULL REFERENCES turns(id),
     kind TEXT NOT NULL CHECK(kind IN ('turn_receipt','patch','tests')),

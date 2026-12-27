@@ -113,11 +113,17 @@ impl Host {
     }
 
     pub(super) fn start_with_ui(&mut self, ui: Option<&Path>) {
+        self.start_options(ui, None);
+    }
+    pub(super) fn start_options(&mut self, ui: Option<&Path>, settings: Option<&Path>) {
         self.stop();
         let mut command = Command::new(BIN);
         command.args(["serve", "--config"]).arg(self.config());
         if let Some(dir) = ui {
             command.arg("--ui").arg(dir);
+        }
+        if let Some(path) = settings {
+            command.arg("--settings-token-out").arg(path);
         }
         let mut child = command
             .env("HOST_CANARY", "private")
@@ -138,6 +144,9 @@ impl Host {
     }
 
     pub(super) async fn client(&self, legacy: bool) -> Client {
+        self.client_with_token(legacy, self.token.clone()).await
+    }
+    pub(super) async fn client_with_token(&self, legacy: bool, token: String) -> Client {
         let http = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(8))
@@ -145,8 +154,7 @@ impl Host {
             .unwrap();
         let transport = StreamableHttpClientTransport::with_client(
             http,
-            StreamableHttpClientTransportConfig::with_uri(self.url.clone())
-                .auth_header(self.token.clone()),
+            StreamableHttpClientTransportConfig::with_uri(self.url.clone()).auth_header(token),
         );
         let (lifecycle, version) = if legacy {
             (

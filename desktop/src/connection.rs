@@ -217,6 +217,7 @@ impl Connection {
         if !matches!(
             name,
             "state"
+                | "workspace_settings"
                 | "workspace_capabilities"
                 | "session_settings"
                 | "approval_respond"

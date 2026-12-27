@@ -162,7 +162,7 @@ fn spawn_cli(
     session: &str,
     resume: Option<&str>,
     capture: &Capture,
-    options: &crate::execution::Options,
+    options: &crate::execution::ResolvedExecution,
 ) -> Result<(Child, crate::extensions::Inputs)> {
     let cfg = &job.cfg;
     let home = home(cfg, session, resume.is_some())?;
@@ -233,7 +233,7 @@ fn run(
     {
         return Outcome::error("failed", "lease_changed");
     }
-    let options = match db.options(&job.id) {
+    let options = match db.options(&job.id, &job.cfg) {
         Ok(o) => o,
         Err(e) => return Outcome::error("failed", e),
     };
@@ -246,7 +246,7 @@ fn run(
     let stdout = group.child.stdout.take().expect("piped stdout");
     let (send, recv) = mpsc::sync_channel(8);
     thread::spawn(move || stream::read(stdout, send));
-    let manual = options.permission_mode == Some(crate::execution::Mode::Manual);
+    let manual = options.permission_mode == crate::execution::Mode::Manual;
     let mut channel = permissions::Channel::default();
     let (writer, inputs) = mpsc::sync_channel::<serde_json::Value>(16);
     let mut pipe = manual.then_some(writer);
@@ -262,8 +262,7 @@ fn run(
         }
         Ok(())
     });
-    let deadline = Instant::now()
-        + Duration::from_secs(options.timeout_seconds.unwrap_or(job.cfg.timeout_seconds));
+    let deadline = Instant::now() + Duration::from_secs(options.timeout_seconds);
     let mut next_check = Instant::now();
     let mut output = stream::Transcript::new(resume);
     let mut eof = false;

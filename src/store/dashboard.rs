@@ -164,6 +164,12 @@ fn snapshot(
     let _measurement = metrics::begin(conn);
     let db = conn.transaction().db()?;
     ensure_binding(&db, cfg)?;
+    let runtime = if revision.is_some() {
+        super::workspace::active(&db, cfg)?
+    } else {
+        std::borrow::Cow::Borrowed(cfg)
+    };
+    let cfg = runtime.as_ref();
     let mut remaining = if metadata_only { 0 } else { OUTPUT_LIMIT };
     let mut stmt = db
         .prepare(

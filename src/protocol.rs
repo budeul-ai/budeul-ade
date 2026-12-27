@@ -8,13 +8,29 @@ use schemars::JsonSchema;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 
-use crate::execution::Options;
+use crate::execution::ExecutionOverrides;
+#[derive(Default, Clone, PartialEq, serde::Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Preferences {
+    /// Optional built-in aliases for a legacy workspace. No model IDs or paths.
+    pub models: Vec<String>,
+    pub defaults: ExecutionOverrides,
+    pub profiles: std::collections::BTreeMap<String, ExecutionOverrides>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceSettings {
+    pub request_id: Option<String>,
+    pub expected_revision: Option<i64>,
+    pub settings: Option<Preferences>,
+}
 
 #[derive(Default, Clone, serde::Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Choice {
     pub profile: Option<String>,
-    pub options: Options,
+    pub options: ExecutionOverrides,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -46,7 +62,7 @@ pub enum Decision {
 pub struct Open {
     pub profile: Option<String>,
     #[serde(default)]
-    pub options: Options,
+    pub options: ExecutionOverrides,
     /// Optional public title for the operator view. Never put an instruction or credential here.
     #[schemars(length(min = 1, max = 80))]
     pub label: Option<String>,
@@ -59,7 +75,7 @@ pub struct Open {
 pub struct Start {
     pub profile: Option<String>,
     #[serde(default)]
-    pub options: Options,
+    pub options: ExecutionOverrides,
     pub session_id: String,
     #[schemars(length(min = 1, max = 128))]
     pub request_id: String,
@@ -150,7 +166,7 @@ pub enum Delivery {
 pub struct Followup {
     pub profile: Option<String>,
     #[serde(default)]
-    pub options: Options,
+    pub options: ExecutionOverrides,
     pub session_id: String,
     /// Original running turn. Never redirected to a later turn.
     pub turn_id: String,
@@ -165,6 +181,7 @@ fn valid_prompt(prompt: &str) -> bool {
 }
 
 pub enum Action {
+    Workspace(WorkspaceSettings),
     Settings(Settings),
     Decide(Decide),
     Followup(Followup),
@@ -187,6 +204,7 @@ fn parse<T: DeserializeOwned>(args: Value) -> Result<T> {
 impl Action {
     pub fn parse(name: &str, args: Value) -> Result<Self> {
         let action = match name {
+            "workspace_settings" => Self::Workspace(parse(args)?),
             "session_settings" => Self::Settings(parse(args)?),
             "approval_respond" => Self::Decide(parse(args)?),
             "turn_followup" => Self::Followup(parse(args)?),
@@ -202,6 +220,11 @@ impl Action {
         };
         let valid = match &action {
             Self::Capabilities(_) => true,
+            Self::Workspace(a) => match (&a.request_id, a.expected_revision, &a.settings) {
+                (None, None, None) => true,
+                (Some(key), Some(rev), Some(_)) => valid_id(key) && rev >= 0,
+                _ => false,
+            },
             Self::Settings(a) => {
                 valid_id(&a.session_id)
                     && match (&a.request_id, a.expected_revision, &a.settings) {
@@ -224,7 +247,7 @@ impl Action {
                         _ => {
                             a.prompt.is_none()
                                 && a.profile.is_none()
-                                && a.options == Options::default()
+                                && a.options == ExecutionOverrides::default()
                         }
                     }
             }
@@ -334,6 +357,10 @@ fn build_tools() -> Vec<Tool> {
         spec::<Decide>(
             "approval_respond",
             "Only an authorized reviewer may allow or deny this pending tool call once. Use the original approval_id, session_id and turn_id.",
+        ),
+        spec::<WorkspaceSettings>(
+            "workspace_settings",
+            "Read the workspace model catalog and profiles with {}. A settings operator may replace preferences for future turns with settings, expected_revision and a new request_id.",
         ),
     ]
 }
