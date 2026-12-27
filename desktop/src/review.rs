@@ -10,6 +10,10 @@ pub struct Review {
     pub edit: bool,
     label: Option<String>,
     commands: usize,
+    #[serde(default)]
+    extensions: usize,
+    #[serde(default)]
+    native: bool,
     checks: usize,
 }
 impl Review {
@@ -33,6 +37,10 @@ impl Review {
                         && s.chars().all(|c| c.is_alphanumeric() || " ._-".contains(c))
                 })
                 .map(str::to_owned),
+            extensions: data["execution"]["extensions"]
+                .as_object()
+                .map_or(0, |m| m.len()),
+            native: data["execution"]["isolated_extensions"] == true,
             commands: data["test_commands"].as_array().map_or(0, Vec::len),
             checks: data["checks"]["targets"].as_array().map_or(0, Vec::len),
         })
@@ -75,6 +83,12 @@ impl Review {
             "허용된 테스트 명령 {}개 · 독립 검사 {}개",
             self.commands, self.checks
         ));
+        if self.extensions > 0 {
+            rows.push(format!("등록된 확장 {}개", self.extensions));
+        }
+        if self.native {
+            rows.push("외부 명령, 훅 및 플러그인 실행 가능 · 격리된 환경 전용".into());
+        }
         rows.push(format!("작업 폴더  {}", display(&self.launch.workspace)));
         rows.push(format!("실행 파일  {}", display(&self.launch.executable)));
         rows.join("\n")

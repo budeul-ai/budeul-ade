@@ -1,0 +1,235 @@
+//! Only private operator configuration contains extension bodies. Clients
+//! select public IDs. Running third-party code needs an isolated launcher.
+use crate::{
+    Result,
+    config::{Config, Tools},
+    execution::{Mode, Options, label},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, OpenOptions},
+    io::Write,
+    os::unix::fs::OpenOptionsExt,
+    path::PathBuf,
+    process::Command,
+};
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Extension {
+    SystemPrompt { text: String },
+    Context { text: String },
+    Skill { text: String },
+    Agent { description: String, prompt: String },
+    Mcp { server: Value, tools: Vec<String> },
+    Hook { event: String, command: String },
+    Plugin { directory: PathBuf },
+}
+
+impl Extension {
+    fn native(&self) -> bool {
+        !matches!(
+            self,
+            Self::SystemPrompt { .. } | Self::Context { .. } | Self::Skill { .. }
+        )
+    }
+    fn validate(&self, cfg: &Config) -> Result<()> {
+        if self.native()
+            && (!cfg.execution.isolated_extensions
+                || cfg.model_env_file.is_some()
+                || cfg.tools != Tools::Edit
+                || cfg.execution.require_approval
+                || !cfg.test_commands.is_empty())
+        {
+            return Err("isolated_launcher_required");
+        }
+        let text = |s: &str| !s.trim().is_empty() && !s.contains('\0') && s.len() <= 16384;
+        let ok = match self {
+            Self::SystemPrompt { text: s }
+            | Self::Context { text: s }
+            | Self::Skill { text: s } => text(s),
+            Self::Agent {
+                description,
+                prompt,
+            } => text(description) && text(prompt),
+            Self::Hook { event, command } => {
+                text(command)
+                    && matches!(
+                        event.as_str(),
+                        "SessionStart" | "PreToolUse" | "PostToolUse" | "Stop"
+                    )
+            }
+            Self::Mcp { server, tools } => {
+                server.is_object()
+                    && (server["url"].is_string() || server["command"].is_string())
+                    && (1..=24).contains(&tools.len())
+                    && tools.iter().all(|t| label(t) && !t.contains("__"))
+            }
+            Self::Plugin { directory } => {
+                directory.is_absolute()
+                    && directory.is_dir()
+                    && directory.canonicalize().is_ok_and(|path| {
+                        path == *directory
+                            && [&cfg.workspace, &cfg.state_dir, &cfg.runner_home]
+                                .iter()
+                                .all(|base| !path.starts_with(base))
+                    })
+            }
+        };
+        ok.then_some(()).ok_or("invalid_extension")
+    }
+}
+
+impl Config {
+    pub fn validate_extensions(&self) -> Result<()> {
+        if self.execution.extensions.len() > 32 {
+            return Err("invalid_extension");
+        }
+        for (name, ext) in &self.execution.extensions {
+            if !label(name) || name.contains("__") {
+                return Err("invalid_extension");
+            }
+            ext.validate(self)?;
+        }
+        Ok(())
+    }
+    pub fn extension_catalog(&self) -> Value {
+        let mut entries = Vec::new();
+        for (id, ext) in &self.execution.extensions {
+            let kind = match ext {
+                Extension::SystemPrompt { .. } => "system_prompt",
+                Extension::Context { .. } => "context",
+                Extension::Skill { .. } => "skill",
+                Extension::Agent { .. } => "agent",
+                Extension::Mcp { .. } => "mcp",
+                Extension::Hook { .. } => "hook",
+                Extension::Plugin { .. } => "plugin",
+            };
+            entries.push(json!({"id":id,"kind":kind,"isolated":ext.native()}));
+        }
+        json!(entries)
+    }
+    pub fn selected<'a>(&'a self, options: &'a Options) -> Result<Vec<(&'a str, &'a Extension)>> {
+        let mut seen = BTreeSet::new();
+        let mut agent = false;
+        let mut chosen = Vec::new();
+        for name in options.extensions.iter().flatten() {
+            let ext = self
+                .execution
+                .extensions
+                .get(name)
+                .ok_or("extension_unavailable")?;
+            if !seen.insert(name)
+                || (matches!(ext, Extension::Agent { .. }) && std::mem::replace(&mut agent, true))
+                || (ext.native()
+                    && (options.read_only != Some(false)
+                        || options.permission_mode != Some(Mode::DontAsk)))
+            {
+                return Err("extension_conflict");
+            }
+            chosen.push((name.as_str(), ext));
+        }
+        Ok(chosen)
+    }
+}
+
+// Private files keep operator instructions and server parameters out of argv.
+// Hold them until the CLI exits, including cancellation and launch errors.
+#[derive(Default)]
+pub struct Inputs(Vec<PathBuf>);
+impl Inputs {
+    fn write(&mut self, cfg: &Config, content: &str) -> Result<PathBuf> {
+        let path = cfg
+            .state_dir
+            .join(format!("inputs-{}.json", uuid::Uuid::new_v4()));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|_| "extension_io")?;
+        self.0.push(path.clone());
+        file.write_all(content.as_bytes())
+            .map_err(|_| "extension_io")?;
+        Ok(path)
+    }
+
+    pub fn configure(&mut self, cfg: &Config, options: &Options, cmd: &mut Command) -> Result<()> {
+        let mut instructions = Vec::new();
+        let mut servers = BTreeMap::new();
+        let mut hooks: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+        if !cfg.execution.extensions.is_empty() {
+            cmd.args(["--system-prompt-snapshot", "off"]);
+        }
+        for (name, ext) in cfg.selected(options)? {
+            ext.validate(cfg)?;
+            match ext {
+                Extension::SystemPrompt { text } => instructions.push(text.clone()),
+                Extension::Context { text } => {
+                    instructions.push(format!("Workspace context ({name})\n{text}"))
+                }
+                Extension::Skill { text } => {
+                    instructions.push(format!("Selected skill ({name})\n{text}"))
+                }
+                Extension::Agent {
+                    description,
+                    prompt,
+                } => {
+                    let data = json!({(name):{"description":description,"prompt":prompt,"tools":["Read","Glob","Grep","Edit","Write"]}});
+                    cmd.arg("--agents")
+                        .arg(self.write(cfg, &data.to_string())?)
+                        .args(["--agent", name]);
+                }
+                Extension::Hook { event, command } => hooks
+                    .entry(event)
+                    .or_default()
+                    .push(json!({"hooks":[{"type":"command","command":command}]})),
+                Extension::Mcp { server, .. } => {
+                    servers.insert(name, server);
+                }
+                Extension::Plugin { directory } => {
+                    cmd.arg("--plugin-dir").arg(directory);
+                }
+            }
+        }
+        if !servers.is_empty() {
+            let data = json!({"mcpServers":servers});
+            cmd.arg("--mcp-config")
+                .arg(self.write(cfg, &data.to_string())?);
+        }
+        if !hooks.is_empty() {
+            let data = json!({"hooks":hooks});
+            cmd.arg("--settings")
+                .arg(self.write(cfg, &data.to_string())?);
+        }
+        if !instructions.is_empty() {
+            cmd.arg("--append-system-prompt-file")
+                .arg(self.write(cfg, &instructions.join("\n\n"))?);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Inputs {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+impl Options {
+    pub fn native(&self, cfg: &Config) -> Result<bool> {
+        Ok(cfg.selected(self)?.iter().any(|(_, ext)| ext.native()))
+    }
+    pub fn mcp_tools(&self, cfg: &Config) -> Result<Vec<String>> {
+        let mut result = Vec::new();
+        for (name, ext) in cfg.selected(self)? {
+            if let Extension::Mcp { tools, .. } = ext {
+                result.extend(tools.iter().map(|tool| format!("mcp__{name}__{tool}")));
+            }
+        }
+        Ok(result)
+    }
+}

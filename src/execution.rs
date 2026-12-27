@@ -46,6 +46,8 @@ pub struct Options {
     pub timeout_seconds: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub read_only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extensions: Option<Vec<String>>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -53,6 +55,8 @@ pub struct Options {
 pub struct Policy {
     pub models: BTreeMap<String, String>,
     pub auto: bool,
+    pub isolated_extensions: bool,
+    pub extensions: BTreeMap<String, crate::extensions::Extension>,
     pub approval_sha256: Option<String>,
     pub approval_seconds: u32,
     pub require_approval: bool,
@@ -66,6 +70,8 @@ impl Default for Policy {
         Self {
             models: BTreeMap::new(),
             auto: false,
+            isolated_extensions: false,
+            extensions: BTreeMap::new(),
             approval_sha256: None,
             approval_seconds: 120,
             require_approval: false,
@@ -86,6 +92,7 @@ pub fn label(s: &str) -> bool {
 
 impl Options {
     pub fn overlay(mut self, other: &Self) -> Self {
+        self.extensions = other.extensions.clone().or(self.extensions);
         self.model = other.model.clone().or(self.model);
         self.effort = other.effort.or(self.effort);
         self.permission_mode = other.permission_mode.or(self.permission_mode);
@@ -150,6 +157,7 @@ impl Options {
         if let Some(amount) = self.max_budget_usd {
             cmd.arg("--max-budget-usd").arg(amount.to_string());
         }
+        allowed.extend(self.mcp_tools(cfg)?);
         cmd.arg("--tools")
             .arg(tools.join(","))
             .arg("--allowedTools")
@@ -161,7 +169,7 @@ impl Options {
 impl Config {
     pub fn catalog(&self) -> serde_json::Value {
         let p = &self.execution;
-        serde_json::json!({"models":p.models.keys().collect::<Vec<_>>(),"profiles":p.profiles,
+        serde_json::json!({"extensions":self.extension_catalog(),"models":p.models.keys().collect::<Vec<_>>(),"profiles":p.profiles,
             "defaults":self.resolve(None,&Options::default()).ok(),
             "permission_modes":self.modes(),"efforts":["low","medium","high","xhigh","max"],
             "max_turns":p.max_turns,"max_budget_usd":p.max_budget_usd,"timeout_seconds":self.timeout_seconds,
@@ -194,6 +202,7 @@ impl Config {
         {
             return Err("invalid_execution_policy");
         }
+        self.validate_extensions()?;
         self.resolve(None, &Options::default())?;
         for key in p.profiles.keys() {
             if !label(key) {
@@ -254,6 +263,7 @@ impl Config {
         {
             return Err("execution_limit_exceeded");
         }
+        self.selected(&o)?;
         Ok(o)
     }
 }

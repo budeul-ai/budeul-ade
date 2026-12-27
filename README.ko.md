@@ -30,6 +30,10 @@ budeul ADE는 에이전트가 준비된 작업 공간에서 Claude Code를 제�
 
 ⌘N으로 새 대화를 열고 ⌘K로 세션을 검색합니다. ⌘⇧D는 변경 검토 패널을 켜거나 끕니다. 앱이 관리하는 데몬의 MCP 주소는 ⌘O에서 확인합니다. **Linux**에서는 `budeul-ade serve --config FILE`만 실행하면 됩니다. GUI나 WebKit이 필요하지 않습니다.
 
+### Claude Code 실행 설정
+
+입력창에서 이번 실행의 모델, 추론 강도와 권한을 바꿀 수 있습니다. 조절 아이콘으로 세션 기본값을 저장하고 Claude 설정에서 허용된 항목을 가져오거나 등록된 확장을 선택하세요. 기존 작업 공간에서 모델을 선택하려면 운영자 설정에 모델 목록을 등록하세요. [MCP 설정과 승인](docs/protocol.md#execution-settings-and-permissions), [운영자 설정](docs/linux.md#claude-code-execution-policy)을 참고하세요.
+
 ## 모델 없이 실행하기
 
 Linux 또는 macOS의 일반 사용자 계정에서 Rust 1.97 이상, C 컴파일러, Git, Python 3.9 이상을 사용합니다.
@@ -116,7 +120,7 @@ python3 examples/stonetread/run.py --terra --model-env "$HOME/ade-private/model.
 
 `<generated-token>` 부분은 실제 발급값으로 교체합니다. 운영 설정의 `claude_path`에는 신뢰하는 Claude Code 실행 파일을, `model_env_file`에는 위 JSON 파일의 절대 경로를 지정합니다. `test_commands`는 비워 둡니다. `budeul-ade check --config <설정파일>`은 파일과 설정만 검사합니다. 토큰은 MCP 클라이언트용 인증 정보와 분리하고 대화·명령 인자·로그에 남기지 않습니다.
 
-[Claude Code의 `--bare` 모드](https://code.claude.com/docs/en/headless#start-faster-with-bare-mode)는 구독 토큰을 읽지 않습니다. 이 토큰 하나만 설정한 경우 ADE는 `--safe-mode`를 사용합니다. 다른 인증값·서버 주소·사용자 지정 헤더·모델 환경 변수와 함께 설정할 수 없습니다. 기존 API·중계 경로에서는 `--bare`를 유지합니다. 모든 방식에 `--restricted`, 엄격한 MCP 설정, 슬래시 명령 비활성화, 비대화식 권한 검사와 세션별 홈을 적용합니다.
+[Claude Code의 `--bare` 모드](https://code.claude.com/docs/en/headless#start-faster-with-bare-mode)는 구독 토큰을 읽지 않습니다. 이 토큰 하나만 설정한 경우 ADE는 `--safe-mode`를 사용합니다. 다른 인증값·서버 주소·사용자 지정 헤더·모델 환경 변수와 함께 설정할 수 없습니다. 기존 API·중계 경로에서는 `--bare`를 유지합니다. 모든 방식에 `--restricted`, 엄격한 MCP 설정, 슬래시 명령 비활성화, 기본 비대화식 권한 검사와 세션별 홈을 적용합니다.
 
 ## 운영할 때
 

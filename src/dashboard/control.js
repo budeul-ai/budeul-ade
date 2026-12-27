@@ -61,6 +61,7 @@ function disableAccess(reason) {
   sessionStorage.removeItem("ade.console");
   drafts.clear();
   runChoices.clear();
+  $("executionDialog").close();
   sent.clear();
   draft.value = "";
   retry = null;
@@ -194,7 +195,7 @@ function drawControls() {
   $("activeTask").hidden = !active;
   $("taskState").textContent = active
     ? mine
-      ? { queued: "실행 준비 중", running: "실행 중", cancelling: "종료 확인 중" }[active.status]
+      ? active.approval ? "승인 대기 중" : { queued: "실행 준비 중", running: "실행 중", cancelling: "종료 확인 중" }[active.status]
       : `${title(owner)} 실행 중`
     : "";
   $("gotoActive").hidden = !!mine;

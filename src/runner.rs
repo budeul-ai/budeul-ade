@@ -160,7 +160,7 @@ fn spawn_cli(
     resume: Option<&str>,
     capture: &Capture,
     options: &crate::execution::Options,
-) -> Result<Child> {
+) -> Result<(Child, crate::extensions::Inputs)> {
     let cfg = &job.cfg;
     let home = home(cfg, session, resume.is_some())?;
     let (file, program) = job.launcher.verified(&cfg.claude_path)?;
@@ -186,11 +186,17 @@ fn spawn_cli(
             "--output-format",
             "stream-json",
             "--verbose",
-            mode,
             "--restricted",
             "--strict-mcp-config",
             "--disable-slash-commands",
         ]);
+    if options.native(cfg)? {
+        cmd.args(["--setting-sources", ""]);
+    } else {
+        cmd.arg(mode);
+    }
+    let mut inputs = crate::extensions::Inputs::default();
+    inputs.configure(cfg, options, &mut cmd)?;
     options.apply(cfg, &mut cmd)?;
     if let Some(id) = resume {
         cmd.args(["--resume", id]);
@@ -201,7 +207,7 @@ fn spawn_cli(
         .stderr(Stdio::null());
     let child = cmd.spawn().map_err(|_| "cli_unavailable");
     drop(file);
-    child
+    Ok((child?, inputs))
 }
 
 fn run(
@@ -221,7 +227,7 @@ fn run(
         Ok(o) => o,
         Err(e) => return Outcome::error("failed", e),
     };
-    let child = match spawn_cli(job, session, resume, capture, &options) {
+    let (child, _inputs) = match spawn_cli(job, session, resume, capture, &options) {
         Ok(child) => child,
         Err(code) => return Outcome::error("failed", code),
     };

@@ -67,7 +67,10 @@ def main():
     argv = sys.argv[1:]
     token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
     assert argv.count("--safe-mode") == int(token is not None)
-    assert argv.count("--bare") == int(token is None)
+    native = "--setting-sources" in argv
+    if native:
+        assert not token and argv[argv.index("--setting-sources") + 1] == ""
+    assert argv.count("--bare") == int(token is None and not native)
     if token is not None:
         assert token == "CANARY_offline_subscription_fixture"
         assert all(token not in arg for arg in argv)
@@ -117,6 +120,20 @@ def main():
         answer = prompt
     previous.write_text(json.dumps({"session": session, "message": prompt}))
     emit("system", subtype="init", session_id=session)
+    if prompt == "inspect-extensions":
+        def body(flag):
+            path = Path(argv[argv.index(flag)+1])
+            assert not path.stat().st_mode & 0o077
+            return path.read_text()
+        assert "PRIVATE_HINT" in body("--append-system-prompt-file")
+        assert not any("PRIVATE_HINT" in arg for arg in argv)
+        if native:
+            assert "SessionStart" in json.loads(body("--settings"))["hooks"]
+            assert "docs" in json.loads(body("--mcp-config"))["mcpServers"]
+            assert "mcp__docs__lookup" in argv
+            assert "research" in json.loads(body("--agents"))
+            assert "--plugin-dir" in argv
+        answer = "extensions loaded"
     if prompt == "inspect-options":
         def option(flag):
             return argv[argv.index(flag)+1] if flag in argv else None
