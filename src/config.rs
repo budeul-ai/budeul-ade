@@ -146,7 +146,7 @@ pub struct Config {
     pub public_models: BTreeMap<String, String>,
     #[serde(default)]
     pub allow_followups: bool,
-    pub checks: Option<crate::runner::check::Checks>,
+    pub checks: Option<crate::checks::Checks>,
 }
 
 #[derive(Serialize, Deserialize)]

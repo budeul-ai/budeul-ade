@@ -1,6 +1,6 @@
 //! Consume Claude Code stream-json. Tool arguments, tool outputs, thinking,
 //! environment, and stderr are deliberately excluded from the public record.
-use crate::{Result, evidence::Filter, store::Outcome};
+use crate::{Result, evidence::Filter, operation::Outcome};
 use serde_json::Value;
 use std::{
     io::{BufRead, BufReader, Read},

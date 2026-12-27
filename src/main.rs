@@ -1,4 +1,7 @@
 //! Budeul ADE. The listener can be replaced while its independent turn supervisor runs.
+mod application;
+mod checks;
+mod command;
 mod config;
 mod desktop_approval;
 mod evidence;
@@ -6,6 +9,7 @@ mod execution;
 mod integrations;
 mod launcher;
 mod lease;
+mod operation;
 mod protocol;
 mod runner;
 mod server;

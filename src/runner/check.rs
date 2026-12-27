@@ -2,123 +2,23 @@
 //! sandbox sees neither the live workspace nor a path into the daemon's state.
 use super::{Group, Job};
 use crate::{
-    Result,
-    config::Config,
-    evidence::Capture,
-    launcher::Launcher,
-    store::{Outcome, Store},
+    Result, checks::DISABLED, config::Config, evidence::Capture, operation::Outcome, store::Store,
 };
-use serde::{Deserialize, Serialize};
+
 use std::{
     fs,
     io::Read,
     os::unix::process::CommandExt,
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
+    path::PathBuf,
+    process::Stdio,
     sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
 
-const BWRAP: &str = "/usr/bin/bwrap";
-const DISABLED: &str = "check_isolation_unavailable";
 const STAGE: &str = "check_snapshot_unavailable";
 const LIMIT: u64 = 24 * 1024;
 const READY: &[u8] = b"ade-check-ready\n";
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Checks {
-    pub root: PathBuf,
-    pub targets: Vec<String>,
-    pub timeout_seconds: u64,
-}
-
-impl Checks {
-    pub fn validate(&self, cfg: &Config, config: &Path) -> Result<()> {
-        if !cfg!(target_os = "linux") {
-            return Err(DISABLED);
-        }
-        if cfg.evidence_files.is_empty()
-            || self.targets.is_empty()
-            || self.targets.len() > 8
-            || !(1..=86400).contains(&self.timeout_seconds)
-            || !self.root.is_absolute()
-            || !self.root.canonicalize().is_ok_and(|v| v == self.root)
-        {
-            return Err("invalid_check_configuration");
-        }
-        for path in [
-            cfg.workspace.as_path(),
-            &cfg.state_dir,
-            &cfg.runner_home,
-            config,
-            &cfg.lease_file,
-            &cfg.claude_path,
-        ]
-        .into_iter()
-        .chain(cfg.model_env_file.as_deref())
-        {
-            let path = path.canonicalize().map_err(|_| DISABLED)?;
-            if path.starts_with(&self.root) || self.root.starts_with(path) {
-                return Err("overlapping_directories");
-            }
-        }
-        for name in &self.targets {
-            if !crate::config::valid_test_name(name) {
-                return Err("invalid_test_command");
-            }
-            Launcher::pin(&self.root.join("usr/local/bin").join(name))?;
-        }
-        Launcher::pin(Path::new(BWRAP))?;
-        let ok = self
-            .sandbox()
-            .args(["/bin/sh", "-c", "exit 0"])
-            .stdout(Stdio::null())
-            .status();
-        if !ok.is_ok_and(|s| s.success()) {
-            return Err(DISABLED);
-        }
-        Ok(())
-    }
-
-    fn sandbox(&self) -> Command {
-        let mut cmd = Command::new(BWRAP);
-        cmd.env_clear()
-            .current_dir("/")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .args([
-                "--die-with-parent",
-                "--unshare-all",
-                "--unshare-user",
-                "--disable-userns",
-                "--cap-drop",
-                "ALL",
-                "--clearenv",
-                "--ro-bind",
-            ])
-            .arg(&self.root)
-            .args([
-                "/",
-                "--dev",
-                "/dev",
-                "--proc",
-                "/proc",
-                "--size",
-                "67108864",
-                "--tmpfs",
-                "/tmp",
-                "--setenv",
-                "HOME",
-                "/tmp",
-                "--setenv",
-                "PATH",
-                "/usr/local/bin:/usr/bin:/bin",
-            ]);
-        cmd
-    }
-}
 
 struct Stage(PathBuf);
 impl Drop for Stage {

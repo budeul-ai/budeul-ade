@@ -2,8 +2,8 @@
 use super::{Db, PendingTurn, STORAGE, authorize, insert_turn};
 use crate::{
     Result,
+    command::{Delivery, Followup},
     config::{Config, Grant, digest, private_json_bounded},
-    protocol::{Delivery, Followup},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -26,7 +26,7 @@ pub(super) fn call(db: &Connection, cfg: &Config, grant: &Grant, a: Followup) ->
     if !cfg.allow_followups {
         return Err("queue_disabled");
     }
-    let choice = crate::protocol::Choice {
+    let choice = crate::command::Choice {
         profile: a.profile,
         options: a.options,
     };
@@ -51,7 +51,7 @@ pub(super) fn call(db: &Connection, cfg: &Config, grant: &Grant, a: Followup) ->
                 )
                 .optional()
                 .db()?;
-            if prior.unwrap_or(crate::protocol::Choice::default().fingerprint()?)
+            if prior.unwrap_or(crate::command::Choice::default().fingerprint()?)
                 != choice.fingerprint()?
             {
                 return Err("request_conflict");
