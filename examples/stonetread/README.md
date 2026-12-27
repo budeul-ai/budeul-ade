@@ -2,7 +2,7 @@
 
 # StoneTread controller
 
-Use sibling checkouts of `budeul-ade` and `stonetread`. The standalone Cargo manifest uses the local StoneTread crate with its `mcp` feature. The recovery and review tests use StoneTread 0.3.10 (`14fbbe1`) and Rust 1.100. Run from the ADE root as an unprivileged user.
+Use sibling checkouts of `budeul-ade` and `stonetread`. The standalone Cargo manifest uses the local StoneTread crate with its `mcp` feature. The recovery and review tests use StoneTread 0.3.11 (`1f183e0`) and Rust 1.100. Run from the ADE root as an unprivileged user.
 
 ```sh
 python3 examples/stonetread/run.py
@@ -222,3 +222,33 @@ cursor automatically. For a handoff, stop the old watcher, independently
 check the new assignment and start a new monitor with the new token.
 Use `python3 examples/stonetread/test_watch.py` after building the daemon
 and the example to exercise two workspaces and reconnect offline.
+
+## Verify the complete flow
+
+The independent CI job checks out StoneTread 0.3.11 at `1f183e0` and runs
+`scripts/check-stonetread.sh`. It uses temporary files, a fixture CLI and
+real protocol transports for interrupts, rejections, timeouts, listener
+replacement, event subscriptions and history projection. The main daemon
+still builds from its own Cargo manifest.
+
+For a paid live trial, build the example with the `claude-planner` feature
+and supply a protected Claude Code setup file. Both commands use a fresh
+temporary folder. Choose one decision mode for each run.
+
+```sh
+cargo build --locked
+cargo build --manifest-path examples/stonetread/Cargo.toml --features claude-planner
+python3 examples/stonetread/test_live.py --model-env "$HOME/ade-private/model.json" --ask
+python3 examples/stonetread/test_live.py --model-env "$HOME/ade-private/model.json" --allow-test-diff
+```
+
+The live planner must use `workspace_events` and `session_history` in
+addition to the editing tools. A second, offline assignment demonstrates
+isolation during approval. The test closes the first interrupted reviewer,
+reconstructs the question and checks the recorded decision in a new process.
+With `--ask` a human answers via the terminal. With `--allow-test-diff`
+a test adapter responds only to the expected disposable JSON edits.
+An approval run checks the patch, receipt digest, unmodified marker and
+conversation recall. A deliberate denial checks the blocked operation.
+Set `ADE_TEST_BINARY` to an absolute path to exercise a verified release
+daemon directly, including a sidecar from the installed macOS app.

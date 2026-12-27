@@ -129,3 +129,29 @@ async fn history_rejects_unbounded_inputs_and_never_returns_a_partial_or_changed
     assert_eq!(changed["turns"][0]["unverified"], true);
     assert!(changed["turns"][0].get("answer").is_none());
 }
+
+#[tokio::test]
+async fn a_short_answer_that_expands_on_the_wire_falls_back_to_turn_read() {
+    let host = Host::new();
+    let c = host.client(false).await;
+    let sid = open(&c, "escapes").await;
+    let text = "quote\"\\\n".repeat(240);
+    start(&c, &sid, "one", &text).await;
+    let full = finish(&c, &sid, "one").await;
+    let page = call(
+        &c,
+        "session_history",
+        json!({"session_ids":[sid],"include_answers":true,"max_bytes":1300}),
+    )
+    .await;
+    assert_eq!(page["turns"][0]["answer_omitted"], true);
+    assert_eq!(page["turns"][0]["turn_id"], full["turn_id"]);
+    assert!(page["turns"][0].get("answer").is_none());
+    let larger = call(
+        &c,
+        "session_history",
+        json!({"session_ids":[sid],"include_answers":true}),
+    )
+    .await;
+    assert_eq!(larger["turns"][0]["answer"], full["answer"]);
+}

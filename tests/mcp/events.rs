@@ -206,3 +206,45 @@ async fn event_cursor_resumes_across_disconnect_and_never_carries_content() {
     .await;
     assert_eq!(h.launches(), 1);
 }
+
+#[tokio::test]
+async fn a_push_only_observer_learns_of_a_lost_supervisor_without_polling() {
+    let host = Host::new();
+    let client = host.client(false).await;
+    let mut sub = client
+        .listen(
+            SubscriptionFilter::builder()
+                .resource_subscription(EVENTS)
+                .build(),
+        )
+        .await
+        .unwrap();
+    let sid = open(&client, "survive").await;
+    let turn = start(&client, &sid, "crash", "crash").await;
+    let [pid, ..] = host.pids().await;
+    update(&mut sub, EVENTS).await;
+    // Drain the queued/running burst. No ADE reads between killing the
+    // supervisor and receiving the invalidation for unknown.
+    while timeout(Duration::from_millis(220), sub.next())
+        .await
+        .is_ok_and(|r| matches!(r, Ok(Some(_))))
+    {}
+    kill(Pid::from_raw(pid), Signal::SIGKILL).unwrap();
+    fs::write(host.work("release"), "done").unwrap();
+    update(&mut sub, EVENTS).await;
+    let db = rusqlite::Connection::open(host.root.path().join("data/sessions.sqlite3")).unwrap();
+    let state: String = db
+        .query_row(
+            "SELECT status FROM turns WHERE id=?1",
+            [turn["turn_id"].as_str().unwrap()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(state, "unknown");
+    assert_eq!(host.launches(), 1);
+    assert_eq!(
+        call(&client, "workspace_capabilities", json!({})).await["quarantined"],
+        true
+    );
+    sub.cancel().await.unwrap();
+}

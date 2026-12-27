@@ -19,9 +19,11 @@ export ADE_LIVE_CLAUDE
 ADE_LIVE_CLAUDE=$(command -v claude)
 unset CLAUDE_CODE_OAUTH_TOKEN
 unset CARGO_TARGET_DIR
-cargo build --locked
+if [[ -z "${ADE_TEST_BINARY:-}" ]]; then
+  cargo build --locked
+  export ADE_TEST_BINARY="$PWD/target/debug/budeul-ade"
+fi
 cargo build --manifest-path examples/stonetread/Cargo.toml --features "$ADE_LIVE_PLANNER"
-export ADE_TEST_BINARY="$PWD/target/debug/budeul-ade"
 export ADE_LIVE_CONTROLLER="$PWD/examples/stonetread/target/debug/ade-stonetread"
 cargo test --manifest-path desktop/Cargo.toml --features live-qa --locked \
   studio::tests::live_stonetread_switch -- --ignored --exact --nocapture

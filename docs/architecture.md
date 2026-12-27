@@ -177,6 +177,8 @@ The [monitor](../src/store/events.rs) observes SQLite commits from the
 independent supervisor and the listener over a read-only WAL connection.
 [One shared task](../src/server/subscriptions.rs) samples the head and the set
 of live approvals every 100 ms while there are subscribers or bounded waits.
+While observers are active, the listener also checks once per second for
+a lost supervisor and records an uncertain result through normal recovery.
 No subscription query runs while idle. A watch channel coalesces wake-ups
 without queuing output. Each stream filters its own URIs, rechecks the lease
 before delivery and ends on shutdown. Metadata reconstruction uses the

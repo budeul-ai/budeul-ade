@@ -170,30 +170,45 @@ async fn main() -> Result<()> {
     if let Some(mode @ ("--cancel-pending" | "--expire-pending")) = env::args().nth(1).as_deref() {
         return pending::run(port, token, mode == "--cancel-pending").await;
     }
+    let peer = env::var("ADE_TEST_PEER").ok().filter(|_| use_claude);
+    let mut allowed = vec![
+        "workspace_capabilities",
+        "session_open",
+        "session_list",
+        "turn_start",
+        "turn_read",
+        "session_close",
+    ];
+    if peer.is_some() {
+        allowed.extend(["session_history", "workspace_events"]);
+    }
     let tools = McpToolset::http("ade", format!("http://127.0.0.1:{port}/mcp"))
         .account("demo")
         .credentials(move |_| {
             let token = token.trim().to_owned();
             async move { Ok(Some(token)) }
         })
-        .tools([
-            "workspace_capabilities",
-            "session_open",
-            "session_list",
-            "turn_start",
-            "turn_read",
-            "session_close",
-        ])
+        .tools(allowed)
         // Only preauthorize a disposable workspace and these two request IDs.
         .gate(move |tool, args, _| {
             if use_terra || use_claude {
                 let key = args["request_id"].as_str();
                 let allowed = match tool.name() {
                     "session_open" => key == Some("trial"),
-                    "turn_start" => matches!(key, Some("fix" | "recall")),
-                    "session_list" | "workspace_capabilities" | "turn_read" | "session_close" => {
-                        true
+                    "turn_start" | "turn_read" | "session_close" => {
+                        let isolated = peer.as_ref().is_none_or(|id| args["session_id"] != *id);
+                        isolated
+                            && (tool.name() != "turn_start"
+                                || matches!(key, Some("fix" | "recall")))
                     }
+                    "session_history" => peer.as_ref().is_some_and(|id| {
+                        args["session_ids"]
+                            .as_array()
+                            .is_some_and(|ids| ids.len() == 2 && ids.iter().any(|v| v == id))
+                            && args["include_answers"] != true
+                    }),
+                    "workspace_events" => peer.is_some() && args["from_start"] == true,
+                    "session_list" | "workspace_capabilities" => true,
                     _ => false,
                 };
                 eprintln!("MCP {} allowed={allowed}", tool.name());

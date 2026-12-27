@@ -119,6 +119,15 @@ pub fn render(reply: Reply) -> Result<Value> {
 
 // Measure serialized rows in both the structured result and its escaped text
 // copy. Check the final result with rmcp too, outside the writer lock.
+fn row_size(row: &Value) -> Result<usize> {
+    let text = row.to_string();
+    Ok(text.len()
+        + serde_json::to_vec(&text)
+            .map_err(|_| crate::Error::InternalFailure)?
+            .len()
+        - 2)
+}
+
 fn collection(page: crate::command::Page) -> Result<Value> {
     let mut body = page.body;
     body[page.key] = json!([]);
@@ -126,19 +135,24 @@ fn collection(page: crate::command::Page) -> Result<Value> {
     let mut content = Vec::new();
     let mut cost = 0;
     let total = page.rows.len();
-    for (value, cursor) in page.rows {
-        let text = value.to_string();
-        let delta = text.len()
-            + serde_json::to_vec(&text)
-                .map_err(|_| crate::Error::InternalFailure)?
-                .len()
-            - 2
-            + if content.is_empty() { 0 } else { 2 };
+    for (mut value, cursor) in page.rows {
+        let mut delta = row_size(&value)? + if content.is_empty() { 0 } else { 2 };
         let last = body["next_cursor"].take();
         body["next_cursor"] = Value::String(cursor);
         let more = content.len() + 1 < total || page.more;
         body["has_more"] = json!(more);
-        if encoded_size(&body) + cost + delta > page.max_bytes {
+        let envelope = encoded_size(&body);
+        if content.is_empty()
+            && envelope + delta > page.max_bytes
+            && let Some(item) = value.as_object_mut()
+            && item.remove("answer").is_some()
+        {
+            // Escaping can expand a short answer beyond the entire MCP budget.
+            // Keep the reference and let turn_read supply the exact bytes.
+            item.insert("answer_omitted".into(), json!(true));
+            delta = row_size(&value)?;
+        }
+        if envelope + cost + delta > page.max_bytes {
             if content.is_empty() {
                 return Err(SMALL);
             }

@@ -161,8 +161,11 @@ def check_operator(browser, root):
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     lost = []
+    review_ids = []
 
     def drop_first_reply(route):
+        if route.request.post_data_json["name"] == "approval_respond":
+            review_ids.append(route.request.post_data_json["arguments"].get("review_id"))
         if not lost and route.request.post_data_json["name"] == "turn_start":
             # Drop the response only after the server has committed the request.
             assert route.fetch().status == 200
@@ -284,6 +287,7 @@ def check_operator(browser, root):
         page.click('[data-choice="allow"]')
         page.locator("#transcript",has_text="approved").wait_for()
         assert (root/"work/review.txt").read_text()=="approved"
+        assert len(review_ids)==1 and isinstance(review_ids[0],str) and len(review_ids[0])==64
         (root / "lease.json").unlink()
         page.locator("#controlBanner", has_text="접근 권한").wait_for()
         assert page.locator("#draft").is_disabled()

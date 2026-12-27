@@ -153,6 +153,15 @@ pub async fn run(tools: McpToolset) -> Result<()> {
     } else {
         goal.to_owned()
     };
+    let goal = match env::var("ADE_TEST_PEER") {
+        Ok(id) if id.len() == 36 && id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') => {
+            format!(
+                "{goal} Before session_close you must call workspace_events with from_start=true, limit=20, and session_history once with session_ids containing your session and {id}, include_answers=false. Check the returned statuses. Never start a turn or close the second session."
+            )
+        }
+        Ok(_) => return Err("invalid test peer".into()),
+        Err(_) => goal,
+    };
     let result = rt
         .run(
             RunRequest::new(ThreadId::generate(), "controller")
