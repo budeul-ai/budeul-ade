@@ -156,7 +156,7 @@ pub struct SettingsKey {
 }
 impl SettingsKey {
     pub fn issue(cfg: &Config, path: &Path) -> Result<Self> {
-        let mut grant = cfg.lease()?.operator_grant();
+        let mut grant = cfg.owner_grant()?;
         grant.role = crate::config::Role::Settings;
         let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
         let target = destination(cfg, path, true)?;

@@ -137,7 +137,7 @@ fn run(
     capture: &mut Capture,
 ) -> Outcome {
     if db.should_stop(&job.cfg, &job.id) != Ok(false)
-        || !job.cfg.lease().is_ok_and(|lease| lease.permits(&job.grant))
+        || !job.cfg.permits(&job.grant).unwrap_or(false)
     {
         return Outcome::error("failed", crate::Error::LeaseChanged);
     }

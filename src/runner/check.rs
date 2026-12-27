@@ -53,7 +53,7 @@ pub(super) fn run(job: &Job, target: &str, db: &Store, capture: &mut Capture) ->
         return Outcome::error("failed", STAGE);
     };
     if db.should_stop(&job.cfg, &job.id) != Ok(false)
-        || !job.cfg.lease().is_ok_and(|l| l.permits(&job.grant))
+        || !job.cfg.permits(&job.grant).unwrap_or(false)
     {
         return Outcome::error("failed", crate::Error::LeaseChanged);
     }

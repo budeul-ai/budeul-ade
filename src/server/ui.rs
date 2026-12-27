@@ -33,7 +33,7 @@ struct Console {
 pub(super) struct Listener(TcpListener, Router);
 
 pub(super) async fn prepare(ade: Ade, dir: &Path) -> Result<Listener> {
-    let grant = ade.cfg.lease()?.operator_grant();
+    let grant = ade.cfg.owner_grant()?;
     ade.db
         .lock()
         .map_err(|_| crate::Error::StorageUnavailable)?

@@ -1,5 +1,6 @@
 //! Budeul ADE. The listener can be replaced while its independent turn supervisor runs.
 mod application;
+mod authorization;
 mod channels;
 mod checks;
 mod command;
@@ -141,7 +142,7 @@ fn start() -> Result<()> {
             };
             let cfg = config::Config::load_approved(Path::new(path), approval)?;
             if cmd == "check" {
-                cfg.lease()?;
+                cfg.owner_grant()?;
                 store::check_start(&cfg)?;
                 println!("Configuration and lease are valid.");
                 return Ok(());

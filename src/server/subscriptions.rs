@@ -113,7 +113,7 @@ impl Ade {
     async fn authorized(&self, grant: &Grant) -> bool {
         let cfg = self.cfg.clone();
         let grant = grant.clone();
-        tokio::task::spawn_blocking(move || cfg.lease().is_ok_and(|lease| lease.permits(&grant)))
+        tokio::task::spawn_blocking(move || cfg.permits(&grant).unwrap_or(false))
             .await
             .unwrap_or(false)
     }

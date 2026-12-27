@@ -125,8 +125,9 @@ impl Channel {
         let Some(path) = target(&job.cfg.workspace, input, filter) else {
             return reply(pipe, request, None);
         };
-        let expires = (now() + i64::from(job.cfg.execution.approval_seconds))
-            .min(job.cfg.lease()?.expires_at);
+        let expires = job
+            .cfg
+            .approval_deadline(now() + i64::from(job.cfg.execution.approval_seconds))?;
         let preview = Preview::build(&job.cfg, filter, path, |old| proposed(input, tool, old));
         let (id, file) = db.request_permission(
             &job.id,
@@ -155,7 +156,7 @@ impl Channel {
                 if answer == "expired" {
                     return Err(crate::Error::ApprovalExpired);
                 }
-                if db.should_stop(&job.cfg, &job.id)? || !job.cfg.lease()?.permits(&job.grant) {
+                if db.should_stop(&job.cfg, &job.id)? || !job.cfg.running_grant(&job.grant)? {
                     return Err(crate::Error::LeaseChanged);
                 }
                 let allow = answer == "allow"

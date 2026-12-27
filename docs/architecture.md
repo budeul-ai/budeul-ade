@@ -7,6 +7,18 @@ connections to several such daemons. Switching views changes the active
 connection in the desktop process. It does not move a lease, a turn or a
 conversation between assignments.
 
+## Independent lifetimes
+
+- A workspace binding identifies a generation, its prepared tree, state and policy.
+- A session indexes a provider conversation and its immutable completed turns.
+- A caller grant authorizes operations. The [authorization boundary](../src/authorization.rs)
+  separates admission, checking the acting client and continuing a running job.
+  A legacy lease governs access and execution under the original managed policy.
+  Losing access does not delete the assignment or its session homes.
+- The supervisor claims the execution slot and holds the process lock. Only
+  verified termination can release uncertain work. An interrupted request
+  never transfers ownership of the process to a new HTTP connection.
+
 ## Current ownership
 
 | Boundary | Owner | Invariant |
