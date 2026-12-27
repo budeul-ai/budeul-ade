@@ -1,8 +1,8 @@
 // One-shot choices travel with a draft, never with a different workspace.
-let runChoices = new Map();
+
 // The catalog already contains Claude Code CLI values and public model aliases.
-const noModels = "No model choices in this workspace. Set execution.models in the workspace config.json to enable them.";
-function fillChoice(el, entries, selected, disabled) {
+export const noModels = "Use Workspace settings to manage model choices for this workspace.";
+export function fillChoice(el, entries, selected, disabled) {
   const signature = JSON.stringify(entries);
   if (el.dataset.list !== signature) {
     el.replaceChildren(...entries.map(([value,text]) => new Option(text,value)));
@@ -12,13 +12,14 @@ function fillChoice(el, entries, selected, disabled) {
   el.disabled = !!disabled;
   el.parentElement.classList.toggle("chosen",!!selected);
 }
-function drawExecution(id, disabled, fresh, active) {
-  const policy = data.execution;
-  $("runChoices").hidden = !policy;
-  $("executionSettings").hidden=!policy;
-  $("executionSettings").disabled=locked||!online||expired||!!retry||data.quarantined;
-  if(!policy && $("executionDialog").open) $("executionDialog").close();
-  const gate = $("toolApproval");
+export function drawExecution(controller,id, disabled, fresh, active) {
+  const {view,runtime}=controller;
+  const policy = view.data.execution;
+  view.$("runChoices").hidden = !policy;
+  view.$("executionSettings").hidden=!policy;
+  view.$("executionSettings").disabled=runtime.view.locked||!runtime.view.online||runtime.view.expired||!!runtime.scope.retry||view.data.quarantined;
+  if(!policy && view.$("executionDialog").open) view.$("executionDialog").close();
+  const gate = view.$("toolApproval");
   const pending = active?.approval;
   gate.hidden = !pending;
   if (!pending) {
@@ -27,8 +28,8 @@ function drawExecution(id, disabled, fresh, active) {
   } else {
     if (gate.dataset.id !== pending.approval_id) {
       gate.dataset.id = pending.approval_id;
-      const sid = session.id, tid = active.id;
-      gate.innerHTML = `<div class="grant-info"><b>${icon("shield")} File edit request</b><code></code><small></small></div>
+      const sid = view.session.id, tid = active.id;
+      gate.innerHTML = `<div class="grant-info"><b>${view.icon("shield")} File edit request</b><code></code><small></small></div>
         <div class="grant-actions"><button class="negative" data-choice="deny">Deny</button>
         <button class="primary" data-choice="allow">Allow once</button></div>`;
       gate.querySelector("code").textContent = pending.tool+" · "+pending.target;
@@ -41,7 +42,7 @@ function drawExecution(id, disabled, fresh, active) {
         const request={session_id:sid,turn_id:tid,approval_id:pending.approval_id};
         delete gate.dataset.ready;
         try {
-          const result=await api("approval_read",request);
+          const result=await controller.api("approval_read",request);
           if (!box.isConnected || gate.dataset.id!==request.approval_id) return;
           if (result.approval_id!==request.approval_id || result.target!==pending.target) throw Error("approval_inactive");
           box.replaceChildren();
@@ -68,25 +69,25 @@ function drawExecution(id, disabled, fresh, active) {
           again.onclick=renderPreview;
           box.append(again);
         }
-        if (box.isConnected) drawControls();
+        if (box.isConnected) controller.drawControls();
       };
       void renderPreview();
       for (const button of gate.querySelectorAll("button[data-choice]")) {
         button.onclick = () => {
-          if (session?.id !== sid || currentJob().active?.approval?.approval_id !== pending.approval_id) return;
-          execute({name:"approval_respond",args:{session_id:sid,turn_id:tid,
+          if (view.session?.id !== sid || controller.currentJob().active?.approval?.approval_id !== pending.approval_id) return;
+          controller.execute({name:"approval_respond",args:{session_id:sid,turn_id:tid,
             approval_id:pending.approval_id,decision:button.dataset.choice}});
         };
       }
     }
     for (const button of gate.querySelectorAll("button"))
-      button.disabled = locked || !online || !!retry || expired || Date.now()>=pending.expires_at*1000 || (button.dataset.choice==="allow" && gate.dataset.ready!==pending.approval_id);
+      button.disabled = runtime.view.locked || !runtime.view.online || !!runtime.scope.retry || runtime.view.expired || Date.now()>=pending.expires_at*1000 || (button.dataset.choice==="allow" && gate.dataset.ready!==pending.approval_id);
   }
   if (!policy) return;
-  const base = (!fresh && session?.configuration?.effective) || policy.defaults || {};
-  const overrides = runChoices.get(id) || {};
+  const base = (!fresh && view.session?.configuration?.effective) || policy.defaults || {};
+  const overrides = runtime.scope.choices.get(id) || {};
   const choice = (element,key,values,label) => {
-    const el = $(element);
+    const el = view.$(element);
     const current = base[key];
     const fallback = current || label;
     if (!values.includes(overrides[key])) delete overrides[key];
@@ -97,13 +98,13 @@ function drawExecution(id, disabled, fresh, active) {
     el.onchange = () => {
       if (el.value) overrides[key] = el.value;
       else delete overrides[key];
-      runChoices.set(id,overrides);
-      drawControls();
+      runtime.scope.choices.set(id,overrides);
+      controller.drawControls();
     };
   };
   choice("runModel","model",policy.models,"Default model");
   choice("runEffort","effort",policy.efforts,"Effort");
-  const selection = (!fresh && session?.configuration) || policy.default_settings;
+  const selection = (!fresh && view.session?.configuration) || policy.default_settings;
   const modes = selection?.permission_modes || policy.permission_modes;
   choice("runMode","permission_mode",modes,"Permission mode");
 }

@@ -13,16 +13,13 @@ fn main() {
     let template = asset("../src/dashboard/index.html");
     let mut page = String::new();
     for line in template.lines() {
-        if line.contains("Content-Security-Policy")
-            || line.contains("/*COMPOSER*/")
-            || line.contains("/*CONTROLS*/")
-        {
+        if line.contains("Content-Security-Policy") || line.contains("/*COMPOSER*/") {
             continue;
         }
         let line = if line.contains("/*STYLE*/") {
             r#"<link rel="stylesheet" href="app.css">"#
-        } else if line.contains("/*APP*/") {
-            r#"<script src="app.js"></script>"#
+        } else if line.contains("<!--APP-ENTRY-->") {
+            r#"<script type="module" src="desktop.js"></script>"#
         } else {
             line
         };
@@ -54,20 +51,30 @@ fn main() {
         .join("\n"),
     )
     .unwrap();
-    fs::write(
-        output.join("app.js"),
-        [
-            asset("../src/dashboard/app.js"),
-            asset("../src/dashboard/options.js"),
-            asset("../src/dashboard/session.js"),
-            asset("../src/dashboard/control.js"),
-            asset("../src/dashboard/settings.js"),
-            asset("src/approval.js"),
-            asset("src/desktop.js"),
-            asset("src/alerts.js"),
-        ]
-        .join("\n"),
-    )
-    .unwrap();
+    // Use the same ES modules as the loopback operator. No JS bundler
+    // or dependency install is required by either Rust build.
+    for name in [
+        "app",
+        "control",
+        "api",
+        "options",
+        "session",
+        "settings",
+        "state",
+        "workspace",
+    ] {
+        fs::write(
+            output.join(format!("{name}.js")),
+            asset(&format!("../src/dashboard/{name}.js")),
+        )
+        .unwrap();
+    }
+    for name in ["approval", "desktop", "alerts"] {
+        fs::write(
+            output.join(format!("{name}.js")),
+            asset(&format!("src/{name}.js")),
+        )
+        .unwrap();
+    }
     tauri_build::build();
 }

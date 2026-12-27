@@ -98,13 +98,23 @@ window.__TAURI__ = {core:{Channel:class {},invoke: async (name, args={}) => {
 """
 
 
+def mount_page(page):
+    # Serve local files as ES modules at a synthetic origin. No network access.
+    def asset(route):
+        filename = route.request.url.rsplit("/", 1)[-1]
+        assert filename in {p.name for p in PAGE.parent.iterdir() if p.is_file()}
+        route.fulfill(path=PAGE.parent / filename)
+    page.route("http://127.0.0.1:28763/**", asset)
+    page.goto("http://127.0.0.1:28763/index.html")
+
+
 def verify(browser, width):
     page = browser.new_page(viewport={"width": width, "height": 680}, reduced_motion="reduce")
     page.set_default_timeout(3500)
     errors = []
     page.on("pageerror", lambda err: errors.append(str(err)))
     page.add_init_script(BRIDGE)
-    page.goto(PAGE.as_uri())
+    mount_page(page)
     title = page.locator("#title")
     expect(title).to_have_text("Latest")
     if width <= 1120:
@@ -142,7 +152,7 @@ def verify(browser, width):
     page.select_option("#runMode","plan")
     page.select_option("#runEffort","high")
     draft.fill("unsent for A")
-    page.evaluate("fake.fail=null;fake.defer=true;void refresh(true)")
+    page.evaluate("fake.fail=null;fake.defer=true;document.dispatchEvent(new Event('visibilitychange'))")
     page.wait_for_function("!!fake.release")
 
     def switch(index):
@@ -183,11 +193,11 @@ def verify(browser, width):
     page.click("#dismissConnect")
     expect(title).to_have_text("Review")
     assert "unsent" not in page.evaluate("JSON.stringify(localStorage)+JSON.stringify(sessionStorage)")
-    page.evaluate("fake.nextError='offline';void refresh(true)")
+    page.evaluate("fake.nextError='offline';document.dispatchEvent(new Event('visibilitychange'))")
     expect(draft).to_be_disabled()
     expect(draft).to_be_enabled(timeout=6000)
     expect(draft).to_have_value("unsent for B")
-    page.evaluate("fake.nextError='profile_changed';void refresh(true)")
+    page.evaluate("fake.nextError='profile_changed';document.dispatchEvent(new Event('visibilitychange'))")
     expect(page.locator("#desktopConnect")).to_be_visible()
     expect(page.locator(".connect-error")).to_contain_text("파일이 변경")
     expect(draft).to_have_value("")
@@ -207,7 +217,7 @@ def session_picker(browser, width):
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.add_init_script(BRIDGE)
-    page.goto(PAGE.as_uri())
+    mount_page(page)
     expect(page.locator("#title")).to_have_text("Latest")
     page.fill("#draft", "only for the original project")
     page.evaluate("desktopAction('new')")
@@ -231,7 +241,7 @@ def session_picker(browser, width):
     assert page.evaluate("fake.opened[0].key") == "review"
     assert set(page.evaluate("fake.opened[0].args")) == {"request_id", "label"}
     page.evaluate("desktopAction('new')")
-    expect(page.locator("#sessionModelHint")).to_contain_text("execution.models")
+    expect(page.locator("#sessionModelHint")).to_contain_text("Workspace settings")
     expect(page.locator("#sessionModel")).to_be_disabled()
     page.fill("#sessionName", "Selected folder")
     page.evaluate("fake.cancelPicker=true")

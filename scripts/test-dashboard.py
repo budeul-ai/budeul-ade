@@ -223,6 +223,23 @@ def check_operator(browser, root):
         page.click("#resetSettings")
         page.click("#saveSettings")
         page.locator("#runModel option", has_text="Default model").first.wait_for(state="attached")
+        page.click("#manageWorkspace")
+        page.select_option("#policyProfile","*")
+        page.fill("#profileName","qa-review")
+        page.select_option("#policyModel","quick")
+        page.select_option("#policyEffort","low")
+        page.select_option("#policyMode","plan")
+        if screenshots:
+            page.screenshot(path=Path(screenshots)/"workspace.png")
+        page.click("#savePolicy")
+        page.locator("#cfgProfile").wait_for(state="attached")
+        page.click("#executionSettings")
+        page.locator("#cfgProfile option[value=qa-review]").wait_for(state="attached")
+        page.click("#openWorkspacePolicy")
+        page.select_option("#policyProfile","qa-review")
+        assert page.input_value("#policyMode")=="plan"
+        page.click("#deleteProfile")
+        page.locator("#workspacePolicy").wait_for(state="hidden")
         send("wait")
         page.locator(".agent .status", has_text="Running").wait_for()
         # running means the supervisor claimed the request. The fixture may
@@ -279,6 +296,47 @@ def check_operator(browser, root):
         listener.wait(timeout=8)
 
 
+def check_profiles(browser, root):
+    binary = Path(os.getenv("CARGO_TARGET_DIR", ROOT / "target")) / "debug/budeul-ade"
+    subprocess.run(["python3", ROOT / "scripts/workspace.py","init",root,ROOT / "fixtures/claude.py","--ephemeral-port"],check=True)
+    cfg=root/"config.json"
+    before=cfg.read_bytes()
+    listener=subprocess.Popen([binary,"serve","--config",cfg,"--ui",root/"console"],stdout=subprocess.PIPE,text=True)
+    page=browser.new_page(viewport={"width":1160,"height":770})
+    page.set_default_timeout(6000)
+    errors=[]
+    page.on("pageerror",lambda error: errors.append(str(error)))
+    try:
+        address=listener.stdout.readline().strip().removeprefix("listening on ")
+        assert address.startswith("http://127.0.0.1:")
+        call=connect(address,(root/"client.token").read_text().strip())
+        sid=call("session_open",request_id="legacy")["session_id"]
+        page.goto((root/"console/open.html").as_uri())
+        page.click("#manageWorkspace")
+        page.check('#builtinModels input[value=sonnet]')
+        page.select_option("#policyModel","sonnet")
+        page.click("#savePolicy")
+        page.locator("#runModel option",has_text="sonnet").first.wait_for(state="attached")
+        assert call("session_settings",session_id=sid)["effective"]["model"]=="sonnet"
+        assert call("workspace_settings")["can_manage"] is False
+        assert cfg.read_bytes()==before
+        page.reload()
+        page.click("#manageWorkspace")
+        page.locator('#builtinModels input[value=sonnet]').wait_for()
+        assert page.is_checked('#builtinModels input[value=sonnet]')
+        assert page.input_value("#policyModel")=="sonnet"
+        page.click("#clearPolicy")
+        page.click("#clearPolicy")
+        page.locator("#runModel option",has_text="Default model").first.wait_for(state="attached")
+        assert call("workspace_settings")["revision"]==2
+        assert not errors,errors
+        print("Existing workspace alias, defaults and reset through operator and MCP passed")
+    finally:
+        page.close()
+        listener.terminate()
+        listener.wait(timeout=8)
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as driver:
         demo = Path(tmp) / "view"
@@ -290,6 +348,7 @@ def main():
                 check(browser, (demo / "index.html").as_uri(), width)
             check_updates(browser, Path(tmp) / "live")
             check_operator(browser, Path(tmp) / "operator")
+            check_profiles(browser,Path(tmp)/"legacy")
         finally:
             browser.close()
 

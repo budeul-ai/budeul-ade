@@ -70,6 +70,7 @@ pub(super) async fn prepare(ade: Ade, dir: &Path) -> Result<Listener> {
     let router = Router::new()
         .route("/", get(move || async move { Html((*page).clone()) }))
         .route("/api", post(call))
+        .route("/ui/{module}", get(module))
         .layer(middleware::from_fn_with_state(console.clone(), guard))
         .with_state(console);
     Ok(Listener(listener, router))
@@ -82,6 +83,26 @@ pub(super) async fn serve(listener: Option<Listener>) -> Result<()> {
     axum::serve(listener, router)
         .await
         .map_err(|_| "ui_serve_failed")
+}
+
+async fn module(axum::extract::Path(name): axum::extract::Path<String>) -> Response {
+    let js = match name.as_str() {
+        "browser.js" => include_str!("../dashboard/browser.js"),
+        "app.js" => include_str!("../dashboard/app.js"),
+        "control.js" => include_str!("../dashboard/control.js"),
+        "api.js" => include_str!("../dashboard/api.js"),
+        "options.js" => include_str!("../dashboard/options.js"),
+        "session.js" => include_str!("../dashboard/session.js"),
+        "settings.js" => include_str!("../dashboard/settings.js"),
+        "workspace.js" => include_str!("../dashboard/workspace.js"),
+        "state.js" => include_str!("../dashboard/state.js"),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        js,
+    )
+        .into_response()
 }
 
 async fn guard(State(ui): State<Console>, request: Request, next: Next) -> Response {
@@ -126,7 +147,7 @@ async fn guard(State(ui): State<Console>, request: Request, next: Next) -> Respo
         ("cross-origin-resource-policy", "same-origin"),
         (
             "content-security-policy",
-            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+            "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
         ),
     ] {
         headers.insert(key, value.parse().unwrap());
