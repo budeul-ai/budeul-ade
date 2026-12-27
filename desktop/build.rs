@@ -58,6 +58,7 @@ fn main() {
         output.join("app.js"),
         [
             asset("../src/dashboard/app.js"),
+            asset("../src/dashboard/options.js"),
             asset("../src/dashboard/control.js"),
             asset("src/approval.js"),
             asset("src/desktop.js"),

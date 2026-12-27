@@ -134,6 +134,18 @@ fn turns(
             let (request,pending):(String,Option<String>)=db.query_row(
                 "SELECT t.request_id,f.request_id FROM turns t LEFT JOIN followups f ON f.parent_id=t.id AND f.status='pending' WHERE t.id=?1",
                 [id],|r|Ok((r.get(0)?,r.get(1)?))).db()?;
+            let approval = if turn["status"] == "running" {
+                super::approval::pending(db, id)?
+            } else {
+                None
+            };
+            let execution = super::settings::turn(db, id)?;
+            if let Some(value) = approval {
+                turn["approval"] = value;
+            }
+            if let Some(value) = execution {
+                turn["execution"] = value;
+            }
             turn["requestTag"] = json!(digest(request));
             turn["pendingTag"] = json!(pending.map(digest));
         }
@@ -163,13 +175,23 @@ fn snapshot(
     let mut rows = stmt.query([pinned]).db()?;
     while let Some(row) = rows.next().db()? {
         let id: String = row.get(0).db()?;
-        sessions.push(json!({"id":id,"closed":row.get::<_,bool>(1).db()?,
+        let settings = if revision.is_some() {
+            Some(super::settings::info(&db, cfg, &id)?)
+        } else {
+            None
+        };
+        sessions.push(
+            json!({"id":id,"configuration":settings,"closed":row.get::<_,bool>(1).db()?,
             "number":row.get::<_,i64>(2).db()?,"label":row.get::<_,Option<String>>(3).db()?,
-            "turns":turns(&db,&id,&mut remaining,revision.is_some())?}));
+            "turns":turns(&db,&id,&mut remaining,revision.is_some())?}),
+        );
     }
-    let data = json!({"sessions":sessions,"at":now(),"generation":cfg.generation,
+    let mut data = json!({"sessions":sessions,"at":now(),"generation":cfg.generation,
         "revision":revision,"workspace":cfg.workspace_label,"metadataOnly":metadata_only,
         "access":cfg.tools,"quarantined":quarantined(&db)?,"allowFollowups":cfg.allow_followups});
+    if revision.is_some() {
+        data["execution"] = cfg.catalog();
+    }
     Ok(data.to_string().replace('<', "\\u003c"))
 }
 
@@ -184,7 +206,14 @@ pub fn page(state: &str) -> String {
 
 pub fn control_page() -> String {
     page(r#"{"control":true}"#)
-        .replace("/*CONTROLS*/", include_str!("../dashboard/control.js"))
+        .replace(
+            "/*CONTROLS*/",
+            concat!(
+                include_str!("../dashboard/options.js"),
+                "\n",
+                include_str!("../dashboard/control.js")
+            ),
+        )
         .replace("/*COMPOSER*/", include_str!("../dashboard/control.css"))
         .replace(
             "<!--COMPOSER-->",

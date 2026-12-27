@@ -9,10 +9,16 @@
     <span class="clip" id="queueState"></span><span class="spacer"></span>
     <button id="withdraw">예약 철회</button>
   </div>
+  <section id="toolApproval" role="region" aria-label="도구 승인 대기" hidden></section>
   <div id="composer">
     <textarea id="draft" rows="2" autocomplete="off" spellcheck="false" aria-label="Claude Code 프롬프트" placeholder="Claude Code에 지시를 입력하세요…" disabled></textarea>
     <div class="compose-tools">
       <span id="composeMode"></span>
+      <div id="runChoices" role="group" aria-label="이번 실행 옵션" hidden>
+        <label><select id="runModel" aria-label="이번 실행 모델"></select><span data-icon="down"></span></label>
+        <label><select id="runEffort" aria-label="이번 실행 추론 강도"></select><span data-icon="down"></span></label>
+        <label><select id="runMode" aria-label="이번 실행 권한"></select><span data-icon="down"></span></label>
+      </div>
       <span class="spacer"></span>
       <span class="hint" id="keyboard">Shift + Enter 줄바꿈</span>
       <button id="submitTurn" class="primary" disabled>전송</button>
