@@ -68,6 +68,17 @@ async fn scoped_roles_rotation_and_independent_revocation_survive_restart() {
     .await;
     let other = Host::local();
     assert_eq!(post(&other.url, &a).send().await.unwrap().status(), 401);
+    let invalid = admin(
+        &h,
+        "issue",
+        &["--client", "unpublished", "--role", "worker", "--token-out"],
+    )
+    .arg(h.work("invalid.token"))
+    .output()
+    .unwrap();
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("invalid_credential_destination"));
+    assert!(!h.work("invalid.token").exists());
     let block = h.root.path().join("beta.token");
     let mut rotate = admin(
         &h,

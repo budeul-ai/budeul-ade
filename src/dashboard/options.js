@@ -11,6 +11,7 @@ export function modelLabel(catalog, id, full=false) {
   return full && id && row.display_name !== id ? row.display_name + " · " + id : row.display_name;
 }
 export function modelHint(catalog, id, available) {
+  if (catalog?.error==="invalid_claude_profile") return "Check Claude Code settings.json and its file permissions.";
   if (catalog?.preference_unavailable && !id)
     return "Your Claude Code Model is unavailable. Choose another Model or refresh in settings.";
   if (catalog && !catalog.available)

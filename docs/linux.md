@@ -4,9 +4,14 @@
 
 One ADE assignment covers one owner, one permitted job and one prepared working tree. Separate unrelated jobs at the OS boundary. A session ID separates conversation histories. Sessions in one assignment can read the same files.
 
+For a personal development machine start with the
+[persistent local configuration](#personal-headless-workspace). Issue each
+agent its own [access credential](#independent-local-mcp-clients).
+The following example covers temporary assignments controlled by a host.
+
 ## Operator configuration
 
-Run the daemon as a dedicated unprivileged service account. Use a private local filesystem with working SQLite WAL and advisory locks. The JSON configuration, lease and optional model environment must be regular, owner-only files. Create the state and home directories with mode 0700. Place administrative files outside the workspace and all session homes.
+Run the daemon as a dedicated unprivileged service account. Use a private local filesystem with working SQLite WAL and advisory locks. The JSON configuration, managed lease and optional model environment must be regular, owner-only files. Create the state and home directories with mode 0700. Place administrative files outside the workspace and all session homes.
 
 ```json
 {
@@ -27,7 +32,7 @@ Run the daemon as a dedicated unprivileged service account. Use a private local 
 
 The service rejects non-loopback listeners, overlapping roots, executable paths inside work or session homes and group-writable launchers. The launcher and its ancestors must be owned by root or the service account and protected against group or public writes. A root-owned sticky ancestor is permitted. The listener pins the launcher identity and rechecks it at each launch. Linux executes the verified descriptor through /proc/self/fd. After an intentional launcher upgrade, restart the listener. Protect every parent directory of an administrative path. The worker must not be able to replace a launcher, lease, configuration file, workspace root or database.
 
-Use `scripts/workspace.py` for a disposable local example. In production a trusted controller should choose a high-entropy random bearer, hand the plaintext only to the client, and atomically replace the owner-only lease file. The file contains `workspace_id`, `generation`, `worker_epoch`, `expires_at` as a Unix timestamp in seconds and `token_sha256` as 64 lowercase hexadecimal characters. A bearer is 32–512 printable bytes without spaces. Keep leases short and renew before expiry.
+Use `scripts/workspace.py init` for a disposable managed example. In production a trusted controller should choose a high-entropy random bearer, hand the plaintext only to the client, and atomically replace the owner-only lease file. The file contains `workspace_id`, `generation`, `worker_epoch`, `expires_at` as a Unix timestamp in seconds and `token_sha256` as 64 lowercase hexadecimal characters. A bearer is 32–512 printable bytes without spaces. Keep leases short and renew before expiry.
 
 - **Controller handoff** keeps the workspace and generation. Increment the epoch and rotate the token. The replacement controller can inspect and cancel the existing turn. Stale commands are rejected.
 - **Assignment change** requires a new generation and fresh directories. Never transfer a previous owner's token, session history or SQLite database.
@@ -75,8 +80,8 @@ requires no desktop or display server.
 
 Omitting `access` selects the legacy managed contract and requires a valid
 `lease_file`. Mixing both policies returns `invalid_access_policy`.
-A managed workspace remains under the host's lifecycle policy. The following
-commands apply to that compatibility path.
+A managed workspace remains under the host's lifecycle policy. See
+[lease commands](#lease-commands) for this compatibility path.
 
 ## Discover Claude Code choices
 
@@ -128,6 +133,7 @@ issue a worker, an independent reviewer or a settings client.
 ```sh
 CONFIG="$HOME/ade-local/config.json"
 mkdir -m 700 "$HOME/ade-clients"
+END=$(( $(date +%s) + 3600 ))
 budeul-ade access issue --config "$CONFIG" --client planner --role worker --token-out "$HOME/ade-clients/planner.token"
 budeul-ade access issue --config "$CONFIG" --client human --role reviewer --token-out "$HOME/ade-clients/review.token" --until "$END"
 budeul-ade access list --config "$CONFIG"
@@ -137,7 +143,8 @@ budeul-ade access revoke --config "$CONFIG" --client planner --expect 2
 
 Use an absolute Unix time for `END`. Omit `--until` at issuance for no
 expiration. Rotation keeps an existing expiry unless a new one is supplied.
-Access files are created exclusively with mode 0600. Keep them out of model
+Use a new absolute token path in a user-owned directory with mode 0700.
+An unsafe path returns `invalid_credential_destination`. Access files are created exclusively with mode 0600. Keep them out of model
 context. List returns public client names, roles, versions and state. A failed
 file write rolls back the operation. If a reply is lost, inspect the current
 version and state before using the file. Retire unused files locally.
@@ -319,7 +326,13 @@ after the CLI exits. Include orphaned files in cleanup after a crash.
 
 ## Settings client
 
-To manage a running headless workspace, start a listener with a fresh file
+For a persistent local workspace issue a dedicated settings client.
+
+```sh
+budeul-ade access issue --config "$CONFIG" --client preferences --role settings --token-out "$PRIVATE/settings.token"
+```
+
+For a managed workspace, start a listener with a fresh file
 in a private operator directory outside the workspace and runner homes.
 
 ```sh
@@ -335,6 +348,6 @@ arguments, workspace files or tool inputs. A normal listener does not issue
 this capability. The existing private operator view can also manage preferences.
 
 Back up the state database while idle before upgrading. Version 4 adds a separate empty client registry and preserves
-workspace settings and replay tables to both prior version 2 schema shapes.
+workspace settings and replay tables across both version 2 schema shapes and version 3.
 Older daemons reject the upgraded database. Restore a matching backup if
 you need to roll back. Provider homes and conversation IDs stay in place.

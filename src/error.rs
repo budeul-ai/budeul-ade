@@ -51,6 +51,7 @@ wire_errors! {
     CliFailure => "cli_error",
     CliUnavailable => "cli_unavailable",
     ConfiguredFileMissing => "configured_file_missing",
+    InvalidCredentialDestination => "invalid_credential_destination",
     CredentialDeliveryFailed => "credential_delivery_failed",
     DashboardWriteFailed => "dashboard_write_failed",
     DescendantsUnconfirmed => "descendants_unconfirmed",

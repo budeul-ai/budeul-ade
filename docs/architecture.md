@@ -44,8 +44,8 @@ conversation between assignments.
 The policy digest covers the typed execution policy, timeout, tool policy,
 pinned launcher identity and model environment file path. With
 [discovery](../src/integrations/claude/catalog.rs) enabled, a private revision
-also covers the provider input and projected capabilities. Only the digest
-travels on the supervisor pipe. The [profile](../src/integrations/claude/profile.rs)
+also covers the provider input and projected capabilities. The supervisor receives the revision on a private pipe.
+Model credentials stay in the original operator-controlled source. The [profile](../src/integrations/claude/profile.rs)
 projects safe choices before the single resolver runs. No profile content,
 credential or endpoint can be supplied in a tool call. The digest does not attest
 to every external file. Keep external plugin installations and dependencies

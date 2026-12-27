@@ -40,7 +40,7 @@ pub(super) fn dispatch(ade: &Ade, grant: &Grant, bytes: &[u8]) -> Result<Option<
         "state" => {
             db.recover_if_needed(cfg)?;
             drop(db);
-            let runtime = ade.models.current(&ade.cfg, false)?;
+            let runtime = ade.models.for_display(&ade.cfg)?;
             let reader = ade
                 .snapshots
                 .as_ref()

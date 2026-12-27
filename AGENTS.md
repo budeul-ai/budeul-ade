@@ -40,10 +40,13 @@ abstractions when multiple implementations need the same behavior.
 - **Keep execution independent of HTTP.** A disconnect does not cancel work.
   Cancellation requires a confirmed outcome and can leave edits on disk. When
   the outcome is `unknown`, quarantine the assignment and never replay the turn.
-- **Check the lease on every request.** A controller handoff rotates the
-  credential and advances `worker_epoch` within the same `generation`. A new
-  assignment requires a new generation and fresh directories. Never transfer
-  a previous owner's history.
+- **Check authorization on every request.** In local workspaces check the
+  individual client grant and role, including when approving or promoting
+  queued work. Client expiry leaves the running supervisor and owner intact.
+  In managed workspaces check the lease on every request. A controller
+  handoff rotates the credential and advances `worker_epoch` within the
+  same `generation`. A new assignment requires a new generation and fresh
+  directories. Never transfer a previous owner's history.
 - **Limit access by default.** Start with read access. The operator selects
   the workspace, executable, credentials, and allowed tools. Keep these out of
   MCP arguments. Require OS isolation for untrusted code. See the
@@ -58,6 +61,8 @@ abstractions when multiple implementations need the same behavior.
 | --- | --- |
 | MCP tools, schemas, and HTTP admission | [protocol.rs](src/protocol.rs), [server.rs](src/server.rs) |
 | Configuration, leases, and trusted executables | [config.rs](src/config.rs), [launcher.rs](src/launcher.rs) |
+| Caller authorization and local grants | [authorization.rs](src/authorization.rs), [access.rs](src/store/access.rs) |
+| Trusted Claude Code choices | [catalog.rs](src/integrations/claude/catalog.rs), [profile.rs](src/integrations/claude/profile.rs), [execution.rs](src/execution.rs) |
 | Command admission and dispatch | [command.rs](src/command.rs), [application.rs](src/application.rs), [channels.rs](src/channels.rs) |
 | Request replay, cancellation, and recovery | [store.rs](src/store.rs), [schema.sql](src/schema.sql) |
 | Process supervision and Claude Code output | [runner.rs](src/runner.rs), [integration](src/integrations/claude/mod.rs), [stream.rs](src/integrations/claude/stream.rs) |

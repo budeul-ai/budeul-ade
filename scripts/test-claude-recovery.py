@@ -14,6 +14,7 @@ import tempfile
 import time
 from contextlib import closing, contextmanager
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlparse
 
 from smoke import connect
@@ -45,7 +46,12 @@ def listener(binary, root, secret):
         token = (root / "client.token").read_text().strip()
         yield (
             connect(url, token),
-            connect(url, token + "." + secret),
+            connect(
+                url,
+                token + "." + secret
+                if secret
+                else (root / "review.token").read_text().strip(),
+            ),
             str(endpoint.port),
         )
     finally:
@@ -75,12 +81,12 @@ def provider_id(root, sid):
         ).fetchone()[0]
 
 
-def prepare(root, model, mode):
+def prepare(root, model, mode, binary, managed):
     subprocess.run(
         [
             sys.executable,
             ROOT / "scripts/workspace.py",
-            "init",
+            "init" if managed else "local",
             root,
             shutil.which("claude"),
             "--ephemeral-port",
@@ -88,7 +94,7 @@ def prepare(root, model, mode):
         check=True,
         env=ENV,
     )
-    secret = secrets.token_hex(32)
+    secret = secrets.token_hex(32) if managed else None
     path = root / "config.json"
     cfg = json.loads(path.read_text())
     cfg.update(
@@ -102,17 +108,78 @@ def prepare(root, model, mode):
             "defaults": {"model": "fast", "effort": "low"},
             "require_approval": True,
             "approval_seconds": 8 if mode == "expire" else 55,
-            "approval_sha256": hashlib.sha256(secret.encode()).hexdigest(),
         },
     )
+    if secret:
+        cfg["execution"]["approval_sha256"] = hashlib.sha256(
+            secret.encode()
+        ).hexdigest()
     path.write_text(json.dumps(cfg))
+    if not managed:
+        assert not (root / "lease.json").exists()
+        for role, name in [("worker", "client.token"), ("reviewer", "review.token")]:
+            subprocess.run(
+                [
+                    binary,
+                    "access",
+                    "issue",
+                    "--config",
+                    path,
+                    "--client",
+                    role,
+                    "--role",
+                    role,
+                    "--token-out",
+                    root / name,
+                ],
+                env=ENV,
+                check=True,
+                timeout=10,
+            )
     return secret
+
+
+def snapshot(root, expected_version):
+    # Only our own disposable assignment. Never print private identity or content.
+    with closing(sqlite3.connect(root / "data/sessions.sqlite3")) as db:
+        assert db.execute("PRAGMA quick_check").fetchall() == [("ok",)]
+        assert db.execute("PRAGMA user_version").fetchone() == (expected_version,)
+        tables = [
+            x[0]
+            for x in db.execute(
+                "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            )
+        ]
+        if expected_version >= 4:
+            assert db.execute("SELECT count(*) FROM client_access").fetchone() == (0,)
+        records = {
+            t: db.execute(
+                'SELECT * FROM "' + t.replace('"', '""') + '" ORDER BY rowid'
+            ).fetchall()
+            for t in tables
+            if t != "client_access"
+        }
+        for body, sha in db.execute("SELECT body,sha256 FROM artifacts"):
+            assert hashlib.sha256(body.encode()).hexdigest() == sha
+    files = {
+        p.relative_to(root): hashlib.sha256(p.read_bytes()).hexdigest()
+        for folder in ("work", "homes")
+        for p in (root / folder).rglob("*")
+        if p.is_file() and not p.is_symlink()
+    }
+    assert any(p.suffix == ".jsonl" for p in files)
+    return (
+        records,
+        files,
+        (root / "lease.json").read_bytes(),
+        (root / "config.json").read_bytes(),
+    )
 
 
 def trial(args, root):
     mode = args.mode
     old = args.old or args.binary
-    secret = prepare(root, args.model_env, mode)
+    secret = prepare(root, args.model_env, mode, args.binary, bool(args.old))
     marker = secrets.token_hex(6)
     with listener(old, root, secret) as (worker, _, _):
         sid = worker("session_open", request_id="trial")["session_id"]
@@ -149,11 +216,57 @@ def trial(args, root):
             "turn_id": tid,
             "approval_id": original["approval_id"],
         }
-        if not args.old:
+        if args.prior_version != "0.1.3":
             preview = reviewer("approval_read", **review)
             assert preview["preview"] == "available" and not preview["stale"]
             assert "+++ b/trial.txt" in preview["diff"] and "+OK" in preview["diff"]
-        if mode == "deny":
+            review["review_id"] = preview["review_id"]
+        if mode == "rotate":
+            # There must be one exact, complete Write to our empty test file.
+            assert preview["tool"] == "Write" and preview["target"] == "trial.txt"
+            assert preview["diff"].splitlines() in [
+                ["--- /dev/null", "+++ b/trial.txt", "@@ -0,0 +1 @@", "+OK"],
+                [
+                    "--- /dev/null",
+                    "+++ b/trial.txt",
+                    "@@ -0,0 +1 @@",
+                    "+OK",
+                    r"\ No newline at end of file",
+                ],
+            ]
+            fresh = root / "next.token"
+            subprocess.run(
+                [
+                    args.binary,
+                    "access",
+                    "rotate",
+                    "--config",
+                    root / "config.json",
+                    "--client",
+                    "worker",
+                    "--expect",
+                    "1",
+                    "--token-out",
+                    fresh,
+                ],
+                check=True,
+                env=ENV,
+                timeout=10,
+            )
+            try:
+                worker("turn_cancel", session_id=sid, turn_id=tid)
+            except HTTPError as denied:
+                assert denied.code == 401
+            else:
+                raise AssertionError("former worker retained cancellation authority")
+            fresh.replace(root / "client.token")
+            worker = connect(
+                f"http://127.0.0.1:{port}/mcp",
+                (root / "client.token").read_text().strip(),
+            )
+            assert wait(worker, sid, "pause", pending=True)["approval"] == original
+            reviewer("approval_respond", **review, decision="allow")
+        elif mode == "deny":
             target = dict(**review, decision="deny")
             assert reviewer("approval_respond", **target) == reviewer(
                 "approval_respond", **target
@@ -179,12 +292,20 @@ def trial(args, root):
                 raise AssertionError("late approval succeeded")
         result = wait(worker, sid, "pause")
         outcome = {
+            "rotate": ("succeeded", None),
             "deny": ("failed", "permission_denied"),
             "cancel": ("cancelled", "cancelled"),
             "expire": ("failed", "approval_expired"),
         }[mode]
-        assert (result["status"], result["error"]) == outcome
-        assert not (root / "work/trial.txt").exists()
+        assert (result["status"], result.get("error")) == outcome
+        if mode == "rotate":
+            assert (root / "work/trial.txt").read_bytes() in (b"OK", b"OK\n")
+            print(
+                "PASS replaced worker received 401, running turn completed its approved Write, old follow-up discarded",
+                flush=True,
+            )
+        else:
+            assert not (root / "work/trial.txt").exists()
         assert (
             worker("turn_followup", action="status", **followup)["delivery"]
             == "discarded"
@@ -192,13 +313,20 @@ def trial(args, root):
         assert not list((root / "data").glob("preview-*.json"))
         assert any(a["kind"] == "turn_receipt" for a in result["artifacts"])
 
+    before = snapshot(root, 3) if args.prior_version == "0.1.5" else None
     with listener(args.binary, root, secret) as (worker, _, _):
+        if before:
+            assert snapshot(root, 4) == before
+            print(
+                "PASS v0.1.5 schema 3 to 4, all existing rows, receipts, files, CLI history, policy and managed grant preserved",
+                flush=True,
+            )
         info = worker("session_list")["sessions"][0]
         assert info["session_id"] == sid
         assert worker("turn_start", **turn)["turn_id"] == tid
         assert wait(worker, sid, "pause")["artifacts"] == result["artifacts"]
         if mode == "deny":
-            if args.old:
+            if args.prior_version == "0.1.3":
                 assert info["status"] == "closed" and info["resume_turn_id"] == tid
                 assert (
                     worker("session_resume", session_id=sid, turn_id=tid)["status"]
@@ -225,6 +353,8 @@ def trial(args, root):
                 "PASS continued with original Claude conversation and private marker",
                 flush=True,
             )
+        elif mode == "rotate":
+            assert info["status"] == "open"
         else:
             assert info["status"] == "closed" and "resume_turn_id" not in info
         with closing(sqlite3.connect(root / "data/sessions.sqlite3")) as db:
@@ -233,7 +363,7 @@ def trial(args, root):
             )
             assert db.execute("SELECT count(*) FROM approvals").fetchone()[0] == 1
         print(
-            f"PASS {mode}, listener restart while waiting, queue discarded, no file, preserved receipt and no duplicate turn",
+            f"PASS {mode}, listener restart while waiting, queue discarded, file outcome verified, preserved receipt and no duplicate turn",
             flush=True,
         )
 
@@ -243,9 +373,11 @@ def main():
     parser.add_argument("--model-env", type=Path, required=True)
     parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/budeul-ade")
     parser.add_argument(
-        "--old", type=Path, help="v0.1.3 binary for the first two listeners"
+        "--old", type=Path, help="v0.1.3 or v0.1.5 binary for the first two listeners"
     )
-    parser.add_argument("--mode", choices=["deny", "cancel", "expire"], default="deny")
+    parser.add_argument(
+        "--mode", choices=["deny", "cancel", "expire", "rotate"], default="deny"
+    )
     parser.add_argument(
         "--stonetread",
         type=Path,
@@ -259,16 +391,18 @@ def main():
     args.model_env = args.model_env.resolve(strict=True)
     if args.model_env.stat().st_mode & 0o077:
         parser.error("Supply an owner-only model environment file")
+    args.prior_version = None
     if args.old:
         if args.mode != "deny":
-            parser.error("Only denial recovery supports v0.1.3")
+            parser.error("Only denial recovery supports an older daemon")
         args.old = args.old.resolve(strict=True)
-        if (
-            subprocess.check_output([args.old, "--version"], env=ENV, text=True).strip()
-            != "budeul-ade 0.1.3"
-        ):
-            parser.error("Supply a v0.1.3 binary")
-    if args.mode != "deny":
+        version = subprocess.check_output(
+            [args.old, "--version"], env=ENV, text=True
+        ).strip()
+        if version not in {"budeul-ade 0.1.3", "budeul-ade 0.1.5"}:
+            parser.error("Supply a v0.1.3 or v0.1.5 binary")
+        args.prior_version = version.split()[-1]
+    if args.mode in {"cancel", "expire"}:
         args.stonetread = args.stonetread.resolve(strict=True)
     with tempfile.TemporaryDirectory() as tmp:
         trial(args, Path(tmp).resolve() / "trial")

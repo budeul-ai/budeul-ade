@@ -44,6 +44,8 @@ pub struct Catalog {
     pub cli_version: Option<String>,
     pub model_efforts: BTreeMap<String, Effort>,
     pub preference_unavailable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<Error>,
 }
 
 impl Catalog {
@@ -431,6 +433,22 @@ impl Entry {
 #[derive(Default)]
 pub struct Cache(Mutex<Option<Entry>>);
 impl Cache {
+    /// Invalid personal preferences must not hide history or prevent an
+    /// operator from cancelling a job. Mutations always use current().
+    pub fn for_display(&self, base: &Arc<Config>) -> Result<Arc<Config>> {
+        match self.current(base, false) {
+            Err(Error::InvalidClaudeProfile) => {
+                let mut runtime = (**base).clone();
+                runtime.preferences_invalid = true;
+                runtime.model_catalog = Some(Catalog {
+                    error: Some(Error::InvalidClaudeProfile),
+                    ..Default::default()
+                });
+                Ok(Arc::new(runtime))
+            }
+            other => other,
+        }
+    }
     pub fn current(&self, base: &Arc<Config>, refresh: bool) -> Result<Arc<Config>> {
         if !base.model_discovery {
             return if refresh {

@@ -46,7 +46,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: budeul-ai/stonetread
-          ref: 1f183e0901248b76d979b1f133a1eca1aa8beed7 # 0.3.11
+          ref: 7585baca032e7864328e5a6255d828fef07a6810 # 0.3.12
           path: stonetread
           persist-credentials: false
       - name: Check interrupted reviews and workspace subscriptions offline

@@ -98,7 +98,11 @@ The CLI manages the account and transcripts in its real user home. Choose
 copies a credential into the app or an MCP request. Use an isolated account
 for untrusted code. Existing configurations keep the operator's catalog.
 
-**Refresh models** in Claude Code settings requests a fresh list. An empty
+**Refresh models** in Claude Code settings requests a fresh list.
+If the preferences file becomes unreadable or invalid, existing history and
+cancellation remain available. Repair it to re-enable new sessions and turns.
+Replacing the bundled daemon also stops automatic restart until a deliberate
+reconnect. An empty
 list can mean the CLI is unavailable, does not support discovery or uses
 private routing. A named choice that disappears requires another explicit
 selection. The label next to the picker describes CLI resolution. Check

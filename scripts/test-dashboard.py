@@ -400,6 +400,14 @@ def check_personal_catalog(browser,root):
         page.locator("#policyModel option[value=sonnet]").wait_for(state="attached")
         page.select_option("#policyModel","sonnet")
         assert page.locator("#policyEffort option").all_text_contents()==["Inherit","low","medium"]
+        page.click("#cancelPolicy")
+        saved=prefs.read_bytes()
+        prefs.write_text("{broken")
+        page.locator("#controlBanner",has_text="settings.json").wait_for()
+        assert page.locator("#newSession").is_disabled()
+        assert page.locator("#title").inner_text()=="Personal profile"
+        prefs.write_bytes(saved)
+        page.locator("#newSession:enabled").wait_for()
         assert not (root/"work/launches").exists()
         assert not errors,errors
         print("Personal catalog, model-specific Effort, safe import, refresh, profile and session controls passed")

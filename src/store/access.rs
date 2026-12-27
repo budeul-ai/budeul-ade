@@ -151,7 +151,8 @@ fn mutate(cfg: &Config, db: &Connection, op: &str, args: &[OsString]) -> Result<
     }
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let hash = proof(cfg, &token)?;
-    let target = destination(cfg, Path::new(path), true)?;
+    let target =
+        destination(cfg, Path::new(path), true).map_err(|_| Error::InvalidCredentialDestination)?;
     db.execute("INSERT INTO client_access(name,version,role,token_hash,expires_at) VALUES(?1,?2,?3,?4,?5)
         ON CONFLICT(name) DO UPDATE SET version=excluded.version,token_hash=excluded.token_hash,expires_at=excluded.expires_at",
         params![id,version,role,hash,expiry]).db()?;
