@@ -80,12 +80,18 @@ def main():
     ):
         assert option in argv
     assert argv[argv.index("--output-format") + 1] == "stream-json"
-    assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
+    mode = argv[argv.index("--permission-mode") + 1]
+    assert mode in ("dontAsk", "plan", "manual", "acceptEdits", "auto")
     assert "--continue" not in argv and "HOST_CANARY" not in os.environ
     access = os.environ["BUDEUL_ADE_ACCESS"]
     assert access in ("read", "edit")
     assert ("Edit" in argv[argv.index("--tools") + 1]) == (access == "edit")
-    prompt = sys.stdin.read()
+    if mode == "manual":
+        assert argv[argv.index("--permission-prompt-tool")+1] == "stdio"
+        assert "Edit" not in argv[argv.index("--allowedTools")+1:]
+        prompt = json.loads(sys.stdin.readline())["message"]["content"]
+    else:
+        prompt = sys.stdin.read()
     if prompt.startswith("subscription-"):
         assert token is not None
     if prompt.startswith("patch"):
@@ -111,6 +117,21 @@ def main():
         answer = prompt
     previous.write_text(json.dumps({"session": session, "message": prompt}))
     emit("system", subtype="init", session_id=session)
+    if prompt == "inspect-options":
+        def option(flag):
+            return argv[argv.index(flag)+1] if flag in argv else None
+        answer = json.dumps([option("--model"),option("--effort"),mode,access,option("--max-turns"),option("--max-budget-usd")])
+    if mode == "manual":
+        payload = {"file_path": str(workspace / "review.txt"), "content": "PRIVATE_INPUT"}
+        emit("control_request", request_id="private-request", request={"subtype":"can_use_tool","tool_name":"Write","input":payload})
+        reply = json.loads(sys.stdin.readline())["response"]
+        assert reply["request_id"] == "private-request"
+        if reply["response"]["behavior"] == "allow":
+            assert reply["response"]["updatedInput"] == payload
+            (workspace / "review.txt").write_text("approved")
+            answer = "approved"
+        else:
+            answer = "denied"
     print("STDERR_CANARY", file=sys.stderr)
     if prompt in ("orphan-pipe", "orphan-null"):
         # The CLI exits first. Its child outlives the leader and ignores TERM.

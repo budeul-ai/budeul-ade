@@ -70,3 +70,28 @@ CREATE TABLE IF NOT EXISTS session_labels (
     session_id TEXT PRIMARY KEY REFERENCES sessions(id),
     label TEXT NOT NULL
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS session_settings (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+    original TEXT NOT NULL, revision INTEGER NOT NULL, choice TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS settings_updates (
+    session_id TEXT REFERENCES sessions(id), request_id TEXT NOT NULL,
+    hash TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(session_id,request_id)
+) STRICT;
+CREATE TABLE IF NOT EXISTS turn_settings (
+    turn_id TEXT PRIMARY KEY REFERENCES turns(id),
+    hash TEXT NOT NULL, effective TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS followup_settings (
+    session_id TEXT NOT NULL, request_id TEXT NOT NULL,
+    hash TEXT NOT NULL, effective TEXT NOT NULL,
+    PRIMARY KEY(session_id,request_id),
+    FOREIGN KEY(session_id,request_id) REFERENCES followups(session_id,request_id)
+) STRICT;
+CREATE TABLE IF NOT EXISTS approvals (
+    id TEXT PRIMARY KEY, turn_id TEXT NOT NULL REFERENCES turns(id),
+    epoch INTEGER NOT NULL, tool TEXT NOT NULL, target TEXT NOT NULL, expires_at INTEGER NOT NULL,
+    decision TEXT CHECK(decision IN ('allow','deny','expired','cancelled'))
+) STRICT;
+CREATE INDEX IF NOT EXISTS approvals_turn ON approvals(turn_id,decision);

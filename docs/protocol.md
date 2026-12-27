@@ -165,3 +165,72 @@ For independent review, verify the upstream revision outside ADE, prepare a clea
 ## Upgrades
 
 The listener upgrades schema version 1 to 2 with additive tables and indexes. Existing default bindings, sessions, request IDs, single-turn evidence and legacy reads remain usable. The old binary refuses schema 2. Drain work and back up state, including SQLite WAL data and session homes, before changing binaries. Use fresh assignments when enabling strict snapshots, independent checks or follow-up queueing. Changes to these policies affect assignment binding. Do not reset the database to bypass a binding error.
+
+## Execution settings and permissions
+
+`workspace_capabilities.execution` lists public model names, modes, effort values,
+profiles, defaults, limits and reviewer availability. Provider support still
+depends on the installed CLI, model and account. No client supplies a path,
+shell command, private model ID, executable, credential or raw CLI argument.
+
+`session_open`, `turn_start` and queued `turn_followup` accept optional `profile`
+and `options`. Example session creation
+
+```json
+{"request_id":"review-1","profile":"review","options":{"model":"quick","effort":"high","max_turns":8}}
+```
+
+The workspace supplies defaults. A session selects one profile and overrides
+individual options. Turn-specific options override that selection for one run.
+An explicit turn profile replaces the session selection for that turn. Use
+`permission_mode`, `effort`, `model`, `max_turns`, `timeout_seconds`,
+`max_budget_usd` and `read_only`. Read access and plan exclude Write and Edit.
+Selecting a model does not change authentication or grant access to a provider.
+
+Read `session_settings` with just `session_id`. To replace future defaults pass
+`session_id`, a new `request_id`, the current `expected_revision` and
+`settings` containing a profile and/or options. Use an empty settings object
+to reset. Older sessions start at revision 0. Stale writers get
+`settings_changed`. Retry an identical write to retrieve its recorded result.
+The new tables are additive. Existing receipts and session identifiers are unchanged.
+
+`turn_read` status includes the resolved `execution` for new coding turns.
+Queued follow-ups freeze their settings at submission. Changed options on a
+replayed request return `request_conflict`. Unknown names, modes and excessive
+limits return `model_unavailable`, `profile_unavailable`,
+`permission_mode_unavailable` or `execution_limit_exceeded` before a launch.
+Malformed arguments return `invalid_arguments`. Unsupported provider choices
+can still fail at run time. Never automatically retry a failed CLI invocation.
+
+### One-use approval
+
+Manual mode keeps the turn running while the supervisor waits for a decision.
+Status polling wakes with `phase=waiting_for_approval` and an `approval`
+containing `approval_id`, tool, relative target and `expires_at` in Unix seconds.
+Poll again after each decision. The only requests eligible for approval are
+Edit or Write in the prepared workspace. Hidden paths, traversal and symlinks
+are refused. The exact CLI input remains in the supervisor. An approval grants
+one operation on the displayed target, without a content preview.
+
+A separately authorized host calls `approval_respond` with `session_id`,
+`turn_id`, `approval_id` and `decision` equal to `allow` or `deny`. Retry the
+same decision after a lost response. A conflicting decision returns
+`request_conflict`. Expired or cancelled requests cannot be approved. A
+listener restart preserves a pending decision. A worker handoff invalidates
+the old decision and stops a waiting turn. A decision acknowledges receipt,
+not execution. Check the terminal outcome, especially after cancellation.
+Timeout fails the turn with `approval_expired`. A provider-reported permission
+denial can close the session according to the existing failure policy.
+
+Use `execution.require_approval=true` on an edit workspace to restrict all
+controllers to manual or plan. Selecting manual as a preference alone does
+not impose this policy. Set `approval_seconds` (1–3600, default 120) and
+optionally `approval_sha256` to the lowercase SHA-256 of a separate random
+64-hex reviewer secret. Keep it outside all agent contexts. A trusted host
+can supply the current bearer, a dot and this secret as one HTTP bearer to
+a separate reviewer client. This client can inspect status, sessions and
+capabilities and answer requests. Other actions return `reviewer_read_only`.
+A normal controller receives `approval_forbidden` when attempting a decision.
+Both clients still require the active lease. Without a reviewer secret, only
+the private local operator channel can respond. Isolate untrusted work with
+OS policy as described in the Linux guide.

@@ -216,6 +216,8 @@ impl Connection {
         if !matches!(
             name,
             "state"
+                | "session_settings"
+                | "approval_respond"
                 | "session_open"
                 | "session_close"
                 | "turn_start"

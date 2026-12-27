@@ -26,6 +26,10 @@ pub(super) fn call(db: &Connection, cfg: &Config, grant: &Grant, a: Followup) ->
     if !cfg.allow_followups {
         return Err("queue_disabled");
     }
+    let choice = crate::protocol::Choice {
+        profile: a.profile,
+        options: a.options,
+    };
     let key = params![a.session_id, a.request_id];
     let prior: Option<(String,String,String,Option<String>)>=db.query_row(
         "SELECT parent_id,prompt_hash,status,next_id FROM followups WHERE session_id=?1 AND request_id=?2",
@@ -37,6 +41,21 @@ pub(super) fn call(db: &Connection, cfg: &Config, grant: &Grant, a: Followup) ->
     if let Some((parent, hash, status, next)) = prior {
         if parent != a.turn_id || a.prompt.as_ref().is_some_and(|v| digest(v) != hash) {
             return Err("request_conflict");
+        }
+        if a.action == Delivery::Queue {
+            let prior: Option<String> = db
+                .query_row(
+                    "SELECT hash FROM followup_settings WHERE session_id=?1 AND request_id=?2",
+                    key,
+                    |r| r.get(0),
+                )
+                .optional()
+                .db()?;
+            if prior.unwrap_or(crate::protocol::Choice::default().fingerprint()?)
+                != choice.fingerprint()?
+            {
+                return Err("request_conflict");
+            }
         }
         if a.action != Delivery::Withdraw || status != "pending" {
             return Ok(reply(&status, next));
@@ -91,6 +110,12 @@ pub(super) fn call(db: &Connection, cfg: &Config, grant: &Grant, a: Followup) ->
         params![a.session_id, a.turn_id, a.request_id, digest(&prompt)],
     )
     .db()?;
+    let settings = super::settings::resolve(db, cfg, &a.session_id, &choice)?;
+    db.execute(
+        "INSERT INTO followup_settings VALUES(?1,?2,?3,?4)",
+        params![a.session_id, a.request_id, choice.fingerprint()?, settings],
+    )
+    .db()?;
     // Keep private input out of SQLite, receipts, arguments and logs.
     let path = spool(cfg, &a.turn_id);
     let _ = fs::remove_file(&path);
@@ -127,7 +152,10 @@ pub(super) fn complete(
         && digest(&prompt) == hash
         && authorize(db, cfg, &grant).is_ok()
     {
-        Some((grant, insert_turn(db, &session, &request, prompt)?))
+        let pending = insert_turn(db, &session, &request, prompt)?;
+        let (key,settings):(String,String)=db.query_row("SELECT hash,effective FROM followup_settings WHERE session_id=?1 AND request_id=?2",params![session,request],|r|Ok((r.get(0)?,r.get(1)?))).db()?;
+        super::settings::reserve(db, &pending.id, &key, &settings)?;
+        Some((grant, pending))
     } else {
         None
     };

@@ -157,6 +157,8 @@ pub struct Lease {
 // A request keeps only the verified fingerprint. The bearer is discarded at entry.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Grant {
+    #[serde(skip)]
+    pub approver: bool,
     pub epoch: i64,
     proof: String,
 }
@@ -177,6 +179,7 @@ impl Lease {
     /// Only an explicit local operator launch can create the separate browser capability.
     pub fn operator_grant(&self) -> Grant {
         Grant {
+            approver: true,
             epoch: self.worker_epoch,
             proof: self.token_sha256.clone(),
         }
@@ -188,6 +191,7 @@ impl Lease {
         }
         let proof = digest(bearer);
         bool::from(self.token_sha256.as_bytes().ct_eq(proof.as_bytes())).then_some(Grant {
+            approver: false,
             epoch: self.worker_epoch,
             proof,
         })
@@ -402,7 +406,7 @@ impl Config {
 
     pub fn capabilities(&self, quarantined: bool) -> serde_json::Value {
         serde_json::json!({
-            "access":self.tools,
+            "access":self.tools,"execution":self.catalog(),
             "check_targets":self.checks.as_ref().map_or(&[][..], |c| c.targets.as_slice()),
             "check_timeout_seconds":self.checks.as_ref().map(|c|c.timeout_seconds),
             "named_test_commands": !self.test_commands.is_empty(),

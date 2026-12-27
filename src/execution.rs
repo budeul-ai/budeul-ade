@@ -16,6 +16,7 @@ pub enum Mode {
     Plan,
     AcceptEdits,
     Auto,
+    Manual,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
@@ -52,6 +53,9 @@ pub struct Options {
 pub struct Policy {
     pub models: BTreeMap<String, String>,
     pub auto: bool,
+    pub approval_sha256: Option<String>,
+    pub approval_seconds: u32,
+    pub require_approval: bool,
     pub max_turns: u32,
     pub max_budget_usd: Option<f64>,
     pub defaults: Options,
@@ -62,6 +66,9 @@ impl Default for Policy {
         Self {
             models: BTreeMap::new(),
             auto: false,
+            approval_sha256: None,
+            approval_seconds: 120,
+            require_approval: false,
             max_turns: 24,
             max_budget_usd: None,
             defaults: Options::default(),
@@ -108,6 +115,14 @@ impl Options {
             tools.push("Bash");
             allowed.extend(cfg.test_commands.iter().map(|name| format!("Bash({name})")));
         }
+        if mode == Mode::Manual {
+            cmd.args([
+                "--input-format",
+                "stream-json",
+                "--permission-prompt-tool",
+                "stdio",
+            ]);
+        }
         cmd.env("BUDEUL_ADE_ACCESS", if readonly { "read" } else { "edit" });
         cmd.arg("--permission-mode")
             .arg(match mode {
@@ -115,6 +130,7 @@ impl Options {
                 Mode::Plan => "plan",
                 Mode::AcceptEdits => "acceptEdits",
                 Mode::Auto => "auto",
+                Mode::Manual => "manual",
             })
             .arg("--max-turns")
             .arg(self.max_turns.ok_or("invalid_options")?.to_string());
@@ -143,9 +159,26 @@ impl Options {
 }
 
 impl Config {
+    pub fn catalog(&self) -> serde_json::Value {
+        let p = &self.execution;
+        serde_json::json!({"models":p.models.keys().collect::<Vec<_>>(),"profiles":p.profiles,
+            "defaults":self.resolve(None,&Options::default()).ok(),
+            "permission_modes":self.modes(),"efforts":["low","medium","high","xhigh","max"],
+            "max_turns":p.max_turns,"max_budget_usd":p.max_budget_usd,"timeout_seconds":self.timeout_seconds,
+            "approval_seconds":p.approval_seconds,"mcp_review":p.approval_sha256.is_some()})
+    }
+
     pub fn validate_policy(&self) -> Result<()> {
         let p = &self.execution;
-        if p.models.len() > 32
+        if (p.require_approval && self.tools != Tools::Edit)
+            || !(1..=3600).contains(&p.approval_seconds)
+            || p.approval_sha256.as_ref().is_some_and(|v| {
+                v.len() != 64
+                    || !v
+                        .bytes()
+                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+            })
+            || p.models.len() > 32
             || p.profiles.len() > 32
             || !(1..=512).contains(&p.max_turns)
             || p.max_budget_usd.is_some_and(|x| !valid_budget(x))
@@ -172,9 +205,12 @@ impl Config {
     }
 
     pub fn modes(&self) -> Vec<Mode> {
+        if self.execution.require_approval {
+            return vec![Mode::Manual, Mode::Plan];
+        }
         let mut modes = vec![Mode::DontAsk, Mode::Plan];
         if self.tools == Tools::Edit {
-            modes.push(Mode::AcceptEdits);
+            modes.extend([Mode::AcceptEdits, Mode::Manual]);
         }
         if self.execution.auto {
             modes.push(Mode::Auto);
@@ -195,10 +231,15 @@ impl Config {
         {
             return Err("model_unavailable");
         }
-        let mode = *o.permission_mode.get_or_insert_default();
+        let mode = *o.permission_mode.get_or_insert(if p.require_approval {
+            Mode::Manual
+        } else {
+            Mode::DontAsk
+        });
         let read = self.tools == Tools::Read || mode == Mode::Plan || o.read_only == Some(true);
         if !self.modes().contains(&mode)
-            || (read && (o.read_only == Some(false) || mode == Mode::AcceptEdits))
+            || (read
+                && (o.read_only == Some(false) || matches!(mode, Mode::AcceptEdits | Mode::Manual)))
         {
             return Err("permission_mode_unavailable");
         }

@@ -56,6 +56,15 @@ impl Ade {
         let grant = grant.ok_or("lease_changed")?;
         let args = Value::Object(request.arguments.unwrap_or_default());
         let mut action = Action::parse(request.name.as_ref(), args)?;
+        // A reviewer credential has a separate, read-and-decide-only tool surface.
+        if grant.approver
+            && !matches!(
+                action,
+                Action::Decide(_) | Action::Read(_) | Action::Capabilities(_) | Action::List(_)
+            )
+        {
+            return Err("reviewer_read_only");
+        }
         // Only turn_read can wait. Never put a mutation in a retry loop.
         let wait = match &action {
             Action::Read(a) if a.wait_ms > 0 => Some((
@@ -81,7 +90,8 @@ impl Ade {
                 return Ok(page);
             };
             let now = tokio::time::Instant::now();
-            if permit.is_none()
+            if page["approval"].is_object()
+                || permit.is_none()
                 || now >= *deadline
                 || !matches!(
                     page["status"].as_str(),
@@ -177,7 +187,25 @@ async fn guard(State(ade): State<Ade>, mut request: Request, next: Next) -> Resp
     let grant = tokio::task::spawn_blocking(move || {
         let raw = raw?;
         let bearer = raw.to_str().ok()?.strip_prefix("Bearer ")?;
-        cfg.lease().ok()?.authenticate(bearer)
+        let lease = cfg.lease().ok()?;
+        if let Some(primary) = lease.authenticate(bearer) {
+            return Some(primary);
+        }
+        let (token, secret) = bearer.rsplit_once('.')?;
+        let expected = cfg.execution.approval_sha256.as_ref()?;
+        use subtle::ConstantTimeEq;
+        if !(32..=256).contains(&secret.len())
+            || !bool::from(
+                expected
+                    .as_bytes()
+                    .ct_eq(crate::config::digest(secret).as_bytes()),
+            )
+        {
+            return None;
+        }
+        let mut grant = lease.authenticate(token)?;
+        grant.approver = true;
+        Some(grant)
     })
     .await;
     let Ok(Some(grant)) = grant else {
