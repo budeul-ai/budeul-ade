@@ -26,7 +26,7 @@ async fn relaunch_preserves_identifiers_receipts_and_request_outcomes() {
             if !with_profiles {
                 db.execute_batch("DROP TABLE approvals; DROP TABLE followup_settings; DROP TABLE turn_settings; DROP TABLE settings_updates; DROP TABLE session_settings;").unwrap();
             }
-            db.execute_batch("PRAGMA user_version=2;").unwrap();
+            db.execute_batch("DROP TABLE workspace_settings; DROP TABLE workspace_updates; PRAGMA user_version=2;").unwrap();
             identity(&db)
         };
         host.start();

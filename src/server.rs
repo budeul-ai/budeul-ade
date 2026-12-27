@@ -42,6 +42,7 @@ use tokio::{
 #[derive(Clone)]
 struct Ade {
     cfg: Arc<Config>,
+    settings_key: Option<Arc<crate::lease::SettingsKey>>,
     db: Arc<Mutex<Store>>,
     slots: Arc<Semaphore>,
     readers: Arc<Semaphore>,
@@ -57,13 +58,18 @@ impl Ade {
         let args = Value::Object(request.arguments.unwrap_or_default());
         let mut action = Action::parse(request.name.as_ref(), args)?;
         // A reviewer credential has a separate, read-and-decide-only tool surface.
-        if grant.approver
+        if grant.role == crate::config::Role::Reviewer
             && !matches!(
                 action,
                 Action::Decide(_) | Action::Read(_) | Action::Capabilities(_) | Action::List(_)
             )
         {
             return Err("reviewer_read_only");
+        }
+        if grant.role == crate::config::Role::Settings
+            && !matches!(action, Action::Workspace(_) | Action::Capabilities(_))
+        {
+            return Err("settings_only");
         }
         // Only turn_read can wait. Never put a mutation in a retry loop.
         let wait = match &action {
@@ -184,12 +190,18 @@ async fn guard(State(ade): State<Ade>, mut request: Request, next: Next) -> Resp
     }
     let raw = request.headers_mut().remove(header::AUTHORIZATION);
     let cfg = ade.cfg.clone();
+    let settings_key = ade.settings_key.clone();
     let grant = tokio::task::spawn_blocking(move || {
         let raw = raw?;
         let bearer = raw.to_str().ok()?.strip_prefix("Bearer ")?;
         let lease = cfg.lease().ok()?;
         if let Some(primary) = lease.authenticate(bearer) {
             return Some(primary);
+        }
+        if let Some(key) = settings_key
+            && let Some(grant) = key.authenticate(bearer, &lease)
+        {
+            return Some(grant);
         }
         let (token, secret) = bearer.rsplit_once('.')?;
         let expected = cfg.execution.approval_sha256.as_ref()?;
@@ -204,7 +216,7 @@ async fn guard(State(ade): State<Ade>, mut request: Request, next: Next) -> Resp
             return None;
         }
         let mut grant = lease.authenticate(token)?;
-        grant.approver = true;
+        grant.role = crate::config::Role::Reviewer;
         Some(grant)
     })
     .await;
@@ -240,7 +252,7 @@ async fn guard(State(ade): State<Ade>, mut request: Request, next: Next) -> Resp
 }
 
 pub enum Interface<'a> {
-    Headless,
+    Headless(Option<&'a std::path::Path>),
     Browser(&'a std::path::Path),
     Desktop,
 }
@@ -251,14 +263,21 @@ pub async fn serve(cfg: Config, interface: Interface<'_>) -> Result<()> {
         .await
         .map_err(|_| "listen_failed")?;
     let address = listener.local_addr().map_err(|_| "listen_failed")?;
+    let settings_key = match &interface {
+        Interface::Headless(Some(path)) => {
+            Some(Arc::new(crate::lease::SettingsKey::issue(&cfg, path)?))
+        }
+        _ => None,
+    };
     let service = Ade {
+        settings_key,
         cfg: Arc::new(cfg),
         db: Arc::new(Mutex::new(db)),
         slots: Arc::new(Semaphore::new(16)),
         readers: Arc::new(Semaphore::new(6)),
     };
     let (ui, grant) = match interface {
-        Interface::Headless => (None, None),
+        Interface::Headless(_) => (None, None),
         Interface::Browser(dir) => (Some(ui::prepare(service.clone(), dir).await?), None),
         Interface::Desktop => {
             let grant = service.cfg.lease()?.operator_grant();

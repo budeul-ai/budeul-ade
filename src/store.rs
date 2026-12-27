@@ -6,6 +6,7 @@ pub mod export;
 mod followup;
 mod read;
 mod settings;
+mod workspace;
 
 use crate::{
     Result,
@@ -159,12 +160,16 @@ impl Store {
             .0
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .db()?;
-        if version > 2 {
+        const VERSION: i64 = 3;
+        if !(0..=VERSION).contains(&version) {
             return Err("unsupported_database_version");
         }
         store.0.execute_batch("PRAGMA journal_mode=WAL;").db()?;
         let tx = store.tx()?;
         tx.execute_batch(include_str!("schema.sql")).db()?;
+        tx.execute_batch(include_str!("store/preferences.sql"))
+            .db()?;
+        tx.pragma_update(None, "user_version", VERSION).db()?;
         tx.execute(
             "INSERT OR IGNORE INTO assignment VALUES(1,?1,0)",
             [cfg.binding()?],
@@ -237,8 +242,18 @@ impl Store {
             self.tx()?
         };
         authorize(&tx, cfg, &grant)?;
+        let runtime = match &action {
+            Action::Open(_)
+            | Action::Settings(_)
+            | Action::Start(_)
+            | Action::Capabilities(_)
+            | Action::Followup(_) => workspace::active(&tx, cfg)?,
+            _ => std::borrow::Cow::Borrowed(cfg),
+        };
+        let cfg = runtime.as_ref();
         let mut start = None;
         let reply = match action {
+            Action::Workspace(a) => workspace::configure(&tx, cfg, &grant, a)?,
             Action::Settings(a) => settings::configure(&tx, cfg, a)?,
             Action::Decide(a) => approval::decide(&tx, &grant, a)?,
             Action::Followup(a) => followup::call(&tx, cfg, &grant, a)?,

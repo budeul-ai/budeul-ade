@@ -45,7 +45,8 @@ pub(super) fn dispatch(ade: &Ade, grant: &Grant, bytes: &[u8]) -> Result<Option<
             let result = db.call(cfg, grant.clone(), action)?;
             Some(json!({"delivery":result["delivery"]}).to_string())
         }
-        "workspace_capabilities"
+        "workspace_settings"
+        | "workspace_capabilities"
         | "session_settings"
         | "approval_respond"
         | "session_open"

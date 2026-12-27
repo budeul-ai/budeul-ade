@@ -111,7 +111,10 @@ fn start() -> Result<()> {
         {
             let mut approval = None;
             let interface = match extra {
-                [] => server::Interface::Headless,
+                [] => server::Interface::Headless(None),
+                [flag, path] if cmd == "serve" && flag == "--settings-token-out" => {
+                    server::Interface::Headless(Some(Path::new(path)))
+                }
                 [flag] if cmd == "serve" && flag == "--desktop-pipe" => server::Interface::Desktop,
                 [pipe, flag, expected]
                     if cmd == "serve"

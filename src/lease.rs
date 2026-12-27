@@ -144,3 +144,29 @@ pub fn command(args: &[OsString]) -> Result<()> {
     );
     Ok(())
 }
+
+/// An optional listener-local capability for configuring public model/profile
+/// choices. The file does not contain a worker or reviewer bearer.
+pub struct SettingsKey {
+    grant: crate::config::Grant,
+    hash: String,
+}
+impl SettingsKey {
+    pub fn issue(cfg: &Config, path: &Path) -> Result<Self> {
+        let mut grant = cfg.lease()?.operator_grant();
+        grant.role = crate::config::Role::Settings;
+        let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let target = destination(cfg, path, true)?;
+        create(&target, format!("{token}\n").as_bytes())?;
+        Ok(Self {
+            grant,
+            hash: digest(&token),
+        })
+    }
+    pub fn authenticate(&self, bearer: &str, lease: &Lease) -> Option<crate::config::Grant> {
+        use subtle::ConstantTimeEq;
+        (lease.permits(&self.grant)
+            && bool::from(digest(bearer).as_bytes().ct_eq(self.hash.as_bytes())))
+        .then(|| self.grant.clone())
+    }
+}

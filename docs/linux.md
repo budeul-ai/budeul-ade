@@ -230,3 +230,25 @@ Keep secrets out of extension definitions, even static server arguments.
 The configuration is limited to 32 KiB. A turn uses temporary private
 `inputs-*.json` files in the state directory. The supervisor unlinks them
 after the CLI exits. Include orphaned files in cleanup after a crash.
+
+## Settings client
+
+To manage a running headless workspace, start a listener with a fresh file
+in a private operator directory outside the workspace and runner homes.
+
+```sh
+budeul-ade serve --config "$CONFIG" --settings-token-out "$PRIVATE/settings.token"
+```
+
+Configure a dedicated trusted MCP client to use the file's contents as its
+bearer. The credential permits only `workspace_settings` and
+`workspace_capabilities`. Its lifetime ends on lease handoff, revocation,
+expiry or listener exit. Remove the unused private file at shutdown. Other
+tools return `settings_only`. Never put this bearer in model context, CLI
+arguments, workspace files or tool inputs. A normal listener does not issue
+this capability. The existing private operator view can also manage preferences.
+
+Back up the state database while idle before upgrading. Version 3 adds
+workspace settings and replay tables to both prior version 2 schema shapes.
+Older daemons reject the upgraded database. Restore a matching backup if
+you need to roll back. Provider homes and conversation IDs stay in place.

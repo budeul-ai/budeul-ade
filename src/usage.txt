@@ -1,4 +1,4 @@
-budeul-ade serve --config FILE [--ui NEW_PRIVATE_DIRECTORY]
+budeul-ade serve --config FILE [--ui NEW_PRIVATE_DIRECTORY | --settings-token-out NEW_PRIVATE_FILE]
 budeul-ade check --config FILE
 budeul-ade dashboard --config FILE --out NEW_DIRECTORY [--watch] [--metadata-only]
 budeul-ade snapshot --config FILE
