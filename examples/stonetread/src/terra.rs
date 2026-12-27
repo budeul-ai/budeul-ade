@@ -62,6 +62,13 @@ pub async fn run(tools: McpToolset) -> Result<()> {
         turn, with no tool use and just the integer in the answer. Do not supply a number \
         in the second prompt. Retrieve the answer. On success close the session. Return \
         just the original integer, no formatting. Do not guess if anything fails.";
+    let goal = if env::var_os("ADE_EXECUTION_TRIAL").is_some() {
+        format!(
+            "{goal} In session_open pass profile=development. In turn_start for fix set options.effort=low. A separate trusted reviewer handles approvals. Keep polling while phase is waiting_for_approval. For recall set options.permission_mode=plan and options.effort=low. Use no other overrides."
+        )
+    } else {
+        goal.to_owned()
+    };
     let request = RunRequest::new(ThreadId::generate(), "controller")
         .message(Message::user(goal).author("user:demo"));
     let result = runtime.run(request).await?.wait().await?;

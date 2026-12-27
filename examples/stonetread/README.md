@@ -55,3 +55,28 @@ scripts/test-stonetread-switch.sh "$HOME/ade-private/model.json" terra
 The test starts two disposable assignments through the same native connection manager used by the Tauri app. It supplies only workspace A's MCP endpoint and credential to a StoneTread agent. The controller delegates an edit of a synthetic retry policy to Claude Code. Once the turn is running the test switches to B and verifies that A still reports that specific turn as running. The controller continues with the same endpoint and asks the coding agent to recall the original timeout. The test checks the resulting file, marker, patch, recall, closure and isolation of B. It exercises the native switch without driving the graphical file picker.
 
 The Claude planner uses a minimal StoneTread `ModelProvider` for this example. Each decision comes from a separate tool-free Sonnet CLI invocation in an empty directory with no persisted conversation. The model receives tool schemas and the synthetic transcript. StoneTread validates and dispatches tool calls through its MCP toolset. The planner CLI receives no MCP token. The coding CLI has its own ADE session home and the configured editing permissions. Use these tests only with their disposable data.
+
+## Test a separate reviewer
+
+This opt-in example uses two StoneTread runtimes, an empty disposable workspace
+and real Claude Code. The Claude planner and Terra variants both consume model
+quota. Run only against test credentials approved for the trial.
+
+```sh
+python3 examples/stonetread/review_trial.py --planner claude-planner --model-env "$HOME/ade-private/model.json"
+python3 examples/stonetread/review_trial.py --planner terra --model-env "$HOME/ade-private/model.json"
+```
+
+The planner starts the development profile in a workspace that requires
+approval for edits. Its MCP client cannot make decisions. The second runtime
+uses a separate bearer and a scripted reviewer. Its only preauthorization is
+up to three Edit requests for the disposable retry.json on the fix turn.
+This is a test policy, not an assessment of the proposed contents. Never
+deploy this preauthorization on a real checkout. A production reviewer must
+apply the host's policy and obtain any required user decision.
+
+The trial checks the stored settings, the exact approval targets and the
+resulting file. It verifies the original value through a second, plan-mode
+turn, checks the patch hash and closes the session. The controller and
+reviewer run under the same local OS account. Credentials are separated at
+the MCP client level. Use separate OS principals for mutually untrusted hosts.

@@ -177,7 +177,11 @@ impl Inputs {
                     description,
                     prompt,
                 } => {
-                    let data = json!({(name):{"description":description,"prompt":prompt,"tools":["Read","Glob","Grep","Edit","Write"]}});
+                    let mut tools = vec!["Read", "Glob", "Grep", "Edit", "Write"];
+                    let servers = options.mcp_tools(cfg)?;
+                    tools.extend(servers.iter().map(String::as_str));
+                    let data =
+                        json!({(name):{"description":description,"prompt":prompt,"tools":tools}});
                     cmd.arg("--agents")
                         .arg(self.write(cfg, &data.to_string())?)
                         .args(["--agent", name]);
@@ -195,6 +199,9 @@ impl Inputs {
             }
         }
         if !servers.is_empty() {
+            // Tool search is outside the fixed built-in tool set. Supply the
+            // selected server tools eagerly, including in custom agents.
+            cmd.env("ENABLE_TOOL_SEARCH", "false");
             let data = json!({"mcpServers":servers});
             cmd.arg("--mcp-config")
                 .arg(self.write(cfg, &data.to_string())?);

@@ -131,7 +131,8 @@ def main():
             assert "SessionStart" in json.loads(body("--settings"))["hooks"]
             assert "docs" in json.loads(body("--mcp-config"))["mcpServers"]
             assert "mcp__docs__lookup" in argv
-            assert "research" in json.loads(body("--agents"))
+            assert "mcp__docs__lookup" in json.loads(body("--agents"))["research"]["tools"]
+            assert os.environ.get("ENABLE_TOOL_SEARCH") == "false"
             assert "--plugin-dir" in argv
         answer = "extensions loaded"
     if prompt == "inspect-options":

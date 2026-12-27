@@ -92,3 +92,10 @@ Manual file requests show the tool, relative target and expiry above the
 composer. Allow one operation or deny it. Open the active session to review
 a request. A background workspace can continue waiting until the deadline.
 For unattended operation see the [reviewer channel](protocol.md#one-use-approval).
+
+For an optional local integration check after `cargo build --locked`, run
+`python3 scripts/test-claude-extensions.py` on macOS with Claude Code installed.
+It runs the installed CLI in a disposable directory using a local model stub
+and loopback-only sandbox profile. It checks a custom agent, selected prompt
+blocks, plugin and settings hooks, and an actual call to a fixture MCP tool.
+It does not require provider credentials.

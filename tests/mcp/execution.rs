@@ -251,3 +251,61 @@ async fn extension_selections_never_publish_operator_inputs() {
         );
     }
 }
+
+#[tokio::test]
+async fn pending_decisions_are_scoped_to_the_live_turn_and_lease() {
+    for handoff in [true, false] {
+        let mut h = host();
+        let client = h.client(false).await;
+        let sid = open(&client, "test").await;
+        call(&client,"turn_start",json!({"session_id":sid,"request_id":"one","prompt":"write","options":{"permission_mode":"manual"}})).await;
+        let mut pending = waiting(&client, &sid).await;
+        pending["decision"] = json!("allow");
+        if handoff {
+            h.token = Uuid::new_v4().to_string();
+            h.issue(2, now() + 120);
+        } else {
+            call(
+                &client,
+                "turn_cancel",
+                json!({"session_id":sid,"turn_id":pending["turn_id"]}),
+            )
+            .await;
+        }
+        let replacement = h.client(false).await;
+        h.token.push_str(&format!(".{REVIEW}"));
+        let reviewer = h.client(false).await;
+        rejected(
+            &reviewer,
+            "approval_respond",
+            pending,
+            if handoff {
+                "approval_not_found"
+            } else {
+                "approval_inactive"
+            },
+        )
+        .await;
+        let done = finish(&replacement, &sid, "one").await;
+        assert_eq!(done["status"], if handoff { "failed" } else { "cancelled" });
+        assert!(done["approval"].is_null());
+        assert!(!h.work("review.txt").exists());
+    }
+}
+
+#[test]
+fn native_extensions_are_rejected_for_an_oauth_runner() {
+    let mut h = Host::subscription();
+    h.stop();
+    let path = h.config();
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    cfg["execution"] = json!({"isolated_extensions":true,"extensions":{"test":{"kind":"hook","event":"SessionStart","command":"example"}}});
+    private(&path, &cfg);
+    let output = Command::new(BIN)
+        .args(["check", "--config"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("isolated_launcher_required"));
+}
