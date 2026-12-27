@@ -47,6 +47,9 @@ pub struct PendingApprovals {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Review {
+    /// Recover a pending or recorded decision without fetching file contents.
+    #[serde(default)]
+    pub status_only: bool,
     pub session_id: String,
     pub turn_id: String,
     pub approval_id: String,
@@ -54,6 +57,8 @@ pub struct Review {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Decide {
+    /// Bind a one-use decision to the review returned by approval_read.
+    pub review_id: Option<String>,
     pub session_id: String,
     pub turn_id: String,
     pub approval_id: String,

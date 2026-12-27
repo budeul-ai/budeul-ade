@@ -1,5 +1,6 @@
 //! A StoneTread host. Run only against a disposable ADE assignment.
 //! The controller is scripted by default. Terra is opt-in and has a bounded scope.
+mod human;
 mod pending;
 #[cfg(feature = "claude-planner")]
 mod planner;
@@ -145,7 +146,11 @@ async fn main() -> Result<()> {
         return Err("rebuild with --features terra".into());
     }
     let port: u16 = env::var("ADE_PORT")?.parse()?;
-    let token = fs::read_to_string(env::var("ADE_TOKEN_FILE")?)?;
+    let token_file = env::var("ADE_TOKEN_FILE")?;
+    if let Some(mode @ ("--review" | "--review-status")) = env::args().nth(1).as_deref() {
+        return human::run(port, &token_file, mode == "--review-status").await;
+    }
+    let token = fs::read_to_string(token_file)?;
     if env::args().any(|arg| arg == "--review-only") {
         return review::run(port, token).await;
     }

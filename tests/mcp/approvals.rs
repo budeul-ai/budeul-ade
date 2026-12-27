@@ -111,8 +111,62 @@ async fn oversize_and_sensitive_inputs_have_no_preview_or_history_copy() {
         let view = call(&r, "approval_read", key.clone()).await;
         assert!(view["diff"].is_null());
         assert_eq!(view["preview"], "withheld");
+        key["review_id"] = view["review_id"].clone();
+        key["decision"] = json!("allow");
+        rejected(&r, "approval_respond", key.clone(), "preview_unavailable").await;
         key["decision"] = json!("deny");
         call(&r, "approval_respond", key).await;
         assert_eq!(finish(&c, &sid, "one").await["answer"], "denied");
+    }
+}
+
+#[tokio::test]
+async fn reviewer_can_recover_a_decision_after_lost_ack_without_reauthorizing() {
+    for decision in ["allow", "deny"] {
+        let mut h = trial();
+        let c = h.client(false).await;
+        let r = reviewers(&h).await;
+        let sid = open(&c, "review").await;
+        let tid = start(&c, &sid, "one", "write").await["turn_id"].clone();
+        let key = wait(&c, &sid, &tid).await;
+        let view = call(&r, "approval_read", key.clone()).await;
+        let mut query = key.clone();
+        query["status_only"] = json!(true);
+        rejected(&c, "approval_read", query.clone(), "approval_forbidden").await;
+        let pending = call(&r, "approval_read", query.clone()).await;
+        assert_eq!(pending["state"], "pending");
+        assert_eq!(pending["review_id"], view["review_id"]);
+        assert!(pending.get("diff").is_none() && pending.get("target").is_none());
+        let mut sent = key.clone();
+        sent["decision"] = json!(decision);
+        sent["review_id"] = json!("0".repeat(64));
+        rejected(&r, "approval_respond", sent.clone(), "review_mismatch").await;
+        assert!(!h.work("review.txt").exists());
+        sent["review_id"] = view["review_id"].clone();
+        call(&r, "approval_respond", sent.clone()).await;
+        finish(&c, &sid, "one").await;
+        h.start();
+        let next = reviewers(&h).await;
+        let result = call(&next, "approval_read", query.clone()).await;
+        assert_eq!(result["review_id"], view["review_id"]);
+        assert_eq!(result["state"], decision);
+        assert!(result.get("diff").is_none() && result.get("target").is_none());
+        assert_eq!(
+            call(&next, "approval_respond", sent.clone()).await["decision"],
+            decision
+        );
+        sent["decision"] = json!(if decision == "deny" { "allow" } else { "deny" });
+        rejected(&next, "approval_respond", sent, "request_conflict").await;
+        assert_eq!(h.work("review.txt").exists(), decision == "allow");
+        assert_eq!(h.launches(), 1);
+        h.token = Uuid::new_v4().to_string();
+        h.issue(2, now() + 180);
+        rejected(
+            &reviewers(&h).await,
+            "approval_read",
+            query,
+            "approval_inactive",
+        )
+        .await;
     }
 }

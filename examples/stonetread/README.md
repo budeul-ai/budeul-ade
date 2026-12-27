@@ -125,3 +125,48 @@ A final turn must recall a generated marker using the original conversation.
 With `--old` the first two listeners use a trusted v0.1.3 binary. The current
 daemon checks the old data and the host explicitly reopens the eligible
 session via `session_resume`. These tests never open an installed workspace.
+
+## Human approval over MCP
+
+Run this from a trusted host using a separate [reviewer credential](../../docs/protocol.md#one-use-approval).
+Keep the coding agent's worker token separate. A desktop picker and the private
+operator pipe are unnecessary. Start a manual edit from the worker, then run
+
+```sh
+cargo build --manifest-path examples/stonetread/Cargo.toml
+export ADE_PORT=7823
+export ADE_TOKEN_FILE="$HOME/ade-private/reviewer.token"
+examples/stonetread/target/debug/ade-stonetread --review
+```
+
+The file must be private and contain the operator-provisioned reviewer bearer.
+Optionally set `ADE_REVIEW_TURN` to pin one expected turn. The example waits up
+to five seconds for a pending request and emits an idle record if none arrives.
+It uses StoneTread's `PermissionDecision::Approval`, `Outcome::Interrupted` and
+`Runtime::answer`. A deterministic provider stages only the exact proposed
+call. The operator supplies the decision. No approval is remembered.
+
+In a terminal inspect the proposed change, then type `allow` or `deny`. The
+trusted local process owns the StoneTread reviewer identity. A multi-user host
+must authenticate the person and check ownership before passing their input.
+Do not forward a planning model's output to this prompt. Only a current,
+complete preview supports allow. Declining the StoneTread call blocks approval,
+then explicitly sends deny for that same request so the CLI can continue.
+
+With a pipe, read one JSON line with `event=approval_required`. Return a
+newline-terminated JSON object with exactly `review_id` from that line and
+`decision` equal to `allow` or `deny`. Keep the three selection IDs and
+`review_id`, excluding the diff, for recovery. EOF and wrong IDs leave the
+decision unanswered. One invocation handles one decision. To recover after
+a disconnect run `--review-status` and pass the saved IDs as a JSON line
+on stdin. If still pending, run `--review` again against the current endpoint
+and compare the review ID. The in-memory StoneTread question is reconstructed
+from ADE's durable state. A new assignment or controller needs a new review.
+
+For an offline exercise that drives both decisions, interruption, timeout,
+lost replies and listener replacement, build the daemon and run
+
+```sh
+cargo build --locked
+python3 examples/stonetread/test_human.py
+```

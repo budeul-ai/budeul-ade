@@ -63,7 +63,12 @@ impl Action {
                     }
             }
             Self::Decide(a) => {
-                valid_id(&a.session_id) && valid_id(&a.turn_id) && valid_id(&a.approval_id)
+                a.review_id
+                    .as_deref()
+                    .is_none_or(crate::evidence::valid_digest)
+                    && valid_id(&a.session_id)
+                    && valid_id(&a.turn_id)
+                    && valid_id(&a.approval_id)
             }
             Self::Followup(a) => {
                 valid_id(&a.session_id)
@@ -189,7 +194,7 @@ fn build_tools() -> Vec<Tool> {
         ),
         spec::<Decide>(
             "approval_respond",
-            "Only an authorized reviewer may allow or deny this pending tool call once. Use the original approval_id, session_id and turn_id.",
+            "Only an authorized reviewer may allow or deny this pending tool call once. Use the original approval_id, session_id, turn_id and review_id from approval_read. Never infer approval.",
         ),
         spec::<WorkspaceSettings>(
             "workspace_settings",
@@ -205,7 +210,7 @@ fn build_tools() -> Vec<Tool> {
         ),
         spec::<Review>(
             "approval_read",
-            "Reviewers only. Read the proposed file diff for a pending session_id, turn_id and approval_id. Check preview and stale before deciding.",
+            "Reviewers only. Read the proposed file diff for a pending session_id, turn_id and approval_id. Check preview and stale before deciding. With status_only=true recover a decision without reading the diff.",
         ),
     ]
 }
