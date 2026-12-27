@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 hex = "0.4"
+tempfile = "3"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 nix = { version = "0.32", features = ["signal", "process", "user", "fs"] }
 rmcp = { version = "=3.15.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
@@ -31,7 +32,6 @@ query-metrics = ["rusqlite/trace"]
 [dev-dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 rmcp = { version = "=3.15.0", default-features = false, features = ["transport-streamable-http-client-reqwest"] }
-tempfile = "3"
 
 [profile.dev]
 debug = 0

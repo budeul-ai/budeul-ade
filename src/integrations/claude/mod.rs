@@ -1,5 +1,6 @@
 //! Claude Code wire protocol, command options, session homes and provider evidence.
 //! The supervisor owns timeouts, cancellation, leases and the process group.
+pub mod catalog;
 pub mod extensions;
 mod observations;
 mod permissions;

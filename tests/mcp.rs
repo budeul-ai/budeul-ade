@@ -26,6 +26,9 @@ use tempfile::TempDir;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
+#[path = "mcp/catalog.rs"]
+mod catalog;
+
 #[path = "mcp/access.rs"]
 mod access;
 

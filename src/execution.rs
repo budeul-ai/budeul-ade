@@ -179,6 +179,7 @@ impl Config {
     pub fn catalog(&self) -> serde_json::Value {
         let p = &self.execution;
         serde_json::json!({"extensions":self.extension_catalog(),"models":p.models.keys().collect::<Vec<_>>(),"profiles":p.profiles,
+            "model_catalog":self.model_catalog,
             "defaults":self.resolve(None,&ExecutionOverrides::default()).ok(),
             "default_settings":self.preview(None,&ExecutionOverrides::default()),
             "default_read_only":self.tools==Tools::Read || p.defaults.read_only==Some(true),
@@ -202,7 +203,7 @@ impl Config {
             || !(1..=512).contains(&p.max_turns)
             || p.max_budget_usd.is_some_and(|x| !valid_budget(x))
             || p.models.iter().any(|(name, id)| {
-                !label(name)
+                !(label(name) || crate::integrations::claude::catalog::public_id(name))
                     || id.is_empty()
                     || id.len() > 200
                     || id.starts_with('-')
@@ -298,6 +299,9 @@ impl Config {
             max_budget_usd: o.max_budget_usd,
             extensions: o.extensions.unwrap_or_default(),
         };
+        if let Some(catalog) = &self.model_catalog {
+            catalog.validate(&plan)?;
+        }
         self.selected(&plan)?;
         Ok(plan)
     }

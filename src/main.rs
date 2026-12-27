@@ -44,6 +44,12 @@ fn start() -> Result<()> {
     match args.as_slice() {
         [cmd, rest @ ..] if cmd == "access" => store::access::command(rest),
         [cmd, rest @ ..] if cmd == "lease" => lease::command(rest),
+        [cmd, flag, path] if cmd == "models" && flag == "--config" => {
+            let cfg = std::sync::Arc::new(config::Config::load(Path::new(path))?);
+            let found = integrations::claude::catalog::Cache::default().current(&cfg, true)?;
+            println!("{}", found.catalog());
+            Ok(())
+        }
         [cmd] if cmd == "__supervise" => runner::supervise(),
         [cmd] if cmd == "--version" => {
             println!("budeul-ade {}", env!("CARGO_PKG_VERSION"));

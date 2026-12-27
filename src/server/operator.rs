@@ -40,6 +40,7 @@ pub(super) fn dispatch(ade: &Ade, grant: &Grant, bytes: &[u8]) -> Result<Option<
         "state" => {
             db.recover_if_needed(cfg)?;
             drop(db);
+            let runtime = ade.models.current(&ade.cfg, false)?;
             let reader = ade
                 .snapshots
                 .as_ref()
@@ -47,7 +48,7 @@ pub(super) fn dispatch(ade: &Ade, grant: &Grant, bytes: &[u8]) -> Result<Option<
             reader
                 .lock()
                 .map_err(|_| crate::Error::StorageUnavailable)?
-                .control_snapshot(cfg, &call.arguments)?
+                .control_snapshot(&runtime, &call.arguments)?
         }
         "withdraw" => {
             let args = &call.arguments;

@@ -78,6 +78,14 @@ Omitting `access` selects the legacy managed contract and requires a valid
 A managed workspace remains under the host's lifecycle policy. The following
 commands apply to that compatibility path.
 
+## Discover Claude Code choices
+
+Set `"model_discovery":true` on a trusted configuration and check
+`budeul-ade models --config "$CONFIG"`. [Discovery](protocol.md#claude-code-model-discovery)
+runs only the pinned executable with a bounded timeout. It can contact the
+configured account. Keep discovery disabled for wrappers that cannot handle
+control requests. Existing configurations default to static operator policy.
+
 ## Independent local MCP clients
 
 Create a local assignment first. Use a separate protected directory outside

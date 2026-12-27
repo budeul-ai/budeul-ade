@@ -129,6 +129,10 @@ pub struct Config {
     pub launcher: Option<crate::launcher::Launcher>,
     pub model_env_file: Option<PathBuf>,
     #[serde(default)]
+    pub model_discovery: bool,
+    #[serde(skip)]
+    pub model_catalog: Option<crate::integrations::claude::catalog::Catalog>,
+    #[serde(default)]
     pub tools: Tools,
     #[serde(default)]
     pub execution: crate::execution::Policy,
