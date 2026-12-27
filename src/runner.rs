@@ -5,7 +5,7 @@ mod stream;
 
 use crate::{
     Result,
-    config::{Config, Grant, SETUP_TOKEN, Tools},
+    config::{Config, Grant, SETUP_TOKEN},
     evidence::{Capture, Evidence},
     launcher::Launcher,
     store::{self, Outcome, Store},
@@ -153,18 +153,15 @@ fn home(cfg: &Config, session: &str, resume: bool) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn spawn_cli(job: &Job, session: &str, resume: Option<&str>, capture: &Capture) -> Result<Child> {
+fn spawn_cli(
+    job: &Job,
+    session: &str,
+    resume: Option<&str>,
+    capture: &Capture,
+    options: &crate::execution::Options,
+) -> Result<Child> {
     let cfg = &job.cfg;
     let home = home(cfg, session, resume.is_some())?;
-    let mut tools = vec!["Read", "Grep", "Glob"];
-    if cfg.tools == Tools::Edit {
-        tools.extend(["Edit", "Write"]);
-    }
-    let mut allowed = tools.iter().map(|v| v.to_string()).collect::<Vec<_>>();
-    if !cfg.test_commands.is_empty() {
-        tools.push("Bash");
-        allowed.extend(cfg.test_commands.iter().map(|name| format!("Bash({name})")));
-    }
     let (file, program) = job.launcher.verified(&cfg.claude_path)?;
     // Bare mode ignores setup tokens. Only the private operator file selects
     // subscription auth. All tool, session and permission controls stay fixed.
@@ -177,14 +174,6 @@ fn spawn_cli(job: &Job, session: &str, resume: Option<&str>, capture: &Capture) 
     cmd.current_dir(&cfg.workspace)
         .env_clear()
         .env("HOME", &home)
-        .env(
-            "BUDEUL_ADE_ACCESS",
-            if cfg.tools == Tools::Edit {
-                "edit"
-            } else {
-                "read"
-            },
-        )
         .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
         .env("PATH", "/usr/local/bin:/usr/bin:/bin")
         .env("LANG", "en_US.UTF-8")
@@ -200,15 +189,8 @@ fn spawn_cli(job: &Job, session: &str, resume: Option<&str>, capture: &Capture) 
             "--restricted",
             "--strict-mcp-config",
             "--disable-slash-commands",
-            "--permission-mode",
-            "dontAsk",
-            "--max-turns",
-            "24",
-        ])
-        .arg("--tools")
-        .arg(tools.join(","))
-        .arg("--allowedTools")
-        .args(allowed);
+        ]);
+    options.apply(cfg, &mut cmd)?;
     if let Some(id) = resume {
         cmd.args(["--resume", id]);
     }
@@ -234,7 +216,11 @@ fn run(
     {
         return Outcome::error("failed", "lease_changed");
     }
-    let child = match spawn_cli(job, session, resume, capture) {
+    let options = match job.cfg.resolve(None, &Default::default()) {
+        Ok(o) => o,
+        Err(e) => return Outcome::error("failed", e),
+    };
+    let child = match spawn_cli(job, session, resume, capture, &options) {
         Ok(child) => child,
         Err(code) => return Outcome::error("failed", code),
     };
@@ -244,7 +230,8 @@ fn run(
     let (send, recv) = mpsc::sync_channel(8);
     thread::spawn(move || stream::read(stdout, send));
     let submitted = thread::spawn(move || stdin.write_all(prompt.as_bytes()));
-    let deadline = Instant::now() + Duration::from_secs(job.cfg.timeout_seconds);
+    let deadline = Instant::now()
+        + Duration::from_secs(options.timeout_seconds.unwrap_or(job.cfg.timeout_seconds));
     let mut next_check = Instant::now();
     let mut output = stream::Transcript::new(resume);
     let mut eof = false;
