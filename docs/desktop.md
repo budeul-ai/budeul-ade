@@ -16,7 +16,7 @@ Recent workspaces appear first. Select one to return to its last explicitly sele
 
 | Option | What happens |
 | --- | --- |
-| 프로젝트 폴더 열기 | Pick a trusted folder, choose read-only or edit access and select a private model environment JSON. The app creates an eight-hour local assignment and enables explicit follow-ups. |
+| 프로젝트 폴더 열기 | Pick a trusted folder, choose read-only or edit access and select a private model environment JSON. The app creates a persistent local workspace and enables explicit follow-ups. |
 | 로컬 설정 열기 | Pick an existing private `config.json`. This starts the bundled daemon with the selected workspace, launcher, permissions and lease. Inspect the file before accepting. Use this path for a specific evidence allowlist, check policy or launcher. |
 | 실행 중인 ADE 연결 | Pick the owner-only `open.html` from an existing local `serve --ui` instance. The native bridge reads its loopback address and UI capability. The file is never rendered. The external listener keeps its original lifetime. |
 
@@ -24,7 +24,7 @@ Only use trusted projects and operator-controlled configurations. Selecting a co
 
 The app stores local bookmarks in a private `workspaces.json` under `~/Library/Application Support/ai.budeul.ade/`. It imports the v0.1.1 `connection.json` once. Each bookmark records a file reference and fingerprint, a label, the last known read or edit access, and a selection scoped to the verified assignment and operator. Prompts, answers and connection tickets stay out of this file. An older daemon without operator identity support can connect without restoring a saved selection.
 
-Folder-created assignments live under `assignments/<id>/` in that directory. The folder picker reuses a known working tree. Reopen the original configuration if the workspace has no bookmark. The generated `client.token` is for authorized native MCP clients. Use the local MCP address displayed by **⌘O** and the [lease commands](linux.md#lease-commands) to manage its lifetime. A handoff fences the original connection. Restart the local listener or select a new valid console file to reconnect.
+Folder-created assignments live under `assignments/<id>/` in that directory. New folders use persistent local ownership, with no lease file, timer or auto-issued network credential. The folder picker reuses a known working tree. Reopen the original configuration if the workspace has no bookmark. Use the address displayed by **⌘O** and [issue individual credentials](linux.md#independent-local-mcp-clients) for external MCP clients. Old configurations with a lease retain their original [lease commands](linux.md#lease-commands) and expiry. The app never renews or converts those grants. A handoff fences the original connection. Restart the local listener or select a new valid console file to reconnect.
 
 ## Confirm access
 
@@ -34,7 +34,13 @@ On the first use of a v0.1.1 local bookmark, confirm the executable once. Unchan
 
 ## Reconnect
 
-The foreground view retries status reads after a temporary interruption, with increasing delays up to 15 seconds. Use **다시 연결** to retry immediately. If an app-owned listener has exited, an explicit reconnect can start it again. Check its new MCP address before reconnecting external clients.
+The foreground view retries status reads after a temporary interruption, with increasing delays up to 15 seconds. Use **다시 연결** to retry immediately. For an app-created local folder a read can restart a positively exited child.
+After sleep or a listener change the app verifies the saved configuration,
+working tree, launcher and owner identity again. It updates the displayed
+MCP endpoint without replaying a mutation. Reconnect external clients to the
+new address. Imported or attached configurations keep explicit reconnect
+and approval checks. Unchanged local folders do not depend on a timer.
+The private operator connection remains available even with no MCP clients.
 
 | Change | What to do |
 | --- | --- |

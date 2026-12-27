@@ -14,7 +14,6 @@ use std::{
     io::{Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
 
@@ -120,6 +119,31 @@ impl Profile {
             },
         })
     }
+    /// Only the original private folder layout and an unchanged, reviewed
+    /// launch can be reopened by an idle poll. An attached console or a
+    /// manually selected operator config must go through explicit reconnect.
+    pub fn owned_by(&self, dir: &Path) -> bool {
+        if self.attached {
+            return false;
+        }
+        let Ok(bytes) = self.verified_bytes() else {
+            return false;
+        };
+        let Ok(data) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return false;
+        };
+        let Some(id) = data["workspace_id"].as_str() else {
+            return false;
+        };
+        let root = dir.join("assignments").join(id);
+        Uuid::parse_str(id).is_ok()
+            && data["access"] == "local"
+            && self.path == root.join("config.json")
+            && root.canonicalize().is_ok_and(|path| path == root)
+            && data["state_dir"] == json!(root.join("data"))
+            && data["runner_home"] == json!(root.join("homes"))
+    }
+
     pub fn local_tree(&self) -> Option<&str> {
         self.review.as_ref().map(|r| r.launch.tree.as_str())
     }
@@ -356,21 +380,6 @@ pub fn new_project(
     for name in ["data", "homes"] {
         ensure_dir(&root.join(name))?;
     }
-    let lease = root.join("lease.json");
-    let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    let expires = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| IO)?
-        .as_secs()
-        + 8 * 3600;
-    write(&root.join("client.token"), token.as_bytes())?;
-    write(
-        &lease,
-        json!({"workspace_id":id,"generation":1,"worker_epoch":1,
-        "expires_at":expires,"token_sha256":hash(&token)})
-        .to_string()
-        .as_bytes(),
-    )?;
     let config = root.join("config.json");
     // Never infer which source files can be exported. Evidence stays opt-in.
     let label = workspace.file_name().and_then(|s| s.to_str()).filter(|s| {
@@ -379,7 +388,7 @@ pub fn new_project(
                 .all(|c| c.is_alphanumeric() || " ._()-".contains(c))
     });
     write(&config,json!({"workspace_id":id,"generation":1,"workspace":workspace,"workspace_label":label,
-        "state_dir":root.join("data"),"runner_home":root.join("homes"),"lease_file":lease,
+        "state_dir":root.join("data"),"runner_home":root.join("homes"),"access":"local",
         "listen":"127.0.0.1:0","claude_path":launcher,"model_env_file":model,"tools":tools,"allow_followups":true,
         "execution":{"models":folder_models(),"profiles":{
         "review":{"permission_mode":"plan","effort":"high"},"explore":{"read_only":true,"effort":"low"}}}})

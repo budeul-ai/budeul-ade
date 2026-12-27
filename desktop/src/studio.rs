@@ -18,8 +18,35 @@ struct Workspace {
     instance: String,
     profile: Profile,
     identity: Option<Identity>,
-    endpoint: Option<String>,
+    endpoint: Mutex<Option<String>>,
+    restart: Option<std::path::PathBuf>,
     link: Mutex<Connection>,
+}
+
+impl Workspace {
+    fn endpoint(&self) -> Result<Option<String>> {
+        Ok(self.endpoint.lock().map_err(|_| "offline")?.clone())
+    }
+
+    /// A failed mutation remains uncertain. Only a later read can replace a
+    /// positively exited child, and only with the same private identity.
+    fn recover(&self, link: &mut Connection) -> Result<()> {
+        let Some(program) = &self.restart else {
+            return Ok(());
+        };
+        if !link.child_exited()? {
+            return Ok(());
+        }
+        self.profile.verify()?;
+        let mut next = Connection::start(program, &self.profile)?;
+        if self.identity.is_none() || next.identity()? != self.identity {
+            return Err("workspace_replaced");
+        }
+        self.profile.verify()?;
+        *self.endpoint.lock().map_err(|_| "offline")? = next.endpoint().map(str::to_owned);
+        *link = next;
+        Ok(())
+    }
 }
 
 struct View {
@@ -65,7 +92,7 @@ impl Studio {
         for item in &mut result {
             if let Some(link) = item["key"].as_str().and_then(|k| open.links.get(k)) {
                 item["instance"] = json!(link.instance);
-                item["mcp"] = json!(link.endpoint);
+                item["mcp"] = json!(link.endpoint()?);
             }
         }
         Ok(result)
@@ -113,6 +140,9 @@ impl Studio {
                     continue;
                 };
                 if workspace.profile.verify().is_err() {
+                    continue;
+                }
+                if workspace.recover(&mut link).is_err() {
                     continue;
                 }
                 let Ok(response) = link.call("approval_list", json!({})) else {
@@ -181,7 +211,7 @@ impl Studio {
         Ok(())
     }
 
-    fn workspace(&self, program: &Path, profile: Profile) -> Result<Arc<Workspace>> {
+    fn workspace(&self, dir: &Path, program: &Path, profile: Profile) -> Result<Arc<Workspace>> {
         profile.verify()?;
         let tree = profile.local_tree();
         let links: Vec<_> = self.state()?.links.values().cloned().collect();
@@ -210,9 +240,10 @@ impl Studio {
         let endpoint = link.endpoint().map(str::to_owned);
         Ok(Arc::new(Workspace {
             instance: Uuid::new_v4().to_string(),
+            restart: profile.owned_by(dir).then(|| program.to_owned()),
             profile,
             identity,
-            endpoint,
+            endpoint: Mutex::new(endpoint),
             link: Mutex::new(link),
         }))
     }
@@ -237,7 +268,7 @@ impl Studio {
         let _change = self.changing.try_lock().map_err(|_| "connection_busy")?;
         let saved = Registry::load(dir)?;
         let profile = choose(&saved)?;
-        let workspace = self.workspace(program, profile)?;
+        let workspace = self.workspace(dir, program, profile)?;
         // The operator identity call returns no session data. Require a new
         // decision before reading anything from an unexpected scope.
         if let Err(reason) = saved.verify_scope(&workspace.profile, workspace.identity.as_ref()) {
@@ -288,7 +319,7 @@ impl Studio {
         Ok(
             json!({"id":id,"key":key,"instance":workspace.instance,"attached":workspace.profile.attached,
             "folder":workspace.profile.folder(),
-            "mcp":workspace.endpoint,"initial":initial,"replaced":replaced}),
+            "mcp":workspace.endpoint()?,"initial":initial,"replaced":replaced}),
         )
     }
 
@@ -299,9 +330,15 @@ impl Studio {
         self.state()?.active(id)?;
         // A changed file is never followed by polling, a queued mutation or a retry.
         workspace.profile.verify()?;
-        let result = link.call(name, args);
+        if name == "state" {
+            workspace.recover(&mut link)?;
+        }
+        let mut result = link.call(name, args)?;
         self.state()?.active(id)?;
-        result
+        if name == "state" && workspace.restart.is_some() && result.is_object() {
+            result["mcp"] = json!(workspace.endpoint()?);
+        }
+        Ok(result)
     }
 
     pub fn disconnect(&self, dir: &Path, key: &str, instance: &str) -> Result<()> {

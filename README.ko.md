@@ -16,6 +16,8 @@ budeul ADE는 에이전트가 준비된 작업 공간에서 Claude Code를 제�
 
 ## macOS 데스크톱 앱과 Linux 헤드리스 실행
 
+앱에서 새로 만든 폴더에는 작업 공간 만료 시각이나 공유 MCP 토큰이 없습니다. 절전 복귀 후 리스너가 종료됐으면 설정과 실행 파일을 다시 검증하고 상태 조회로 연결을 복구합니다. 기존 운영자 설정과 외부 연결은 원래 승인 정책을 유지합니다.
+
 [GitHub Releases](https://github.com/budeul-ai/budeul-ade/releases)에서 macOS용 Universal DMG 또는 Linux용 정적 실행 파일을 선택합니다. [빌드·배포 설정](docs/releases.md)과 [데스크톱 안내](docs/desktop.md)도 확인할 수 있습니다.
 
 **macOS**에서는 DMG의 `budeul ADE.app`을 응용 프로그램 폴더에 복사하고 실행합니다. 브라우저를 열지 않아도 됩니다. Claude Code는 별도로 설치합니다. ⌘O로 연결 방법을 선택합니다.
