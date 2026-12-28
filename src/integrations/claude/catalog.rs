@@ -46,6 +46,9 @@ pub struct Catalog {
     pub cli_version: Option<String>,
     pub model_efforts: BTreeMap<String, Effort>,
     pub preference_unavailable: bool,
+    /// The current list of names comes from live CLI discovery alone.
+    #[serde(skip)]
+    pub(crate) discovered_names: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<Error>,
 }

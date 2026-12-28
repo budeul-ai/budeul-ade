@@ -76,6 +76,7 @@ pub(super) fn project(cfg: &mut Config, mut catalog: Catalog, prefs: Preferences
                     .or_insert(item.resolved_model.clone());
             }
         }
+        catalog.discovered_names = !cfg.execution.models.is_empty();
         let defaults = &mut cfg.execution.defaults;
         catalog.preference_unavailable = prefs.unsupported_model;
         if defaults.model.is_none()

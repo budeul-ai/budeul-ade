@@ -11,23 +11,37 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 
-fn saved(db: &Connection) -> Result<(i64, Preferences)> {
-    let row: Option<(i64, String)> = db
+#[derive(Default)]
+struct Saved {
+    revision: i64,
+    settings: Preferences,
+    discovered: bool,
+}
+
+fn saved(db: &Connection) -> Result<Saved> {
+    let row: Option<(i64, String, bool)> = db
         .query_row(
-            "SELECT revision,body FROM workspace_settings WHERE singleton=1",
+            "SELECT w.revision,w.body,coalesce(s.discovered,0)
+             FROM workspace_settings w LEFT JOIN workspace_model_source s
+             ON s.singleton=w.singleton AND s.revision=w.revision WHERE w.singleton=1",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()
         .db()?;
-    match row {
-        Some((revision, text)) => Ok((revision, serde_json::from_str(&text).map_err(|_| STORAGE)?)),
-        None => Ok((0, Preferences::default())),
-    }
+    let Some((revision, text, discovered)) = row else {
+        return Ok(Saved::default());
+    };
+    Ok(Saved {
+        revision,
+        settings: serde_json::from_str(&text).map_err(|_| STORAGE)?,
+        discovered,
+    })
 }
+
 const BUILTINS: [&str; 3] = ["haiku", "sonnet", "opus"];
 
-fn apply<'a>(cfg: &'a Config, settings: Preferences) -> Result<Cow<'a, Config>> {
+fn apply<'a>(cfg: &'a Config, settings: Preferences, discovered: bool) -> Result<Cow<'a, Config>> {
     if settings == Preferences::default() {
         return Ok(Cow::Borrowed(cfg));
     }
@@ -47,18 +61,21 @@ fn apply<'a>(cfg: &'a Config, settings: Preferences) -> Result<Cow<'a, Config>> 
             return Err(crate::Error::InvalidProfile);
         }
     }
-    runtime.validate_policy()?;
+    runtime.validate_saved_policy(discovered)?;
     Ok(Cow::Owned(runtime))
 }
 
 pub(super) fn active<'a>(db: &Connection, cfg: &'a Config) -> Result<Cow<'a, Config>> {
     // The operator may have removed an alias from the configuration. Keep
     // history and cancellation available, but require an explicit repair.
-    Ok(apply(cfg, saved(db)?.1).unwrap_or_else(|_| {
-        let mut frozen = cfg.clone();
-        frozen.preferences_invalid = true;
-        Cow::Owned(frozen)
-    }))
+    let current = saved(db)?;
+    Ok(
+        apply(cfg, current.settings, current.discovered).unwrap_or_else(|_| {
+            let mut frozen = cfg.clone();
+            frozen.preferences_invalid = true;
+            Cow::Owned(frozen)
+        }),
+    )
 }
 
 fn summary(
@@ -104,7 +121,11 @@ pub(super) fn configure(
     grant: &Grant,
     a: WorkspaceSettings,
 ) -> Result<Value> {
-    let (revision, current) = saved(db)?;
+    let Saved {
+        revision,
+        settings: current,
+        discovered,
+    } = saved(db)?;
     let (Some(expected), Some(request), Some(settings)) =
         (a.expected_revision, a.request_id, a.settings)
     else {
@@ -113,7 +134,7 @@ pub(super) fn configure(
             revision,
             &current,
             grant,
-            apply(cfg, current.clone()),
+            apply(cfg, current.clone(), discovered),
         ));
     };
     if !grant.can_manage() {
@@ -154,10 +175,15 @@ pub(super) fn configure(
     {
         return Err(crate::Error::WorkspaceBusy);
     }
-    let applied = apply(cfg, settings.clone())?;
+    let applied = apply(cfg, settings.clone(), false)?;
     validate_submitted_choices(cfg, &applied, &settings)?;
     let result = summary(cfg, revision + 1, &settings, grant, Ok(applied));
     db.execute("INSERT INTO workspace_settings VALUES(1,?1,?2) ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,body=excluded.body",params![revision+1,body]).db()?;
+    db.execute(
+        "INSERT OR REPLACE INTO workspace_model_source VALUES(1,?1,?2)",
+        params![revision + 1, cfg.discovers_names()],
+    )
+    .db()?;
     db.execute(
         "INSERT INTO workspace_updates VALUES(?1,?2,?3)",
         params![request, hash, result.to_string()],

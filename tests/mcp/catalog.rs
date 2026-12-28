@@ -485,3 +485,115 @@ async fn inherited_auto_is_checked_at_selection_and_when_saving_new_settings() {
         1
     );
 }
+
+#[tokio::test]
+async fn a_missing_discovered_model_rejects_only_its_own_selection() {
+    let (h, manager, worker) = local_catalog(json!({})).await;
+    let selection = json!({"profiles":{"old":{"model":"sonnet"},"available":{"model":"future"}}});
+    let save = json!({"expected_revision":0,"request_id":"setup","settings":selection});
+    call(&manager, "workspace_settings", save).await;
+    fs::write(h.root.path().join("data/omit-sonnet"), "").unwrap();
+    let refreshed = call(
+        &manager,
+        "workspace_capabilities",
+        json!({"refresh_models":true}),
+    )
+    .await;
+    let names = refreshed["execution"]["models"].as_array().unwrap();
+    assert!(names.iter().any(|name| name == "future"));
+    assert!(!names.iter().any(|name| name == "sonnet"));
+    let sid = open(&worker, "stable").await;
+    let mut turn =
+        json!({"session_id":sid,"request_id":"r","prompt":"inspect-options","profile":"old"});
+    rejected(&worker, "turn_start", turn.clone(), "model_unavailable").await;
+    assert!(!h.work("launches").exists());
+    turn["profile"] = json!("available");
+    call(&worker, "turn_start", turn).await;
+    let done = finish(&worker, &sid, "r").await;
+    let args: Value = serde_json::from_str(done["answer"].as_str().unwrap()).unwrap();
+    assert_eq!(args[0], "future");
+    let invalid = json!({"expected_revision":1,"request_id":"again","settings":selection});
+    rejected(&manager, "workspace_settings", invalid, "model_unavailable").await;
+}
+
+#[tokio::test]
+async fn removing_an_operator_alias_requires_repair_even_after_enabling_discovery() {
+    for switch in [false, true] {
+        let (mut h, manager, worker) =
+            local_catalog(json!({"models":{"old":"sonnet","available":"future"}})).await;
+        let saved = json!({"expected_revision":0,"request_id":"settings",
+            "settings":{"profiles":{"old":{"model":"old"}}}});
+        call(&manager, "workspace_settings", saved).await;
+        drop((manager, worker));
+        h.stop();
+        let mut cfg: Value = serde_json::from_slice(&fs::read(h.config()).unwrap()).unwrap();
+        let models = cfg["execution"]["models"].as_object_mut().unwrap();
+        models.remove("old");
+        if switch {
+            models.clear();
+        }
+        private(&h.config(), &cfg);
+        h.start();
+        let next = h
+            .client_with_token(false, access::issue(&h, "next", "worker", None))
+            .await;
+        let available = if switch { "future" } else { "available" };
+        rejected(
+            &next,
+            "session_open",
+            json!({"request_id":"blocked","options":{"model":available}}),
+            "workspace_settings_invalid",
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn a_disappeared_name_requires_matching_saved_discovery_metadata_after_restart() {
+    for change in [
+        None,
+        Some("DROP TABLE workspace_model_source"),
+        Some("UPDATE workspace_model_source SET revision=0"),
+    ] {
+        let (mut h, manager, worker) = local_catalog(json!({})).await;
+        let save = json!({"expected_revision":0,"request_id":"save",
+            "settings":{"profiles":{"old":{"model":"sonnet"}}}});
+        call(&manager, "workspace_settings", save).await;
+        drop((manager, worker));
+        h.stop();
+        if let Some(sql) = change {
+            let db =
+                rusqlite::Connection::open(h.root.path().join("data/sessions.sqlite3")).unwrap();
+            db.execute_batch(sql).unwrap();
+        }
+        fs::write(h.root.path().join("data/omit-sonnet"), "").unwrap();
+        h.start();
+        let worker = h
+            .client_with_token(true, access::issue(&h, "next", "worker", None))
+            .await;
+        let choose = json!({"request_id":"new","options":{"model":"future"}});
+        if change.is_none() {
+            assert_eq!(
+                call(&worker, "session_open", choose).await["status"],
+                "open"
+            );
+        } else {
+            rejected(
+                &worker,
+                "session_open",
+                choose,
+                "workspace_settings_invalid",
+            )
+            .await;
+            let editor = h
+                .client_with_token(false, access::issue(&h, "repair", "settings", None))
+                .await;
+            let reset = json!({"expected_revision":1,"request_id":"reset","settings":{}});
+            assert_eq!(
+                call(&editor, "workspace_settings", reset).await["revision"],
+                2
+            );
+            open(&worker, "repaired").await;
+        }
+    }
+}

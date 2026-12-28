@@ -541,6 +541,17 @@ cannot disable a previously usable operator profile. The workspace still
 enforces the operator's limits, model allowlist and permission policy on
 every load.
 
+If a local profile was saved from CLI discovery and a later list still
+offers other models, a missing model affects only the profiles naming it.
+Selecting that model returns `model_unavailable`. A new settings update
+must use currently listed names. Explicit operator lists, missing defaults
+and a completely unavailable list keep the stricter settings checks.
+
+The additive `workspace_model_source` table records the source of the active
+settings revision. Older revisions have no record and keep the stricter
+checks until the operator saves settings again. Switching from an explicit
+list to discovery does not retroactively change the recorded source.
+
 A retry with the same request ID and body returns the recorded result. Conflicts
 return `request_conflict`, stale revisions return `settings_changed`, and
 oversized saved preferences (over 16 KiB) return `settings_too_large`.
