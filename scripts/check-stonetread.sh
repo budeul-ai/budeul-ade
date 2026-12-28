@@ -11,6 +11,16 @@ manifest=examples/stonetread/Cargo.toml
 cargo fmt --manifest-path "$manifest" -- --check
 cargo clippy --manifest-path "$manifest" --all-targets --features claude-planner -- -D warnings
 cargo test --manifest-path "$manifest" --features claude-planner -- --include-ignored
+# Exercise the actual release binaries without a CLI, endpoint or credentials.
+cargo test --manifest-path "$manifest" --release --all-features --test provider_isolation
+cargo build --manifest-path "$manifest" --release --all-features --example ade-stonetread-dev
+planner=examples/stonetread/target/release/examples/ade-stonetread-dev
+for flag in --repository --claude-planner; do
+  if message=$(env -i "$planner" "$flag" 2>&1) || [[ "$message" != *"requires a development build"* ]]; then
+    echo "The optimized example must reject $flag before looking up a workspace" >&2
+    exit 1
+  fi
+done
 cargo build --manifest-path "$manifest" --bin ade-stonetread
 python3 examples/stonetread/test_human.py
 python3 examples/stonetread/test_watch.py

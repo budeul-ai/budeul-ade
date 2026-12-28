@@ -614,7 +614,10 @@ The independent CI job checks out StoneTread 0.3.12 at `7585bac` and runs
 `scripts/check-stonetread.sh`. It uses temporary files, a fixture CLI and
 real protocol transports for interrupts, rejections, timeouts, listener
 replacement, event subscriptions and history projection. The main daemon
-still builds from its own Cargo manifest.
+still builds from its own Cargo manifest. CI also checks an all-features
+release build. The regular host refuses the two CLI planner modes and the
+optimized example exits before reading endpoint settings. Keep the Claude
+CLI adapter and provider in `dev/` only.
 
 For a paid live trial, build the example with the `claude-planner` feature
 and supply a protected Claude Code setup file. Both commands use a fresh
