@@ -123,6 +123,16 @@ budeul-ade dashboard --config "$HOME/ade-demo/config.json" --out "$HOME/ade-view
 
 같은 상위 디렉터리에 `stonetread` 저장소가 있고 Rust 1.100 이상이 설치돼 있다면 `python3 examples/stonetread/run.py`를 실행합니다. StoneTread 에이전트가 실제 MCP로 세션을 열고 두 번의 지시와 재요청을 보낸 뒤 대화가 이어졌는지 확인합니다. 기본 실행은 오프라인입니다. [실제 Claude Code 사용 예시](examples/stonetread/README.md)도 제공합니다.
 
+긴 작업에서는 `"worker_features":["events"]`를 켜고
+[StoneTread 상태 알림](examples/stonetread/README.md#observe-a-long-running-request)을 사용합니다.
+호스트가 `ade://workspace/turn-status`를 구독한 뒤 원래 요청의 상태를 확인합니다.
+진행 로그만 늘어날 때는 모델을 다시 호출하지 않습니다.
+[비교 예제](examples/stonetread/README.md#compare-model-calls-and-elapsed-time)로 같은 작업을 두 방식으로 관찰해 모델 호출 수와 경과 시간을 잴 수 있습니다.
+
+[다중 VM 예제](examples/stonetread/multi-vm.md)는 첫 VM에서 Claude Code의 편집을 승인하고,
+승인한 패치와 후보 커밋의 전체 트리가 일치하는지 확인한 뒤 별도 Linux VM에서 빌드하고 검사합니다.
+마지막으로 새 읽기 전용 세션에서 PR을 검토합니다.
+
 ### GPT-6.1 Terra를 제어 모델로 사용하기
 
 StoneTread의 OpenAI Responses 연동을 사용합니다. 아래 첫 번째 명령은 로컬 모의 응답으로 도구 호출 경로를 검사합니다. 두 번째는 실제 OpenAI와 Claude Code를 사용해 별도 임시 작업 폴더에서 파일 수정과 대화 기억을 확인합니다. 실제 모델 실행에는 사용 가능한 크레딧이 있는 `OPENAI_API_KEY`와 Claude 전용 인증 파일이 필요합니다.

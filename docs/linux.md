@@ -273,6 +273,11 @@ The listener probes `/usr/bin/bwrap`, user namespaces and the image shell on sta
 
 Exit zero indicates success. Codes 1–125 indicate test failure. Reserve 126–255 for runner errors or signal termination. Keep combined output within 24 KiB. Excessive output stops the check. Unsafe text, invalid UTF-8 or excessive serialized evidence withholds the log. Use local export to inspect `tests.jsonl`. The test target and logs remain untrusted observations. Run `scripts/test-linux-checks.sh` on an unprivileged Linux host with Bubblewrap to exercise an offline failure, edit, success, cancellation and timeout.
 
+The [two-VM example](../examples/stonetread/multi-vm.md) keeps the
+development workspace separate from a clean offline build. It compares the
+source archive, approved file snapshot and named check receipt, then sends
+the PR to a fresh read-only session.
+
 ## Optional conversation settings
 
 - `allow_followups` defaults to false. When enabled, the next prompt and authorization fingerprint are temporarily stored in an owner-only `pending-*.json` file in the state directory. The supervisor removes it at resolution. Include orphaned files in private-state cleanup after crashes. See [delivery states](protocol.md#target-a-running-turn).

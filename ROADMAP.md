@@ -37,7 +37,7 @@ operator configuration](docs/protocol.md#optional-tools-and-migration).
 | `approval_respond` | Allow or deny a pending edit with separate reviewer authority. |
 | `session_open` | Open a conversation or recover its ID after a lost response. |
 | `turn_start` | Queue one instruction and recognize retries by request ID. |
-| `turn_read` | Poll or wait for progress and page through results within a byte limit. |
+| `turn_read` | Read a turn after a [status notification](docs/protocol.md#follow-one-long-running-turn) or bounded wait. Page through the result. |
 | `turn_followup` | Queue a next turn, check delivery or withdraw a pending instruction. |
 | `workspace_files`, `workspace_read` | List and read approved text at a pinned digest while idle. |
 | `exec_command` | Run an isolated noninteractive command on a read-only Linux working tree. |

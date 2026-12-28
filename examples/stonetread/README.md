@@ -229,6 +229,34 @@ The JSON report counts StoneTread `model_calls`, `elapsed_ms` and
 notifications, watchdog probes and any fallback. The trace omits the
 credential and prompt. The provider can make additional internal requests.
 
+### Compare model calls and elapsed time
+
+This opt-in benchmark runs **two real planners** on a single read-only
+coding turn. Only the original controller submits work. Both observers
+use the same assignment, session, request, goal and model. Open a second
+terminal with the same `ADE_PORT`, `ADE_TOKEN_FILE` and `ADE_LIVE_CLAUDE`.
+Wait for the first controller to log `recover` and confirm the request is
+running. Run the following while it is active.
+
+```sh
+umask 077
+jq -Rse '[split("\n")[] | fromjson? | .recover? // empty] | last // empty' \
+  review-trace.log > observe.json &&
+  python3 examples/stonetread/compare_observation.py observe.json comparison
+```
+
+Use a new output directory. The [comparison](compare_observation.py)
+starts both processes together, forces one transport per process and
+rejects fallback, failed reports, different evidence or a turn that was
+already complete. Keep the individual logs for investigation. The summary
+counts planner calls including the final report, status requests including
+probes, time to the first confirmed terminal status (`terminal_ms`), and
+wall time through process exit. It reports token counters when
+the CLI returns them for every decision. The model and status durations
+are components of wall time. Compare multiple long turns. A shared coding
+turn can dominate wall time even when the host makes far fewer calls.
+The VM's internal provider traffic is outside these counters.
+
 ### Recover and verify
 
 Keep a separate private trace for each run. Immediately before authorizing
@@ -294,6 +322,11 @@ digest, or the separately pinned digest in independent mode. The operator
 still needs to review change scope and decide whether to apply the patch.
 
 ### Check the same snapshot on multiple VMs
+
+For the full workflow, follow the [two-VM change and review example](multi-vm.md).
+It uses a development VM, an independent verifier and a fresh review session.
+The following variant starts with an existing snapshot and uses multiple
+check VMs.
 
 The [batch example](verify_workspaces.py) runs the live verification mode on
 independent loopback forwards. Each workspace needs a worker credential,
