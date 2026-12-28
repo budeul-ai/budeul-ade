@@ -155,6 +155,25 @@ tombstone. To replace an expired or revoked identity, issue a new name.
 A time limit on a client does not expire the workspace. For assignment-wide
 deadlines and host-controlled termination, use managed operation.
 
+## Connect a host to a VM
+
+Run `budeul-ade serve --config "$CONFIG"` inside the VM. Keep the listener
+on loopback. Use its actual port in the forward. For example, with verified
+SSH host keys and an ADE listener on port 17823 in each VM, run each command
+in a separate host terminal.
+
+```sh
+ssh -NT -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -L 127.0.0.1:17823:127.0.0.1:17823 developer-vm
+ssh -NT -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -L 127.0.0.1:17824:127.0.0.1:17823 verifier-vm
+```
+
+Use the local `/mcp` endpoint for each connection. Deliver the corresponding
+worker file to a separate private host directory through a trusted operator
+channel. Keep the reviewer identity separate. Bind each route to the
+`assignment_id` from the operator's workspace record. Recheck it after a
+reconnect and recover the original turn by request ID. Replacing a tunnel
+does not require signing Claude Code in again.
+
 ## Lease commands
 
 Only the local operator can update a lease. Use an absolute lease path under a trusted parent. Do not mix the commands with writers that ignore the lock in the assignment state directory.
