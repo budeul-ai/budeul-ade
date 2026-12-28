@@ -224,6 +224,25 @@ mod tests {
     }
 
     #[test]
+    fn a_standard_personal_pin_cannot_silently_select_a_long_resolution() {
+        let mut cfg = config(json!({}));
+        let mut ambiguous = row("opus", &[Effort::High], true);
+        ambiguous.resolved_model.push_str("[1m]");
+        let prefs = Preferences {
+            model: Some("claude-opus-5-6".into()),
+            ..Default::default()
+        };
+        project(&mut cfg, listed(vec![ambiguous]), prefs);
+        assert!(cfg.model_catalog.as_ref().unwrap().preference_unavailable);
+        assert!(matches!(
+            resolve(&cfg, json!({})),
+            Err(Error::ModelUnavailable)
+        ));
+        // A deliberate selector choice remains available to the caller.
+        resolve(&cfg, json!({"model":"opus"})).unwrap();
+    }
+
+    #[test]
     fn personal_pin_never_borrows_the_long_context_row() {
         let mut cfg = config(json!({}));
         let rows = vec![

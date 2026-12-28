@@ -324,9 +324,11 @@ ID can also match a family selector that resolves to that version. A
 supply limits for a long-context selection. The `default` entry alone
 never supplies an alias. Matching rows follow CLI order, then public name.
 
-Each matching alias inherits the CLI's Effort and Auto limits. This can
-reject a previously accepted setting for a pinned version or second alias
-when the CLI reports it as unsupported. Unlisted routes remain configured
+Each matching alias inherits the CLI's Effort and Auto limits. ADE checks
+the final selection after applying defaults, profile, session and turn
+settings. For example, a pinned alias that supports only low and medium
+Effort rejects an inherited high Effort unless the caller chooses a supported
+level. A profile that selects unsupported Auto mode also fails at selection. Unlisted routes remain configured
 and keep the existing behavior for unknown limits. Execution still uses
 the operator's original route.
 
@@ -347,8 +349,9 @@ the server projects allowed Model, Effort and Permission mode values.
 Pick the exact public key, including a listed `[1m]` suffix. A matching
 full model ID in user settings remains pinned. When the selected variant
 is missing, `model_catalog.preference_unavailable` is true and an implicit
-start returns `model_unavailable`. Select an offered Model explicitly.
-The CLI listing does not prove quota or available context length.
+start returns `model_unavailable`. This includes a standard full-ID pin
+whose only family selector resolves to a `[1m]` ID. Select an offered
+Model explicitly. The CLI listing does not prove quota or available context length.
 
 `model_catalog.model_efforts` maps public choices to supported preferences.
 ADE first applies explicit operator, workspace, profile, session and turn
@@ -527,6 +530,16 @@ not shadow operator profiles. The existing permission, extension and limit
 checks apply. Mutations require an idle, non-quarantined workspace. A successful
 update affects future turns, including in existing sessions. A missing profile
 must be reset using `session_settings` before continuing.
+
+A newly supplied default or profile is checked against the current model
+listing. A later discovery refresh can make an existing choice unsupported.
+Use `workspace_capabilities` with `preview` to check an effective selection.
+An unsupported Effort or Auto mode on an unused profile does not block
+other valid selections. If a personal preference becomes unavailable, select
+an offered model explicitly or use a profile that names one. New defaults
+cannot disable a previously usable operator profile. The workspace still
+enforces the operator's limits, model allowlist and permission policy on
+every load.
 
 A retry with the same request ID and body returns the recorded result. Conflicts
 return `request_conflict`, stale revisions return `settings_changed`, and

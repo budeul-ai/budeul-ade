@@ -222,12 +222,14 @@ impl Config {
             return Err(crate::Error::InvalidExecutionPolicy);
         }
         self.validate_extensions()?;
-        self.resolve_policy(None, &ExecutionOverrides::default(), false)?;
+        // A refreshed catalog can make one choice unavailable. Keep the
+        // operator's constraints on every profile, including unused ones.
+        self.resolve_with_catalog(None, &ExecutionOverrides::default(), None)?;
         for key in p.profiles.keys() {
             if !label(key) {
                 return Err(crate::Error::InvalidProfile);
             }
-            self.resolve_policy(Some(key), &ExecutionOverrides::default(), false)?;
+            self.resolve_with_catalog(Some(key), &ExecutionOverrides::default(), None)?;
         }
         Ok(())
     }
@@ -251,17 +253,14 @@ impl Config {
         profile: Option<&str>,
         requested: &ExecutionOverrides,
     ) -> Result<ResolvedExecution> {
-        self.resolve_policy(profile, requested, true)
+        self.resolve_with_catalog(profile, requested, self.model_catalog.as_ref())
     }
 
-    /// A refreshed CLI may stop offering an Effort or Auto for one model. Its
-    /// `capabilities` limit the choice being resolved, but never invalidate
-    /// the policy itself because of a profile that nobody selected.
-    fn resolve_policy(
+    fn resolve_with_catalog(
         &self,
         profile: Option<&str>,
         requested: &ExecutionOverrides,
-        capabilities: bool,
+        catalog: Option<&crate::integrations::claude::catalog::Catalog>,
     ) -> Result<ResolvedExecution> {
         let p = &self.execution;
         if self.preferences_invalid {
@@ -276,7 +275,7 @@ impl Config {
             );
         }
         let mut o = base.overlay(requested);
-        if let Some(catalog) = &self.model_catalog {
+        if let Some(catalog) = catalog {
             if catalog.preference_unavailable && o.model.is_none() {
                 return Err(crate::Error::ModelUnavailable);
             }
@@ -329,7 +328,7 @@ impl Config {
             max_budget_usd: o.max_budget_usd,
             extensions: o.extensions.unwrap_or_default(),
         };
-        if capabilities && let Some(catalog) = &self.model_catalog {
+        if let Some(catalog) = catalog {
             catalog.validate(&plan)?;
         }
         self.selected(&plan)?;

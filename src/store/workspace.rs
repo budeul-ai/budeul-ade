@@ -76,18 +76,24 @@ fn summary(
         "effective":validation.as_ref().ok().map(|v|v.catalog()),"unavailable":validation.err()})
 }
 
-/// Loading enforces the operator policy only. An update must also run on the
-/// current CLI: its own defaults and profiles, and every operator profile that
-/// works without it. One that is already unavailable does not block the update.
-fn supported(cfg: &Config, applied: &Config, settings: &Preferences) -> Result<()> {
-    let none = ExecutionOverrides::default();
-    if settings.defaults != none {
-        applied.resolve(None, &none)?;
-    }
-    for name in applied.execution.profiles.keys() {
-        if settings.profiles.contains_key(name) || cfg.resolve(Some(name), &none).is_ok() {
-            applied.resolve(Some(name), &none)?;
+/// Validate the submitted selections. New defaults also affect operator
+/// profiles that inherit them. Preserve every currently usable profile.
+fn validate_submitted_choices(
+    cfg: &Config,
+    applied: &Config,
+    settings: &Preferences,
+) -> Result<()> {
+    let inherit = ExecutionOverrides::default();
+    if settings.defaults != inherit {
+        applied.resolve(None, &inherit)?;
+        for name in cfg.execution.profiles.keys() {
+            if cfg.resolve(Some(name), &inherit).is_ok() {
+                applied.resolve(Some(name), &inherit)?;
+            }
         }
+    }
+    for name in settings.profiles.keys() {
+        applied.resolve(Some(name), &inherit)?;
     }
     Ok(())
 }
@@ -149,7 +155,7 @@ pub(super) fn configure(
         return Err(crate::Error::WorkspaceBusy);
     }
     let applied = apply(cfg, settings.clone())?;
-    supported(cfg, &applied, &settings)?;
+    validate_submitted_choices(cfg, &applied, &settings)?;
     let result = summary(cfg, revision + 1, &settings, grant, Ok(applied));
     db.execute("INSERT INTO workspace_settings VALUES(1,?1,?2) ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,body=excluded.body",params![revision+1,body]).db()?;
     db.execute(
