@@ -24,7 +24,9 @@ jobs:
       - name: Exercise release checks without publishing
         run: python3 scripts/test-release.py
   desktop:
-    runs-on: macos-26
+    # Keep native Apple Silicon coverage on main. PR and tag jobs run
+    # on Intel and the package check verifies both executable slices.
+    runs-on: ${{ github.ref == 'refs/heads/main' && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -32,9 +34,12 @@ jobs:
           persist-credentials: false
       - name: Test Tauri and the private daemon pipe
         run: scripts/check-desktop.sh
-      - name: Build and verify the native macOS disk image
+      - name: Build and verify the universal macOS disk image
         if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
-        run: scripts/package-macos.sh aarch64
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          scripts/package-macos.sh universal
   stonetread:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
