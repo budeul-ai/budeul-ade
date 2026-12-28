@@ -222,12 +222,12 @@ impl Config {
             return Err(crate::Error::InvalidExecutionPolicy);
         }
         self.validate_extensions()?;
-        self.resolve(None, &ExecutionOverrides::default())?;
+        self.resolve_policy(None, &ExecutionOverrides::default(), false)?;
         for key in p.profiles.keys() {
             if !label(key) {
                 return Err(crate::Error::InvalidProfile);
             }
-            self.resolve(Some(key), &ExecutionOverrides::default())?;
+            self.resolve_policy(Some(key), &ExecutionOverrides::default(), false)?;
         }
         Ok(())
     }
@@ -250,6 +250,18 @@ impl Config {
         &self,
         profile: Option<&str>,
         requested: &ExecutionOverrides,
+    ) -> Result<ResolvedExecution> {
+        self.resolve_policy(profile, requested, true)
+    }
+
+    /// A refreshed CLI may stop offering an Effort or Auto for one model. Its
+    /// `capabilities` limit the choice being resolved, but never invalidate
+    /// the policy itself because of a profile that nobody selected.
+    fn resolve_policy(
+        &self,
+        profile: Option<&str>,
+        requested: &ExecutionOverrides,
+        capabilities: bool,
     ) -> Result<ResolvedExecution> {
         let p = &self.execution;
         if self.preferences_invalid {
@@ -317,7 +329,7 @@ impl Config {
             max_budget_usd: o.max_budget_usd,
             extensions: o.extensions.unwrap_or_default(),
         };
-        if let Some(catalog) = &self.model_catalog {
+        if capabilities && let Some(catalog) = &self.model_catalog {
             catalog.validate(&plan)?;
         }
         self.selected(&plan)?;
