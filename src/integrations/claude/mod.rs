@@ -12,7 +12,7 @@ use crate::{
     config::{Config, SETUP_TOKEN, Tools},
     evidence::Capture,
     execution::{Effort, Mode, ResolvedExecution},
-    operation::{Conversation, Job, Outcome},
+    operation::{Conversation, Job, Outcome, ProcessEvent, ProcessIo},
     store::Store,
 };
 use serde_json::Value;
@@ -128,7 +128,7 @@ pub(crate) fn spawn_cli(
     conversation: &Conversation,
     capture: &mut Capture,
     options: &crate::execution::ResolvedExecution,
-) -> Result<(Child, extensions::Inputs)> {
+) -> Result<(Child, Connection)> {
     let cfg = &job.cfg;
     let resume = conversation.resume.as_deref();
     let home = home(cfg, &conversation.session, resume.is_some())?;
@@ -198,29 +198,39 @@ pub(crate) fn spawn_cli(
         .stderr(Stdio::null());
     let child = cmd.spawn().map_err(|_| crate::Error::CliUnavailable);
     drop(file);
-    Ok((child?, inputs))
+    Ok((
+        child?,
+        Connection {
+            inputs,
+            output: stream::Transcript::new(resume),
+            manual: options.permission_mode == Mode::Manual,
+        },
+    ))
 }
 
-pub struct SessionIo {
-    pub events: mpsc::Receiver<Result<Value>>,
+/// The supervisor guards the child before any I/O threads are started.
+pub(crate) struct Connection {
+    inputs: extensions::Inputs,
+    output: stream::Transcript,
+    manual: bool,
+}
+
+struct SessionIo {
+    _inputs: extensions::Inputs,
+    events: mpsc::Receiver<Result<Value>>,
     pipe: Option<mpsc::SyncSender<Value>>,
     output: stream::Transcript,
     channel: permissions::Channel,
     observations: observations::Observations,
     submitted: thread::JoinHandle<io::Result<()>>,
 }
-impl SessionIo {
-    pub fn attach(
-        child: &mut Child,
-        prompt: String,
-        resume: Option<&str>,
-        options: &ResolvedExecution,
-    ) -> Self {
+impl Connection {
+    pub(crate) fn attach(self, child: &mut Child, prompt: String) -> impl ProcessIo + use<> {
         let mut stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let (send, recv) = mpsc::sync_channel(8);
         thread::spawn(move || stream::read(stdout, send));
-        let manual = options.permission_mode == crate::execution::Mode::Manual;
+        let manual = self.manual;
         let channel = permissions::Channel::default();
         let (writer, inputs) = mpsc::sync_channel::<serde_json::Value>(16);
         let pipe = manual.then_some(writer);
@@ -238,28 +248,37 @@ impl SessionIo {
             Ok(())
         });
 
-        Self {
+        SessionIo {
+            _inputs: self.inputs,
             events: recv,
             pipe,
             submitted,
-            output: stream::Transcript::new(resume),
+            output: self.output,
             channel,
             observations: Default::default(),
         }
     }
-    pub fn flush(&mut self, job: &Job, db: &Store) -> Result<()> {
+}
+
+impl ProcessIo for SessionIo {
+    fn service(&mut self, job: &Job, db: &Store) -> Result<()> {
         if let Some(writer) = &self.pipe {
             self.channel.flush(job, db, writer)?;
         }
         Ok(())
     }
-    pub fn accept(
+    fn poll(
         &mut self,
         job: &Job,
         db: &Store,
-        frame: Value,
         capture: &mut Capture,
-    ) -> Result<Option<(&'static str, String)>> {
+        wait: std::time::Duration,
+    ) -> Result<ProcessEvent> {
+        let frame = match self.events.recv_timeout(wait) {
+            Ok(record) => record?,
+            Err(mpsc::RecvTimeoutError::Timeout) => return Ok(ProcessEvent::Idle),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(ProcessEvent::Closed),
+        };
         if let Some(writer) = &self.pipe
             && matches!(
                 frame["type"].as_str(),
@@ -268,15 +287,18 @@ impl SessionIo {
         {
             self.channel
                 .accept(job, db, &capture.filter, &frame, writer)?;
-            return Ok(None);
+            return Ok(ProcessEvent::Consumed);
         }
         if frame["type"] == "result" {
             self.pipe.take();
         }
         self.observations.observe(&job.cfg, &frame, capture);
-        self.output.accept(frame, &capture.filter)
+        Ok(match self.output.accept(frame, &capture.filter)? {
+            Some((kind, text)) => ProcessEvent::Progress(kind, text),
+            None => ProcessEvent::Consumed,
+        })
     }
-    pub fn finish(mut self, status: ExitStatus) -> Outcome {
+    fn finish(mut self, status: ExitStatus, _capture: &mut Capture) -> Outcome {
         self.pipe.take();
         if !matches!(self.submitted.join(), Ok(Ok(()))) {
             return Outcome::error("unknown", crate::Error::InputInterrupted);

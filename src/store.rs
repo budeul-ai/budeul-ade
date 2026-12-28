@@ -545,11 +545,11 @@ impl Store {
         if check_target(&tx, id)?.is_none() {
             if outcome.status == "succeeded"
                 || (outcome.error == Some(crate::Error::PermissionDenied)
-                    && outcome.claude_id.is_some())
+                    && outcome.provider_session_id.is_some())
             {
                 tx.execute(
                     "UPDATE sessions SET claude_id=?2 WHERE id=?1",
-                    params![session, outcome.claude_id],
+                    params![session, outcome.provider_session_id],
                 )
                 .db()?;
             } else {

@@ -2,9 +2,12 @@
 //! A prompt may travel on the supervisor pipe but never in public receipts.
 use crate::{
     config::{Config, Grant},
+    evidence::Capture,
     launcher::Launcher,
+    store::Store,
 };
 use serde::{Deserialize, Serialize};
+use std::{process::ExitStatus, time::Duration};
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Job {
@@ -33,7 +36,7 @@ pub struct Outcome {
     pub status: &'static str,
     pub error: Option<crate::Error>,
     pub answer: Option<String>,
-    pub claude_id: Option<String>,
+    pub provider_session_id: Option<String>,
     pub exit_code: Option<i32>,
     pub cost_usd: Option<f64>,
 }
@@ -44,7 +47,7 @@ impl Outcome {
             status: "succeeded",
             error: None,
             answer: None,
-            claude_id: None,
+            provider_session_id: None,
             exit_code: None,
             cost_usd: None,
         }
@@ -56,4 +59,31 @@ impl Outcome {
             ..Self::success()
         }
     }
+}
+
+/// One bounded observation from a supervised process. Only the adapter sees
+/// provider frames, tool inputs, permission channels or raw check output.
+pub(crate) enum ProcessEvent {
+    Idle,
+    Consumed,
+    Progress(&'static str, String),
+    Closed,
+    Failed(crate::Error),
+}
+
+/// An adapter interprets I/O. The supervisor alone owns the process group,
+/// wall-clock deadline, cancellation and terminal commit. A poll error means
+/// the outcome is uncertain. A confirmed check failure is an explicit event.
+pub(crate) trait ProcessIo {
+    fn service(&mut self, _job: &Job, _db: &Store) -> crate::Result<()> {
+        Ok(())
+    }
+    fn poll(
+        &mut self,
+        job: &Job,
+        db: &Store,
+        capture: &mut Capture,
+        wait: Duration,
+    ) -> crate::Result<ProcessEvent>;
+    fn finish(self, status: ExitStatus, capture: &mut Capture) -> Outcome;
 }

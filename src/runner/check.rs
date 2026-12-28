@@ -2,18 +2,17 @@
 //! sandbox sees neither the live workspace nor a path into the daemon's state.
 use super::{Group, Job};
 use crate::{
-    Result, checks::DISABLED, config::Config, evidence::Capture, operation::Outcome, store::Store,
+    Result,
+    checks::DISABLED,
+    config::Config,
+    evidence::Capture,
+    operation::{Outcome, ProcessEvent, ProcessIo},
+    store::Store,
 };
 
 use std::{
-    fs,
-    io::Read,
-    os::unix::process::CommandExt,
-    path::PathBuf,
-    process::Stdio,
-    sync::mpsc,
-    thread,
-    time::{Duration, Instant},
+    fs, io::Read, os::unix::process::CommandExt, path::PathBuf, process::Stdio, sync::mpsc, thread,
+    time::Duration,
 };
 
 const STAGE: crate::Error = crate::Error::CheckSnapshotUnavailable;
@@ -89,45 +88,51 @@ pub(super) fn run(job: &Job, target: &str, db: &Store, capture: &mut Capture) ->
             .map(|_| log);
         let _ = send.send(result);
     });
-    let deadline = Instant::now() + Duration::from_secs(checks.timeout_seconds);
-    let mut log = None;
-    loop {
-        if Instant::now() >= deadline {
-            return group.stop("failed", crate::Error::TimeLimit);
-        }
-        match db.should_stop(&job.cfg, &job.id) {
-            Ok(false) => (),
-            Ok(true) => return group.stop("cancelled", crate::Error::Cancelled),
-            Err(_) => return group.stop("failed", crate::Error::LeaseOrStorageLost),
-        }
-        if log.is_none() {
-            match recv.recv_timeout(Duration::from_millis(80)) {
-                Ok(Ok(bytes)) if bytes.len() > LIMIT as usize + READY.len() => {
-                    return group.stop("failed", crate::Error::CheckLogLimit);
-                }
-                Ok(Ok(bytes)) => log = Some(bytes),
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                _ => return group.stop("failed", crate::Error::CheckLogFailed),
+    let io = CheckOutput {
+        target,
+        recv,
+        log: None,
+    };
+    super::monitor(job, db, capture, group, io, checks.timeout_seconds)
+}
+
+struct CheckOutput<'a> {
+    target: &'a str,
+    recv: mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    log: Option<Vec<u8>>,
+}
+
+impl ProcessIo for CheckOutput<'_> {
+    fn poll(
+        &mut self,
+        _job: &Job,
+        _db: &Store,
+        _capture: &mut Capture,
+        wait: Duration,
+    ) -> Result<ProcessEvent> {
+        Ok(match self.recv.recv_timeout(wait) {
+            Ok(Ok(bytes)) if bytes.len() > LIMIT as usize + READY.len() => {
+                ProcessEvent::Failed(crate::Error::CheckLogLimit)
             }
-        }
-        match group.exited() {
-            Ok(Some(status)) => {
-                let Some(bytes) = log.as_deref().and_then(|b| b.strip_prefix(READY)) else {
-                    return Outcome::error("failed", crate::Error::CheckRunnerFailed);
-                };
-                let mut outcome = match status.code() {
-                    Some(0) => Outcome::success(),
-                    Some(126..=255) | None => {
-                        Outcome::error("failed", crate::Error::CheckRunnerFailed)
-                    }
-                    _ => Outcome::error("failed", crate::Error::TestFailed),
-                };
-                outcome.exit_code = status.code();
-                capture.check_log(target, bytes);
-                return outcome;
+            Ok(Ok(bytes)) => {
+                self.log = Some(bytes);
+                ProcessEvent::Closed
             }
-            Ok(None) => thread::sleep(Duration::from_millis(40)),
-            Err(_) => return Outcome::error("unknown", crate::Error::ProcessGroupUnconfirmed),
-        }
+            Err(mpsc::RecvTimeoutError::Timeout) => ProcessEvent::Idle,
+            _ => ProcessEvent::Failed(crate::Error::CheckLogFailed),
+        })
+    }
+    fn finish(self, status: std::process::ExitStatus, capture: &mut Capture) -> Outcome {
+        let Some(bytes) = self.log.as_deref().and_then(|b| b.strip_prefix(READY)) else {
+            return Outcome::error("failed", crate::Error::CheckRunnerFailed);
+        };
+        let mut outcome = match status.code() {
+            Some(0) => Outcome::success(),
+            Some(126..=255) | None => Outcome::error("failed", crate::Error::CheckRunnerFailed),
+            _ => Outcome::error("failed", crate::Error::TestFailed),
+        };
+        outcome.exit_code = status.code();
+        capture.check_log(self.target, bytes);
+        outcome
     }
 }

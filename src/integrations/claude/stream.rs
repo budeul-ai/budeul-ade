@@ -142,7 +142,7 @@ impl Transcript {
             // The CLI emitted a consistent terminal record with the exact
             // conversation ID. Keep the failure visible. No answer or replay.
             Outcome {
-                claude_id: self.expected,
+                provider_session_id: self.expected,
                 ..Outcome::error("failed", crate::Error::PermissionDenied)
             }
         } else if let Some(text) = result["result"]
@@ -151,7 +151,7 @@ impl Transcript {
         {
             Outcome {
                 answer: Some(text.to_owned()),
-                claude_id: self.expected,
+                provider_session_id: self.expected,
                 ..Outcome::success()
             }
         } else {
