@@ -140,7 +140,9 @@ impl Ade {
         let mut changes = self.hub.subscribe();
         // A commit can land between acknowledging the subscription and
         // registering this receiver. Include the current sampled head.
-        if uris.iter().any(|uri| uri == TURN_STATUS) {
+        if uris.iter().any(|uri| uri == TURN_STATUS)
+            && matches!(&*changes.borrow(), Signal::Update(head) if head.epoch == grant.epoch)
+        {
             changes.mark_changed();
         }
         let mut last = Head::default();
@@ -164,6 +166,10 @@ impl Ade {
             }
             let next = match changes.borrow_and_update().clone() {
                 Signal::Update(head) if head.epoch == grant.epoch => head,
+                // The shared monitor sleeps with no subscribers. A cached
+                // sample (or one already in flight during handoff) can predate
+                // this grant. A newer epoch still terminates an old stream.
+                Signal::Update(head) if head.epoch < grant.epoch => continue,
                 Signal::Idle => continue,
                 _ => break,
             };

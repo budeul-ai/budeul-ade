@@ -478,3 +478,31 @@ async fn turn_status_reports_approval_and_cancellation_without_disclosing_a_prop
     assert_eq!(finish(&c, &session, "manual").await["status"], "cancelled");
     assert!(!host.work("review.txt").exists());
 }
+
+#[tokio::test]
+async fn a_new_status_observer_survives_a_cached_head_from_the_previous_epoch() {
+    let mut host = Host::features(&["events"]);
+    let client = host.client(false).await;
+    let filter = || {
+        SubscriptionFilter::builder()
+            .resource_subscription(TURN_STATUS)
+            .build()
+    };
+    let mut initial = client.listen(filter()).await.unwrap();
+    let sid = open(&client, "first-owner").await;
+    start(&client, &sid, "one", "hello").await;
+    finish(&client, &sid, "one").await;
+    update(&mut initial, TURN_STATUS).await;
+    initial.cancel().await.unwrap();
+    // With no subscribers the monitor stops sampling. The cached state still
+    // belongs to the previous epoch when the next owner opens a stream.
+    sleep(Duration::from_millis(350)).await;
+    host.token = Uuid::new_v4().to_string();
+    host.issue(2, now() + 120);
+    let next = host.client(false).await;
+    let mut stream = next.listen(filter()).await.unwrap();
+    update(&mut stream, TURN_STATUS).await;
+    start(&next, &sid, "two", "hello").await;
+    update(&mut stream, TURN_STATUS).await;
+    assert_eq!(finish(&next, &sid, "two").await["status"], "succeeded");
+}
