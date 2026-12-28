@@ -338,6 +338,9 @@ async fn resource_discovery_reads_and_acknowledgements_match_independent_grants(
         if allowed == APPROVALS {
             assert_eq!(actual, json!({"pending_approvals":1}));
             assert!(caps.get("workspace_events").is_none());
+            let pending = call(&c, "workspace_capabilities", json!({"status_only":true})).await;
+            assert_eq!(pending["execution_slot"]["phase"], "waiting_for_approval");
+            assert!(pending.get("workspace_events").is_none());
         } else {
             assert!(actual["cursor"].is_string());
             assert!(

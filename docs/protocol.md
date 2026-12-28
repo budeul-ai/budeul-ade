@@ -93,7 +93,9 @@ A replacement worker should match the returned session with its own assignment r
 
 `workspace_capabilities.resources` lists the URIs available to this caller.
 The journal resource requires `workspace_events`. The approval resource
-requires `approval_list`. They are independent. If a subscription requests
+requires `approval_list`. With approval access, a pending edit sets
+`execution_slot.phase` to `waiting_for_approval` even when journal access
+is off. If a subscription requests
 both, only permitted URIs are acknowledged. The URIs carry no credentials
 or private file paths.
 

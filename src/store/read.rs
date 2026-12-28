@@ -39,16 +39,23 @@ pub(super) fn capabilities(
             .collect::<Vec<_>>()
     );
     result["resources"] = json!(grant.resources(cfg));
+    let mut pending = false;
     if allowed("workspace_events") {
         let head = super::events::read(db, cfg, grant, Default::default())?.body;
         result["workspace_events"]["resources"] = result["resources"].clone();
         result["workspace_events"]["next_cursor"] = head["next_cursor"].clone();
         if let Some(count) = head["pending_approvals"].as_u64() {
-            if slot["status"] == "running" && count != 0 {
-                slot["phase"] = json!("waiting_for_approval");
-            }
+            pending = count != 0;
             result["workspace_events"]["pending_approvals"] = json!(count);
         }
+    } else if allowed("approval_list") && slot["status"] == "running" {
+        // Approval-only observers have no journal. Use the same pending
+        // decision as turn_read without granting or reading the event feed.
+        let turn = slot["turn_id"].as_str().ok_or(STORAGE)?;
+        pending = super::approval::pending(db, turn)?.is_some();
+    }
+    if pending {
+        slot["phase"] = json!("waiting_for_approval");
     }
     if allowed("turn_read") {
         result["execution_slot"] = slot;
