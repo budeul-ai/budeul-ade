@@ -233,7 +233,7 @@ def run(tmp, model, cli, ask, login):
         with (
             log.open("w") as trace,
             subprocess.Popen(
-                [HOST, "--claude-planner"],
+                [HOST.parent / "examples/ade-stonetread-dev", "--claude-planner"],
                 env=planner,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,

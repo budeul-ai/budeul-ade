@@ -3,7 +3,7 @@
 Use a StoneTread planner on the host, Claude Code on a development VM,
 and a named offline check on a separate Linux VM. The host decides which
 patch to publish. A fresh read-only session reviews the resulting PR.
-This example uses real model calls and consumes quota.
+This development trial uses the host Claude CLI and consumes model quota.
 
 | Stage | Host input | Evidence to keep |
 | --- | --- | --- |
@@ -47,8 +47,10 @@ contents. Use fresh request IDs for every new job.
 set -euo pipefail
 umask 077
 mkdir -m 700 "$RECORDS"
-cargo build --manifest-path examples/stonetread/Cargo.toml --features claude-planner
+cargo build --manifest-path examples/stonetread/Cargo.toml --features claude-planner \
+  --bin ade-stonetread --example ade-stonetread-dev
 host="$PWD/examples/stonetread/target/debug/ade-stonetread"
+planner="$PWD/examples/stonetread/target/debug/examples/ade-stonetread-dev"
 base=$(git -C "$REPO" rev-parse origin/main)
 export ADE_LIVE_CLAUDE="$(command -v claude)"
 export ADE_PORT="$A_PORT" ADE_TOKEN_FILE="$A_TOKEN"
@@ -66,7 +68,7 @@ edit while the controller runs.
 jq --arg id "$EDIT_KEY" --arg goal "$GOAL" \
   '{assignment_id, request_id:$id, edit:true, goal:$goal}' \
   "$RECORDS/a.json" > "$RECORDS/edit.json"
-"$host" --repository < "$RECORDS/edit.json" \
+"$planner" --repository < "$RECORDS/edit.json" \
   > "$RECORDS/author.json" 2> "$RECORDS/author.log"
 jq -e --arg base "$base" '.completed and .verification.base_revision == $base' \
   "$RECORDS/author.json"
@@ -212,7 +214,7 @@ jq -n --arg id "$REVIEW_KEY" --arg assignment "$REVIEW_ASSIGNMENT" \
   '{assignment_id:$assignment,request_id:$id,
     goal:"Review the supplied PR diff and affected source. Cite reproducible defects with file and line, or explain why none block release. No edits or publication."}' \
   > "$RECORDS/review.json"
-"$host" --repository < "$RECORDS/review.json" \
+"$planner" --repository < "$RECORDS/review.json" \
   > "$RECORDS/review-result.json" 2> "$RECORDS/review.log"
 jq -e --slurpfile h "$RECORDS/bundle/handoff.json" --slurpfile a "$RECORDS/author.json" \
   '.completed and .session_id != $a[0].session_id and .assignment_id != $a[0].assignment_id

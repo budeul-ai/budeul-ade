@@ -11,7 +11,7 @@ manifest=examples/stonetread/Cargo.toml
 cargo fmt --manifest-path "$manifest" -- --check
 cargo clippy --manifest-path "$manifest" --all-targets --features claude-planner -- -D warnings
 cargo test --manifest-path "$manifest" --features claude-planner -- --include-ignored
-cargo build --manifest-path "$manifest" --features claude-planner
+cargo build --manifest-path "$manifest" --bin ade-stonetread
 python3 examples/stonetread/test_human.py
 python3 examples/stonetread/test_watch.py
 python3 examples/stonetread/test_headless.py

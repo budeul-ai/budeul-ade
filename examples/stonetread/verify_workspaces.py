@@ -175,11 +175,11 @@ def main():
     if bool(args.author) != bool(args.handoff):
         parser.error("use --author and --handoff together")
     os.umask(0o077)
-    controller = Path(__file__).resolve().parent / "target/debug/ade-stonetread"
+    controller = Path(__file__).resolve().parent / "target/debug/examples/ade-stonetread-dev"
     cli = Path(os.environ.get("ADE_LIVE_CLAUDE", ""))
     if not controller.is_file() or not cli.is_absolute() or not cli.is_file():
         parser.error(
-            "build with claude-planner and set ADE_LIVE_CLAUDE to an absolute path"
+            "build --features claude-planner --example ade-stonetread-dev and set ADE_LIVE_CLAUDE to an absolute path"
         )
     try:
         plan = json.loads(args.plan.read_bytes())

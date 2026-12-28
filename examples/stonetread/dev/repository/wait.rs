@@ -153,7 +153,9 @@ impl Watching {
                 // The old listener may be gone before its replacement binds.
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
-            let Ok(mut feed) = crate::watch::listen(self.port, &self.token, &[SIGNAL]).await else {
+            let Ok(mut feed) =
+                ade_stonetread::watch::listen(self.port, &self.token, &[SIGNAL]).await
+            else {
                 continue;
             };
             counts.connections += 1;

@@ -133,7 +133,7 @@ impl Policy {
     }
 }
 
-pub(super) fn private_input(path: &str) -> Result<String> {
+pub fn private_input(path: &str) -> Result<String> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_file() || meta.mode() & 0o077 != 0 || meta.nlink() != 1 || meta.len() > 32768 {
         return Err("use a private input file".into());

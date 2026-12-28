@@ -147,7 +147,9 @@ def main():
     parser.add_argument("results", type=Path)
     args = parser.parse_args()
     os.umask(0o077)
-    controller = Path(__file__).resolve().parent / "target/debug/ade-stonetread"
+    controller = Path(__file__).resolve().parent / "target/debug/examples/ade-stonetread-dev"
+    if not controller.is_file():
+        parser.error("build --features claude-planner --example ade-stonetread-dev first")
     try:
         task = request(json.loads(args.recovery.read_bytes()))
         args.results.mkdir(mode=0o700)

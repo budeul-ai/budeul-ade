@@ -1,7 +1,7 @@
 //! Run the same StoneTread toolset against the actual daemon and offline CLI.
 //! The observer is deliberately incapable of sending a start or cancellation.
 use super::*;
-use crate::Host;
+use ade_stonetread::Host;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::{fs, path::Path, process::Stdio};
 use tokio::{
@@ -222,7 +222,7 @@ async fn observe_over_mcp() {
             .count(),
         3
     );
-    observer.runtime.shutdown().await;
-    owner.runtime.shutdown().await;
+    observer.shutdown().await;
+    owner.shutdown().await;
     server.kill().await.unwrap();
 }

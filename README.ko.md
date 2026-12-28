@@ -123,6 +123,11 @@ budeul-ade dashboard --config "$HOME/ade-demo/config.json" --out "$HOME/ade-view
 
 같은 상위 디렉터리에 `stonetread` 저장소가 있고 Rust 1.100 이상이 설치돼 있다면 `python3 examples/stonetread/run.py`를 실행합니다. StoneTread 에이전트가 실제 MCP로 세션을 열고 두 번의 지시와 재요청을 보낸 뒤 대화가 이어졌는지 확인합니다. 기본 실행은 오프라인입니다. [실제 Claude Code 사용 예시](examples/stonetread/README.md)도 제공합니다.
 
+호스트의 Claude Code를 StoneTread 제어 모델로 쓰는 기능은 개발용
+[`ade-stonetread-dev` 예제](examples/stonetread/README.md#review-a-repository-with-a-live-model)에만 포함됩니다.
+실제 모델 사용량이 발생합니다. 상태 확인과 결과 수집은 일반 `ade-stonetread`로 실행합니다.
+VM에서 작업을 수행하는 Claude Code는 별도 인증을 사용합니다.
+
 긴 작업에서는 `"worker_features":["events"]`를 켜고
 [StoneTread 상태 알림](examples/stonetread/README.md#observe-a-long-running-request)을 사용합니다.
 호스트가 `ade://workspace/turn-status`를 구독한 뒤 원래 요청의 상태를 확인합니다.

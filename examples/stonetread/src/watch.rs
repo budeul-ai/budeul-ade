@@ -16,12 +16,12 @@ const SIGNALS: [&str; 2] = ["ade://workspace/events", "ade://workspace/approvals
 
 /// Keep the MCP client alive for exactly the lifetime of its subscription.
 /// Drop the stream first so rmcp can unregister the request.
-pub(super) struct Feed {
-    pub(super) stream: rmcp::service::Subscription,
+pub struct Feed {
+    pub stream: rmcp::service::Subscription,
     _client: rmcp::service::RunningService<rmcp::RoleClient, ClientConfig>,
 }
 
-pub(super) async fn listen(
+pub async fn listen(
     port: u16,
     token: &str,
     signals: &[&str],

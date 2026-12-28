@@ -83,6 +83,10 @@ abstractions when multiple implementations need the same behavior.
 - **Treat commands as turns.** The opt-in Linux `exec_command` shares turn
   recovery and cancellation, excludes provider credentials, and keeps output
   distinct from provider answers and named check evidence.
+- **Keep the host Claude CLI planner in development builds.** Its adapters
+  live in `examples/stonetread/dev/`. The regular host handles MCP operations,
+  including status and evidence collection. Preserve the separate VM-side
+  Claude Code integration in ADE.
 - **Test every affected boundary.** Cover both MCP versions, both ownership
   modes, and calls to hidden tools for protocol changes. Include
   `scripts/test-linux-checks.sh` for Linux execution changes.

@@ -93,7 +93,14 @@ for repository edits.
 
 ## Review a repository with a live model
 
-The opt-in [repository controller](src/repository.rs) uses StoneTread's
+**Development only.** The [Claude CLI adapter](dev/claude_cli.rs) runs in
+the separate `ade-stonetread-dev` Cargo example. It uses the host's model
+quota. The regular `ade-stonetread` binary handles MCP operations such as
+`--status` and `--collect` and refuses both CLI planner flags, including
+when all features are enabled. The development example also refuses to run
+in release builds. VM-side Claude Code sessions are unaffected.
+
+The [repository controller](dev/repository.rs) uses StoneTread's
 `Runtime`, a live `ModelProvider` and the real `McpToolset`. Each planning
 decision is a tool-free Claude Code invocation in an empty directory under
 the host's native login. The CLI receives the StoneTread messages and
@@ -157,13 +164,15 @@ a trusted first connection, then keep it with the task record.
 
 ```sh
 umask 077
-cargo build --manifest-path examples/stonetread/Cargo.toml --features claude-planner
+cargo build --manifest-path examples/stonetread/Cargo.toml --features claude-planner \
+  --bin ade-stonetread --example ade-stonetread-dev
 host=examples/stonetread/target/debug/ade-stonetread
+planner=examples/stonetread/target/debug/examples/ade-stonetread-dev
 export ADE_PORT=17823
 export ADE_TOKEN_FILE="$HOME/ade-private/planner.token"
 export ADE_LIVE_CLAUDE="$(command -v claude)"
 "$host" --status
-"$host" --repository < review.json > review-result.json 2> review-trace.log
+"$planner" --repository < review.json > review-result.json 2> review-trace.log
 ```
 
 Use a new, opaque `request_id` for every intentional new instruction.
@@ -204,7 +213,7 @@ review support. Turn options do not modify the session preferences.
 
 Keep the model outside the waiting loop. When the model requests
 `turn_read` with `view: "status"` and `wait_ms: 5000`, the
-[host](src/repository/wait.rs) chooses the transport. Each read uses the
+[host](dev/repository/wait.rs) chooses the transport. Each read uses the
 same credentials and the original session and turn or request ID.
 
 | Host setting | Behavior |
@@ -283,7 +292,7 @@ checkpoint from the original trace. Use a fresh trace for the recovery.
 ```sh
 jq -Rse '[split("\n")[] | fromjson? | select(.recover? or .start_rejected?)] | last | .recover // empty' \
   review-trace.log > observe.json &&
-  "$host" --repository < observe.json > observed.json 2> observe-trace.log
+  "$planner" --repository < observe.json > observed.json 2> observe-trace.log
 ```
 
 For an interrupted controller, use `observe_only: true` with the saved
@@ -322,7 +331,7 @@ start in this mode. Only the host's planner uses a model.
 ```
 
 Output includes the controller's `report`, an action trace and the host's
-[verification](src/repository/evidence.rs). Require a successful process
+[verification](dev/repository/evidence.rs). Require a successful process
 exit and `completed: true`. A planner that stopped while its coding turn
 was still active does not satisfy this check. The host requires the actual
 terminal status, complete answer, matching receipt and observed coding model.
@@ -613,7 +622,8 @@ temporary folder. Choose one decision mode for each run.
 
 ```sh
 cargo build --locked
-cargo build --manifest-path examples/stonetread/Cargo.toml --features claude-planner
+cargo build --manifest-path examples/stonetread/Cargo.toml --features claude-planner \
+  --bin ade-stonetread --example ade-stonetread-dev
 python3 examples/stonetread/test_live.py --model-env "$HOME/ade-private/model.json" --ask
 python3 examples/stonetread/test_live.py --model-env "$HOME/ade-private/model.json" --allow-test-diff
 ```
@@ -638,7 +648,8 @@ conversation recall. A deliberate denial checks the blocked operation.
 Set `ADE_TEST_BINARY` to an absolute path to exercise a verified release
 daemon directly, including a sidecar from the installed macOS app. For
 cross-compiled tests, set `ADE_TEST_CONTROLLER` to the matching StoneTread
-example executable.
+example executable. Place the matching development planner under
+`examples/ade-stonetread-dev` next to that executable.
 
 ### Direct profile trial
 

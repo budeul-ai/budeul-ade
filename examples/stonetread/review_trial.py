@@ -36,11 +36,14 @@ def main():
     if args.planner == "terra" and not os.getenv("OPENAI_API_KEY"):
         parser.error("Terra requires OPENAI_API_KEY")
     subprocess.run(["cargo", "build", "--locked"], cwd=ROOT, env=env, check=True)
-    subprocess.run(
-        ["cargo", "build", "--features", args.planner], cwd=HERE, env=env, check=True
-    )
     binary = ROOT / "target/debug/budeul-ade"
     example = HERE / "target/debug/ade-stonetread"
+    planner = example
+    build = ["cargo", "build", "--features", args.planner, "--bin", "ade-stonetread"]
+    if args.planner == "claude-planner":
+        planner = example.parent / "examples/ade-stonetread-dev"
+        build.extend(["--example", planner.name])
+    subprocess.run(build, cwd=HERE, env=env, check=True)
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "demo"
         subprocess.run(
@@ -126,7 +129,7 @@ def main():
                     ],
                 )
             result = subprocess.run(
-                [example, "--" + args.planner],
+                [planner, "--" + args.planner],
                 cwd=root,
                 env=controller,
                 stdout=subprocess.PIPE,

@@ -23,7 +23,13 @@ if [[ -z "${ADE_TEST_BINARY:-}" ]]; then
   cargo build --locked
   export ADE_TEST_BINARY="$PWD/target/debug/budeul-ade"
 fi
-cargo build --manifest-path examples/stonetread/Cargo.toml --features "$ADE_LIVE_PLANNER"
-export ADE_LIVE_CONTROLLER="$PWD/examples/stonetread/target/debug/ade-stonetread"
+target=(--bin ade-stonetread)
+controller=ade-stonetread
+if [[ "$ADE_LIVE_PLANNER" = claude-planner ]]; then
+  target=(--example ade-stonetread-dev)
+  controller=examples/ade-stonetread-dev
+fi
+cargo build --manifest-path examples/stonetread/Cargo.toml --features "$ADE_LIVE_PLANNER" "${target[@]}"
+export ADE_LIVE_CONTROLLER="$PWD/examples/stonetread/target/debug/$controller"
 cargo test --manifest-path desktop/Cargo.toml --features live-qa --locked \
   studio::tests::live_stonetread_switch -- --ignored --exact --nocapture

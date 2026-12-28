@@ -19,11 +19,11 @@ struct Request {
     read_only: bool,
 }
 
-pub(super) fn digest(text: &str) -> String {
+pub fn digest(text: &str) -> String {
     hex::encode(Sha256::digest(text.as_bytes()))
 }
 
-pub(super) async fn run(port: u16, path: &str, mode: &str) -> Result<()> {
+pub async fn run(port: u16, path: &str, mode: &str) -> Result<()> {
     let token = human::private_input(path)?;
     let mut allowed = vec!["workspace_capabilities"];
     let mut reads = allowed.clone();
@@ -222,7 +222,7 @@ async fn pages(host: &Host, tool: &str, mut args: Value, field: &str) -> Result<
     }
 }
 
-pub(super) fn verify_receipt(status: &Value, text: &str) -> Result<()> {
+pub fn verify_receipt(status: &Value, text: &str) -> Result<()> {
     let receipt: Value = serde_json::from_str(text)?;
     let inventory: Vec<_> = status["artifacts"]
         .as_array()
