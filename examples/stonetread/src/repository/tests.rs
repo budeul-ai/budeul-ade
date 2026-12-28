@@ -203,3 +203,63 @@ fn capability_probe_pins_assignment_and_rejects_a_model_downgrade() {
     state.accept(&job, &input(response)).unwrap();
     assert!(state.connected);
 }
+
+// The strict event check is the only one that returns this error.
+const STRICT_REJECTION: &str = "event observation requires the turn-status resource";
+
+// This worker passes every other discovery check. Only its advertised
+// resources vary, so no other check can explain a rejection. The same valid
+// start is then offered to the dispatch gate.
+fn discover(observation: wait::Mode, resources: &[&str]) -> (Ledger, Result<()>, bool) {
+    let job = task();
+    let caps = json!({"assignment_id":job.assignment_id,"caller":{"role":"worker"},
+        "quarantined":false,"coding_agent":{"id":"claude_code"},
+        "execution":{"defaults":{"model":MODEL,"effort":"max"}},
+        "evidence":{"mcp_artifacts":["turn_receipt"]},"resources":resources});
+    let start = json!({"session_id":"session","request_id":"review","prompt":"review",
+        "options":job.options()});
+    let mut state = Ledger {
+        observation,
+        session: job.session_id.clone(),
+        actions: vec![json!({"tool":"workspace_capabilities"})],
+        ..Default::default()
+    };
+    let reply = ChatMessage::tool("discovery", caps.to_string());
+    let outcome = state.accept(&job, &ModelRequest::new(MODEL, [reply]));
+    let started = state.allow(&job, "turn_start", &start);
+    (state, outcome, started)
+}
+
+#[test]
+fn strict_events_reject_a_journal_only_worker_before_dispatch() {
+    let (state, outcome, started) = discover(wait::Mode::Events, &["ade://workspace/events"]);
+    assert_eq!(outcome.unwrap_err().to_string(), STRICT_REJECTION);
+    assert!(!state.connected && !state.notifications);
+    assert!(!started && !state.submitted);
+}
+
+#[test]
+fn strict_events_reject_a_near_miss_of_the_turn_status_uri_before_dispatch() {
+    let near_miss = format!("{}/", wait::SIGNAL);
+    let (state, outcome, started) = discover(wait::Mode::Events, &[&near_miss]);
+    assert_eq!(outcome.unwrap_err().to_string(), STRICT_REJECTION);
+    assert!(!state.connected && !state.notifications);
+    assert!(!started && !state.submitted);
+}
+
+#[test]
+fn strict_events_connect_the_same_worker_once_it_offers_turn_status() {
+    let (state, outcome, started) = discover(wait::Mode::Events, &[wait::SIGNAL]);
+    outcome.unwrap();
+    assert!(state.connected && state.notifications);
+    assert!(started && state.submitted);
+}
+
+#[test]
+fn default_automatic_mode_accepts_a_worker_without_subscriptions() {
+    let (state, outcome, started) = discover(wait::Mode::default(), &[]);
+    outcome.unwrap();
+    assert!(state.observation == wait::Mode::Auto);
+    assert!(state.connected && !state.notifications);
+    assert!(started && state.submitted);
+}
