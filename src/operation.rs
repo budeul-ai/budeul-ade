@@ -81,8 +81,8 @@ pub(crate) enum ProcessEvent {
 }
 
 /// An adapter interprets I/O. The supervisor alone owns the process group,
-/// wall-clock deadline, cancellation and terminal commit. A poll error means
-/// the outcome is uncertain. A confirmed check failure is an explicit event.
+/// wall-clock deadline, cancellation and terminal commit. A poll may
+/// observe a committed cancellation. Other errors leave the outcome uncertain.
 pub(crate) trait ProcessIo {
     fn service(&mut self, _job: &Job, _db: &Store) -> crate::Result<()> {
         Ok(())

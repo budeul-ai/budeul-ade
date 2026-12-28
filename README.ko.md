@@ -85,7 +85,7 @@ target/debug/budeul-ade serve --config "$HOME/ade-demo/config.json" --ui "$HOME/
 보내면 대화가 이어집니다. 중단하려면 `turn_cancel`을 호출합니다.
 
 기존 호스트에서 세션 관리와 구독을 계속 쓰려면 운영자 설정에
-`"worker_features":["sessions","events"]`를 추가합니다. 다시 연결한 뒤
+`"worker_features":["sessions","events"]`를 추가합니다. 리스너를 재시작하고 다시 연결한 뒤
 권한별로 `tools/list`를 확인하세요. [선택 도구와 이전 방법](docs/protocol.md#optional-tools-and-migration)에
 설정, 승인 상태, 과거 세션 복구 옵션도 정리했습니다.
 
@@ -93,7 +93,7 @@ target/debug/budeul-ade serve --config "$HOME/ade-demo/config.json" --ui "$HOME/
 - 파일 일부만 공유하려면 [`workspace_files`와 `workspace_read`](docs/protocol.md#read-approved-files-and-captured-evidence)를 사용하세요. `artifact_read`는 운영자가 공개한 실행 기록, 패치와 검사 로그를 읽습니다. `check_start`는 지정된 파일 스냅샷으로 독립 검사를 실행합니다.
 
 - `workspace_capabilities`로 읽기·수정 권한과 검사 대상, 후속 지시 지원 여부를 확인합니다.
-- `events`를 켜면 [MCP 이벤트 구독](docs/protocol.md#workspace-events-and-approval-alerts)으로 진행 상황과 승인 대기 알림을 받습니다. 재연결할 때는 `workspace_events`에 마지막 커서를 지정합니다. [StoneTread 예제](examples/stonetread/README.md#watch-multiple-workspaces)는 여러 워크스페이스를 동시에 관찰합니다.
+- `events`를 켜면 [MCP 이벤트 구독](docs/protocol.md#workspace-events-and-approval-alerts)으로 진행 상황을 확인합니다. 승인 대기 알림은 `approval_status`로 켭니다. 재연결할 때는 `workspace_events`에 마지막 커서를 지정합니다. [StoneTread 예제](examples/stonetread/README.md#watch-multiple-workspaces)는 두 기능을 모두 사용해 여러 작업 공간을 동시에 관찰합니다.
 - `sessions`를 켜고 여러 세션의 최근 턴을 모을 때 [`session_history`](docs/protocol.md#batched-history)에 최대 50개 세션 ID를 지정합니다. 답변은 `include_answers`를 켜야 포함됩니다.
 - 사용자가 직접 승인하거나 거절할 때는 별도 권한의 [StoneTread 리뷰어](examples/stonetread/README.md#human-approval-over-mcp)를 사용합니다.
 - 제어자가 바뀌면 `workspace_capabilities`의 `execution_slot`에서 진행 중인 턴을 확인합니다. `sessions`를 켠 경우 `session_list`에서 지난 세션도 찾을 수 있습니다. 시작 응답만 유실됐다면 같은 요청 ID로 `turn_read`를 호출합니다.

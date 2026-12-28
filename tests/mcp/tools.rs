@@ -32,6 +32,9 @@ async fn default_worker_tools_are_exact_and_cannot_close_sessions() {
             let sid = open(&client, "once").await;
             let args = json!({"session_id": sid});
             rejected(&client, "session_close", args, "tool_disabled").await;
+            let args = json!({"session_id": sid});
+            rejected(&client, "session_settings", args, "tool_disabled").await;
+            rejected(&client, "workspace_settings", json!({}), "tool_disabled").await;
             // A closed session keeps its ID on repeat opens, so check the status too.
             let after = call(&client, "session_open", json!({"request_id": "once"})).await;
             assert_eq!(after["session_id"], sid, "{case}");

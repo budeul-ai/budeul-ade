@@ -37,6 +37,9 @@ pub enum WorkerFeature {
     LegacyResume,
 }
 
+pub const EVENTS: &str = "ade://workspace/events";
+pub const APPROVALS: &str = "ade://workspace/approvals";
+
 // A request keeps only the verified fingerprint. The bearer is discarded at entry.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Grant {
@@ -124,6 +127,13 @@ impl Grant {
                 enabled.then_some(()).ok_or(Error::ToolDisabled)
             }
         }
+    }
+
+    pub fn resources(&self, cfg: &Config) -> Vec<&'static str> {
+        [(EVENTS, "workspace_events"), (APPROVALS, "approval_list")]
+            .into_iter()
+            .filter_map(|(uri, tool)| self.authorize_tool(cfg, tool).ok().map(|_| uri))
+            .collect()
     }
 
     pub(crate) fn client(role: Role, proof: String) -> Self {

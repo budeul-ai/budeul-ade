@@ -197,7 +197,9 @@ impl ProcessIo for Output<'_> {
             // The common supervisor checks the entire output for sensitive
             // data before storing it, including text from non-zero exits.
             let Ok(text) = std::str::from_utf8(bytes) else {
-                return Outcome::error("failed", crate::Error::CommandOutputFailed);
+                let mut result = Outcome::error("failed", crate::Error::CommandOutputFailed);
+                result.exit_code = status.code();
+                return result;
             };
             let mut result = if status.success() {
                 Outcome::success()

@@ -5,7 +5,8 @@ mod ui;
 
 use crate::{
     Result,
-    command::Action,
+    authorization::{APPROVALS, EVENTS},
+    command::{Action, PendingApprovals},
     config::{Config, Grant},
     protocol,
     store::{self, Store},
@@ -14,9 +15,9 @@ use axum::{
     Router,
     body::{Body, to_bytes},
     extract::{Request, State},
-    http::{StatusCode, header, request::Parts},
-    middleware::{self, Next},
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
+    routing::any,
 };
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
@@ -66,12 +67,7 @@ impl Ade {
         Ok(response)
     }
 
-    async fn dispatch(
-        &self,
-        request: CallToolRequestParams,
-        grant: Option<Grant>,
-    ) -> Result<Value> {
-        let grant = grant.ok_or(crate::Error::LeaseChanged)?;
+    async fn dispatch(&self, request: CallToolRequestParams, grant: Grant) -> Result<Value> {
         let args = Value::Object(request.arguments.unwrap_or_default());
         let mut action = Action::parse(request.name.as_ref(), args)?;
         // Only read operations can wait. Never put a mutation in a retry loop.
@@ -141,7 +137,16 @@ impl Ade {
     }
 }
 
-impl ServerHandler for Ade {
+// rmcp asks for a subscription filter before it supplies a request context.
+// Bind only this authenticated HTTP request to the stateless handler so the
+// acknowledgement, discovery and dispatch all use the same caller.
+#[derive(Clone)]
+struct Endpoint {
+    ade: Ade,
+    grant: Grant,
+}
+
+impl ServerHandler for Endpoint {
     fn get_info(&self) -> ServerConfig {
         let icon = Icon::new(include_str!("dashboard/ade-32.uri"))
             .with_mime_type("image/png")
@@ -178,45 +183,44 @@ impl ServerHandler for Ade {
     async fn list_resources(
         &self,
         _: Option<PaginatedRequestParams>,
-        ctx: RequestContext<RoleServer>,
+        _: RequestContext<RoleServer>,
     ) -> std::result::Result<ListResourcesResult, ErrorData> {
-        let grant =
-            extract_grant(&ctx).ok_or_else(|| ErrorData::invalid_request("lease_changed", None))?;
-        if grant.authorize_tool(&self.cfg, "workspace_events").is_err() {
-            return Ok(ListResourcesResult::with_all_items(vec![]));
-        }
-        Ok(ListResourcesResult::with_all_items(vec![
-            Resource::new(subscriptions::EVENTS, "Workspace events")
-                .with_mime_type("application/json"),
-            Resource::new(subscriptions::APPROVALS, "Pending approvals")
-                .with_mime_type("application/json"),
-        ]))
+        let items = self
+            .grant
+            .resources(&self.ade.cfg)
+            .into_iter()
+            .map(|uri| {
+                let name = if uri == EVENTS {
+                    "Workspace events"
+                } else {
+                    "Pending approvals"
+                };
+                Resource::new(uri, name).with_mime_type("application/json")
+            })
+            .collect();
+        Ok(ListResourcesResult::with_all_items(items))
     }
 
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        context: RequestContext<RoleServer>,
+        _: RequestContext<RoleServer>,
     ) -> std::result::Result<ReadResourceResponse, ErrorData> {
-        if !matches!(
-            request.uri.as_str(),
-            subscriptions::EVENTS | subscriptions::APPROVALS
-        ) {
-            return Err(ErrorData::resource_not_found("unknown_resource", None));
-        }
-        let grant = extract_grant(&context)
-            .ok_or_else(|| ErrorData::invalid_request("lease_changed", None))?;
-        let ade = self.clone();
-        let head = tokio::task::spawn_blocking(move || {
-            ade.execute(&grant, Action::Events(Default::default()))
-        })
-        .await
-        .map_err(|_| ErrorData::internal_error("internal_error", None))?
-        .map_err(|e| ErrorData::invalid_request(e.code(), None))?;
-        let body = if request.uri == subscriptions::EVENTS {
+        let action = match request.uri.as_str() {
+            EVENTS => Action::Events(Default::default()),
+            APPROVALS => Action::Approvals(PendingApprovals { wait_ms: 0 }),
+            _ => return Err(ErrorData::resource_not_found("unknown_resource", None)),
+        };
+        let endpoint = self.clone();
+        let head =
+            tokio::task::spawn_blocking(move || endpoint.ade.execute(&endpoint.grant, action))
+                .await
+                .map_err(|_| ErrorData::internal_error("internal_error", None))?
+                .map_err(|e| ErrorData::invalid_request(e.code(), None))?;
+        let body = if request.uri == EVENTS {
             json!({"cursor":head["next_cursor"]})
         } else {
-            json!({"pending_approvals":head["pending_approvals"]})
+            json!({"pending_approvals":head["count"]})
         };
         Ok(ReadResourceResponse::Complete(ReadResourceResult::new(
             vec![
@@ -230,40 +234,39 @@ impl ServerHandler for Ade {
         &self,
         requested: &SubscriptionFilter,
     ) -> Option<SubscriptionFilter> {
-        Some(subscriptions::accepted(requested))
+        Some(subscriptions::accepted(
+            requested,
+            self.grant.resources(&self.ade.cfg),
+        ))
     }
     async fn listen(&self, context: SubscriptionContext) -> std::result::Result<(), ErrorData> {
-        let grant = extract_grant(context.request_context())
-            .ok_or_else(|| ErrorData::invalid_request("lease_changed", None))?;
-        self.observe(context, grant).await
+        self.ade.observe(context, self.grant.clone()).await
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
         protocol::tools()
             .iter()
             .find(|tool| tool.name == name)
-            .cloned()
+            .and_then(|spec| protocol::project(spec, &self.ade.cfg, &self.grant))
     }
 
     async fn list_tools(
         &self,
         _: Option<PaginatedRequestParams>,
-        ctx: RequestContext<RoleServer>,
+        _: RequestContext<RoleServer>,
     ) -> std::result::Result<ListToolsResult, ErrorData> {
-        let grant =
-            extract_grant(&ctx).ok_or_else(|| ErrorData::invalid_request("lease_changed", None))?;
         Ok(ListToolsResult::with_all_items(protocol::tools_for(
-            &self.cfg, &grant,
+            &self.ade.cfg,
+            &self.grant,
         )))
     }
 
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        ctx: RequestContext<RoleServer>,
+        _: RequestContext<RoleServer>,
     ) -> std::result::Result<CallToolResponse, ErrorData> {
-        let grant = extract_grant(&ctx);
-        let outcome = self.dispatch(request, grant).await;
+        let outcome = self.ade.dispatch(request, self.grant.clone()).await;
         Ok(CallToolResponse::Complete(match outcome {
             Ok(value) => CallToolResult::structured(value),
             Err(code) => CallToolResult::structured_error(json!({"error":code})),
@@ -271,14 +274,7 @@ impl ServerHandler for Ade {
     }
 }
 
-fn extract_grant(ctx: &RequestContext<RoleServer>) -> Option<Grant> {
-    ctx.extensions
-        .get::<Parts>()
-        .and_then(|parts| parts.extensions.get::<Grant>())
-        .cloned()
-}
-
-async fn guard(State(ade): State<Ade>, mut request: Request, next: Next) -> Response {
+async fn serve_mcp(State(ade): State<Ade>, mut request: Request) -> Response {
     let Ok(_permit) = ade.slots.try_acquire() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
@@ -318,28 +314,37 @@ async fn guard(State(ade): State<Ade>, mut request: Request, next: Next) -> Resp
     let Ok(Some(grant)) = grant else {
         return denied();
     };
-    let (mut parts, body) = request.into_parts();
+    let (parts, body) = request.into_parts();
     let bytes = match timeout(Duration::from_secs(10), to_bytes(body, 512 * 1024)).await {
         Ok(Ok(bytes)) => bytes,
         Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
     };
     // A slow body can straddle a controller handoff, even on tools/list.
+    let ade = ade.clone();
     let admitted = tokio::task::spawn_blocking(move || {
         if !ade.authority.permits(&ade.cfg, &grant).ok()? {
             return None;
         }
         ade.db.lock().ok()?.admit(&ade.cfg, &grant).ok()?;
-        Some(grant)
+        Some(Endpoint { ade, grant })
     })
     .await;
-    let Ok(Some(grant)) = admitted else {
+    let Ok(Some(endpoint)) = admitted else {
         return denied();
     };
-    parts.extensions.insert(grant);
-    let mut response = next
-        .run(Request::from_parts(parts, Body::from(bytes)))
-        .await;
+    let mcp: StreamableHttpService<Endpoint, LocalSessionManager> = StreamableHttpService::new(
+        move || Ok(endpoint.clone()),
+        Default::default(),
+        StreamableHttpServerConfig::default()
+            .with_legacy_session_mode(false)
+            .with_json_response(true)
+            .with_sse_keep_alive(None),
+    );
+    let mut response = mcp
+        .handle(Request::from_parts(parts, Body::from(bytes)))
+        .await
+        .into_response();
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
@@ -396,18 +401,9 @@ pub async fn serve(cfg: Config, interface: Interface<'_>) -> Result<()> {
             (None, Some(grant))
         }
     };
-    let factory = service.clone();
-    let mcp: StreamableHttpService<Ade, LocalSessionManager> = StreamableHttpService::new(
-        move || Ok(factory.clone()),
-        Default::default(),
-        StreamableHttpServerConfig::default()
-            .with_legacy_session_mode(false)
-            .with_json_response(true)
-            .with_sse_keep_alive(None),
-    );
     let router = Router::new()
-        .route_service("/mcp", mcp)
-        .layer(middleware::from_fn_with_state(service.clone(), guard));
+        .route("/mcp", any(serve_mcp))
+        .with_state(service.clone());
     let mut stop = signal(SignalKind::terminate()).map_err(|_| crate::Error::SignalInitFailed)?;
     println!("listening on http://{address}/mcp");
     let closing = service.hub.clone();

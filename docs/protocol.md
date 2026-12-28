@@ -41,16 +41,16 @@ client. Discovery describes policy and cannot confirm availability or quota.
 
 Operators can opt workers into the following features using the private
 configuration file. Enable only groups the controller actually uses.
-The old general worker listing is no longer the default. Reconnect and
-rediscover after changing a listener configuration. Session IDs, existing
+After changing the private configuration, restart the listener, reconnect
+and refresh `tools/list`. Session IDs, existing
 turns and saved receipts survive changes to `worker_features`.
 
 | Configuration | Additional worker tools |
 | --- | --- |
 | `worker_features` contains `sessions` | `session_list`, `session_history`, `session_close` |
-| `events` | `workspace_events`, both resource reads and subscriptions |
+| `events` | `workspace_events` and journal cursor notifications |
 | `settings` | `session_settings` and read-only `workspace_settings` |
-| `approval_status` | `approval_list` for pending metadata |
+| `approval_status` | `approval_list`, pending counts and approval notifications |
 | `legacy_resume` | `session_list` and `session_resume` for eligible historical denials |
 | `allow_followups: true` | `turn_followup` |
 | `checks` | `check_start` for the configured independent checks |
@@ -77,7 +77,7 @@ Calls by name are checked independently of discovery. Disabled groups return
 `tool_disabled`. Existing feature-specific denials include `queue_disabled`,
 `checks_disabled`, `artifact_unavailable` and `workspace_file_unavailable`.
 Role errors include `reviewer_read_only`, `settings_only` and
-`approval_forbidden`. Event access also gates `resources/list`,
+`approval_forbidden`. Resource permissions are enforced on `resources/list`,
 `resources/read` and `subscriptions/listen`. The transport can advertise
 resource support even when a caller has no available resources.
 
@@ -91,9 +91,11 @@ A replacement worker should match the returned session with its own assignment r
 
 ## Workspace events and approval alerts
 
-With event access the workspace exposes two application resources. Advertised URIs are local to
-the authenticated MCP endpoint. They have no embedded credential or private
-file path.
+`workspace_capabilities.resources` lists the URIs available to this caller.
+The journal resource requires `workspace_events`. The approval resource
+requires `approval_list`. They are independent. If a subscription requests
+both, only permitted URIs are acknowledged. The URIs carry no credentials
+or private file paths.
 
 | URI | Read result | Invalidation |
 | --- | --- | --- |
@@ -121,10 +123,11 @@ wait without maintaining a stream. Example MCP tool parameters
 {"name":"workspace_events","arguments":{"from_start":true}}
 ```
 
-- With no cursor, return the current `next_cursor`, pending count and no
-  historical events. Use `from_start` for the oldest available event.
-- Each page contains `events`, `next_cursor`, `has_more` and
-  `pending_approvals`. An event has a session ID, turn ID, per-turn sequence
+- With no cursor, return the current `next_cursor` and no historical events.
+  Use `from_start` for the oldest available event.
+- Each page contains `events`, `next_cursor` and `has_more`. Only callers with
+  `approval_list` also receive the current `pending_approvals` count.
+  An event has a session ID, turn ID, per-turn sequence
   and a kind of `state`, `progress` or `approval`. State and approval signals
   may include a short `state` value. No output is in the journal projection.
 - Use `turn_read` for details and `approval_list` to identify live requests.
@@ -290,7 +293,9 @@ No policy gives `commands_disabled`. Invalid routing fields and extra arguments
 give `invalid_arguments`. Isolation failure gives `command_isolation_unavailable`.
 An oversized stream (over 24 KiB), invalid UTF-8 or screened output yields
 `command_output_limit`, `command_output_failed` or `sensitive_output_withheld`.
-These errors return no partial output. Timeouts give `time_limit`. Always
+No partial output is returned. Invalid or withheld text preserves the
+observed `exit_code`, including zero. The turn still fails because its
+output could not be delivered. Timeouts give `time_limit`. Always
 confirm cancellation and inspect an `unknown` outcome before retiring the
 assignment. For evidence tied to an approved snapshot use `check_start`.
 
@@ -715,7 +720,7 @@ The response has a count, a `pending` list (up to 16 concurrent requests)
 and `can_review`. A pending entry identifies the session, turn, approval,
 tool, relative target and expiry. A caller cannot enumerate other assignments.
 
-A separate reviewer can pass those three IDs to `approval_read`. The result
+An authorized reviewer can pass those three IDs to `approval_read`. The result
 includes a `preview` status, `stale`, and a unified `diff` when available.
 Only exact built-in Edit or Write operations on eligible text files are
 previewed. No surrounding unchanged lines are included. Ambiguous replacements,

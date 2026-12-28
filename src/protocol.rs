@@ -194,7 +194,7 @@ pub fn tools_for(cfg: &Config, grant: &Grant) -> Vec<Tool> {
 
 // Never mutate the cached definitions. Keep restricted arguments out of the
 // planner's schema. The application checks permissions on every actual call.
-fn project(spec: &Tool, cfg: &Config, grant: &Grant) -> Option<Tool> {
+pub(crate) fn project(spec: &Tool, cfg: &Config, grant: &Grant) -> Option<Tool> {
     let name = spec.name.as_ref();
     grant.authorize_tool(cfg, name).ok()?;
     let restricted = cfg.local() && grant.role == Role::Reviewer;

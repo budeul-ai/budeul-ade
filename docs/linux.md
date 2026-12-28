@@ -223,7 +223,9 @@ the Claude read or edit policy. Enabling, changing or removing `commands`
 changes the assignment binding. Keep an existing assignment and prepare
 separate state to give a new controller shell access.
 
-Install `/usr/bin/bwrap` with unprivileged user namespaces. Use an absolute,
+Install `/usr/bin/bwrap` with unprivileged user namespaces. Allow Linux
+[`openat2`](https://man7.org/linux/man-pages/man2/openat2.2.html) so the
+image shell can be validated relative to the image root. Use an absolute,
 canonical, trusted image directory with `/bin/sh`, required libraries,
 empty `/dev`, `/proc`, `/tmp` and `/workspace` mount points and only the
 desired development tools. Include Git or other utilities as needed. Keep
@@ -237,10 +239,11 @@ namespaces, cleared environment, dropped capabilities, read-only image and
 workspace mounts, and a fresh 64 MiB temporary filesystem. The command
 starts at `/workspace` with `HOME=/tmp` and a fixed `PATH`. Stdin is closed
 to interaction. Commands have no external network, provider credential or
-writable checkout. Set scratch output paths explicitly, for example
-`CARGO_TARGET_DIR="$HOME/target" cargo test --offline` with sufficient
-space and preinstalled dependencies. Small images may support inspection
-only. Use named checks for reproducible verification on the approved inputs.
+writable checkout. Start with `git status --short` or `git diff --stat`
+if the image includes Git. Builds and tests need preinstalled dependencies
+and must fit their writable files under the 64 MiB temporary filesystem.
+Prefer a prebuilt test executable for larger projects. Use named checks for
+reproducible verification on the approved inputs.
 
 Treat an arbitrary command as untrusted code. Enforce process, memory,
 CPU, disk and other limits at the VM or cgroup boundary. Review the

@@ -110,7 +110,12 @@ pub fn supervise() -> Result<()> {
             .as_deref()
             .is_some_and(|a| !capture.filter.safe(a))
         {
+            let exit_code = outcome.exit_code;
             outcome = Outcome::error("failed", crate::Error::SensitiveOutputWithheld);
+            if kind == Kind::Command {
+                // Output policy cannot erase a confirmed command exit.
+                outcome.exit_code = exit_code;
+            }
         }
         let mut evidence = capture.finish(cfg, outcome.status != "unknown");
         // Isolated checks and commands cannot edit the source. A concurrent outside edit
@@ -206,6 +211,9 @@ fn monitor(
                     {
                         return group.stop("unknown", crate::Error::UnclosedOutput);
                     }
+                }
+                Err(crate::Error::Cancelled) => {
+                    return group.stop("cancelled", crate::Error::Cancelled);
                 }
                 Err(error) => return group.stop("unknown", error),
             }

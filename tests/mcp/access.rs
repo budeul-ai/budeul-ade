@@ -40,7 +40,7 @@ pub(super) fn issue(h: &Host, id: &str, role: &str, until: Option<u64>) -> Strin
 
 #[tokio::test]
 async fn scoped_roles_rotation_and_independent_revocation_survive_restart() {
-    let mut h = Host::local_features(&["events"]);
+    let mut h = Host::local_features(&["events", "approval_status"]);
     let a = issue(&h, "alpha", "worker", None);
     let b = issue(&h, "beta", "worker", None);
     let settings = issue(&h, "config", "settings", None);

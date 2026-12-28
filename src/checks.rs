@@ -77,15 +77,8 @@ impl Commands {
             return Err(crate::Error::InvalidCommandConfiguration);
         }
         validate_root(cfg, config, &self.root, UNAVAILABLE)?;
-        let shell = self
-            .root
-            .join("bin/sh")
-            .canonicalize()
-            .map_err(|_| UNAVAILABLE)?;
-        if !shell.starts_with(&self.root) {
-            return Err(UNAVAILABLE);
-        }
-        Launcher::pin(&shell)?;
+        #[cfg(target_os = "linux")]
+        validate_image_shell(&self.root)?;
         // Probe the actual mount layout and script transport. A missing
         // namespace feature or an unusable image rejects the entire policy.
         let ok = self
@@ -123,6 +116,26 @@ impl Commands {
             ]);
         Ok(cmd)
     }
+}
+
+// A shell symlink can be absolute inside the image. Resolve it with the
+// same root as the guest, then check the actual executable and ancestors.
+#[cfg(target_os = "linux")]
+fn validate_image_shell(root: &Path) -> Result<()> {
+    use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+    use std::{fs, os::fd::AsRawFd};
+    let dir = fs::File::open(root).map_err(|_| UNAVAILABLE)?;
+    let how = OpenHow::default()
+        .flags(OFlag::O_CLOEXEC | OFlag::O_PATH)
+        .resolve(ResolveFlag::RESOLVE_IN_ROOT | ResolveFlag::RESOLVE_NO_MAGICLINKS);
+    let fd = openat2(dir, "bin/sh", how).map_err(|_| UNAVAILABLE)?;
+    let path =
+        fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd())).map_err(|_| UNAVAILABLE)?;
+    if !path.starts_with(root) {
+        return Err(UNAVAILABLE);
+    }
+    Launcher::pin(&path)?;
+    Ok(())
 }
 
 // Bubblewrap consumes the complete script before the sandbox starts. No

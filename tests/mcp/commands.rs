@@ -58,10 +58,10 @@ async fn command_access_is_opt_in_and_does_not_accept_execution_policy() {
 }
 
 #[cfg(target_os = "linux")]
-fn prepared() -> Host {
+fn prepared(seconds: u64) -> Host {
     let root = std::env::var("ADE_TEST_CHECK_ROOT").unwrap();
     Host::configured(|cfg| {
-        cfg["commands"] = json!({"root":root,"timeout_seconds":3});
+        cfg["commands"] = json!({"root":root,"timeout_seconds":seconds});
         cfg["checks"] = json!({"root":root,"timeout_seconds":3,"targets":["ade-test-unit"]});
         cfg["allow_followups"] = json!(true);
         cfg["worker_features"] = json!(["sessions"]);
@@ -76,7 +76,7 @@ fn prepared() -> Host {
 #[tokio::test]
 #[ignore = "requires Linux namespaces and Bubblewrap, run scripts/test-linux-checks.sh"]
 async fn isolated_command_outputs_are_distinct_from_checks_and_chat() {
-    let mut host = prepared();
+    let mut host = prepared(10);
     fs::write(host.work("demo.txt"), "after\n").unwrap();
     fs::write(host.work("public.txt"), "버들\n").unwrap();
     let c = host.client(false).await;
@@ -95,16 +95,24 @@ async fn isolated_command_outputs_are_distinct_from_checks_and_chat() {
     );
     start(&c, &sid, "chat", "first").await;
     assert_eq!(finish(&c, &sid, "chat").await["answer"], "first");
+    // Check both accidental sibling mounts and paths at their real host
+    // locations. The fixture directory may contain spaces or quotes.
+    let root = host.root.path().canonicalize().unwrap();
+    let quoted = root.to_str().unwrap().replace('\'', "'\\''");
     let script = r#"set -eu
 test "$PWD" = /workspace
 test -z "${HOST_CANARY-}${CLAUDE_CODE_OAUTH_TOKEN-}${ANTHROPIC_API_KEY-}"
-test ! -e ../data && test ! -e ../homes && test ! -e ../lease.json || exit 30
+for name in data homes lease.json config.json; do
+    test ! -e "../$name" && test ! -e '@ROOT@'/"$name" || exit 30
+done
 if (echo x > demo.txt) 2>/dev/null; then exit 31; fi
 printf scratch > "$HOME/tmpfile"
 read -r line < public.txt
 printf '%s\n' "$line"
 printf 'diagnostic\n' >&2
-exit 7"#;
+exit 7"#
+        .replace("@ROOT@", &quoted);
+    let script = script.as_str();
     let first = call(&c, "exec_command", args("cmd", script)).await;
     let row = finish(&c, &sid, "cmd").await;
     let output = "버들\ndiagnostic\n";
@@ -186,11 +194,11 @@ exit 7"#;
 #[tokio::test]
 #[ignore = "requires Linux namespaces and Bubblewrap, run scripts/test-linux-checks.sh"]
 async fn isolated_command_owns_the_slot_and_supports_cancel_after_handoff() {
-    let mut host = prepared();
+    let mut host = prepared(30);
     let c = host.client(false).await;
     let sid = open(&c, "s").await;
     let args = |r: &str, cmd: &str| json!({"session_id":sid,"request_id":r,"cmd":cmd});
-    let slow = args("slow", "sleep 30");
+    let slow = args("slow", "sleep 90");
     let first = call(&c, "exec_command", slow.clone()).await;
     let tid = &first["turn_id"];
     let current = json!({"session_id":sid,"request_id":"slow","view":"status","wait_ms":200});
@@ -217,23 +225,44 @@ async fn isolated_command_owns_the_slot_and_supports_cancel_after_handoff() {
     assert_eq!(&call(&c, "exec_command", slow).await["turn_id"], tid);
     call(&c, "turn_cancel", json!({"session_id":sid,"turn_id":tid})).await;
     assert_eq!(finish(&c, &sid, "slow").await["status"], "cancelled");
-    for (r, cmd, error) in [
+    assert!(!host.work("launches").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires Linux namespaces and Bubblewrap, run scripts/test-linux-checks.sh"]
+async fn isolated_command_bounds_and_filters_output_and_enforces_the_deadline() {
+    let host = prepared(3);
+    let c = host.client(false).await;
+    let sid = open(&c, "limits").await;
+    let args = |r: &str, cmd: &str| json!({"session_id":sid,"request_id":r,"cmd":cmd});
+    for (r, cmd, error, code) in [
         (
             "sensitive",
             "printf 'MODEL_CANARY' >&2; exit 9",
             "sensitive_output_withheld",
+            Some(9),
         ),
-        ("bytes", r"printf '\377'", "command_output_failed"),
+        ("bytes", r"printf '\377'", "command_output_failed", Some(0)),
+        (
+            "bad-exit",
+            r"printf '\377'; exit 3",
+            "command_output_failed",
+            Some(3),
+        ),
         (
             "limit",
             "while :; do printf 'too much output'; done",
             "command_output_limit",
+            None,
         ),
-        ("timeout", "sleep 30", "time_limit"),
+        ("timeout", "sleep 30", "time_limit", None),
     ] {
         call(&c, "exec_command", args(r, cmd)).await;
         let result = finish(&c, &sid, r).await;
         assert_eq!(result["error"], error, "{result}");
+        assert_eq!(result["exit_code"], json!(code), "{result}");
+        assert_eq!(receipt(&host, &result)["cli_exit_code"], json!(code));
         assert!(result.get("answer").is_none());
         assert!(result["command"]["output_sha256"].is_null());
     }
@@ -267,7 +296,7 @@ fn unusable_command_policy_never_falls_back_to_a_host_shell() {
 #[tokio::test]
 #[ignore = "requires Linux namespaces and Bubblewrap, run scripts/test-linux-checks.sh"]
 async fn isolated_command_preserves_shell_diagnostics_and_screens_private_paths() {
-    let h = prepared();
+    let h = prepared(10);
     let c = h.client(false).await;
     let sid = open(&c, "errors").await;
     for (key, cmd) in [

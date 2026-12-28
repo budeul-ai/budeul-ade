@@ -15,6 +15,10 @@ for bin in /bin/sh /bin/sleep; do
     cp -L "$lib" "$root/$lib"
   done < <(ldd "$bin" | awk '{for(i=1;i<=NF;i++) if($i ~ /^\//) print $i}')
 done
+# Resolve the absolute shell link inside the image, including on hosts
+# that have no matching executable under their own filesystem root.
+mv "$root/bin/sh" "$root/bin/ade-test-sh"
+ln -s /bin/ade-test-sh "$root/bin/sh"
 cat > "$root/usr/local/bin/ade-test-unit" <<'EOF'
 #!/bin/sh
 set -eu

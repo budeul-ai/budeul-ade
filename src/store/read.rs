@@ -38,13 +38,17 @@ pub(super) fn capabilities(
             .filter(|name| allowed(name))
             .collect::<Vec<_>>()
     );
+    result["resources"] = json!(grant.resources(cfg));
     if allowed("workspace_events") {
         let head = super::events::read(db, cfg, grant, Default::default())?.body;
-        if slot["status"] == "running" && head["pending_approvals"] != 0 {
-            slot["phase"] = json!("waiting_for_approval");
-        }
+        result["workspace_events"]["resources"] = result["resources"].clone();
         result["workspace_events"]["next_cursor"] = head["next_cursor"].clone();
-        result["workspace_events"]["pending_approvals"] = head["pending_approvals"].clone();
+        if let Some(count) = head["pending_approvals"].as_u64() {
+            if slot["status"] == "running" && count != 0 {
+                slot["phase"] = json!("waiting_for_approval");
+            }
+            result["workspace_events"]["pending_approvals"] = json!(count);
+        }
     }
     if allowed("turn_read") {
         result["execution_slot"] = slot;

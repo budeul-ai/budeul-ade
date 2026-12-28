@@ -227,7 +227,21 @@ impl Store {
             )
             .db()?;
         if count != 1 {
-            return Err(crate::Error::ApprovalUnavailable);
+            // Cancellation may have committed after the last supervisor poll
+            // but before this approval arrived. Only a confirmed cancellation
+            // request can take the normal process termination path.
+            let cancelling: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM turns WHERE id=?1 AND status='cancelling')",
+                    [turn],
+                    |r| r.get(0),
+                )
+                .db()?;
+            return Err(if cancelling {
+                crate::Error::Cancelled
+            } else {
+                crate::Error::ApprovalUnavailable
+            });
         }
         if let Some(saved) = &file {
             tx.execute(
@@ -256,5 +270,31 @@ impl Store {
             )
             .db()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Error, config::Role};
+    use rusqlite::Connection;
+
+    #[test]
+    fn cancellation_committed_before_an_approval_cannot_open_a_decision() {
+        let db = Store(Connection::open_in_memory().unwrap());
+        db.0.execute_batch(include_str!("../schema.sql")).unwrap();
+        db.0.execute_batch(
+            "INSERT INTO sessions (id,request_id) VALUES ('s','open');
+             INSERT INTO turns(id,session_id,request_id,prompt_hash,status,created_at)
+             VALUES ('t','s','edit','hash','cancelling',0);",
+        )
+        .unwrap();
+        let worker = Grant::client(Role::Worker, String::new());
+        let request = || db.request_permission("t", &worker, "Edit", "a.rs", now() + 120, None);
+        assert!(matches!(request(), Err(Error::Cancelled)));
+        assert_eq!(list(&db.0, &worker).unwrap()["count"], 0);
+        db.0.execute("UPDATE turns SET status='unknown'", [])
+            .unwrap();
+        assert!(matches!(request(), Err(Error::ApprovalUnavailable)));
     }
 }

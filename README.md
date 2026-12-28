@@ -129,9 +129,9 @@ credential to discover its current permissions.
 
 **For existing hosts**, add `"worker_features":["sessions","events"]` to
 the private configuration to restore session management and event
-subscriptions. Reconnect and refresh discovery. Workers that need to
-inspect preferences can opt into `settings`. Approval decisions require
-separate reviewer authority. See [all optional tools and upgrade
+subscriptions. Restart the listener, reconnect and refresh `tools/list`.
+Operators can grant workers preference access with `settings`. Approval
+decisions require separate reviewer authority. See [all optional tools and upgrade
 steps](docs/protocol.md#optional-tools-and-migration).
 
 For repository inspection choose [approved text and captured
@@ -165,10 +165,11 @@ Claude Code [ignores the token in bare mode](https://code.claude.com/docs/en/hea
 
 ## Review a change
 
-With `events` enabled, [subscribe to workspace activity](docs/protocol.md#workspace-events-and-approval-alerts)
-for progress and pending approval alerts. Call `workspace_events` after reconnect
-to recover changes. The [StoneTread watcher](examples/stonetread/README.md#watch-multiple-workspaces)
-supports several authenticated listeners.
+Enable `events` to [subscribe to workspace activity](docs/protocol.md#workspace-events-and-approval-alerts).
+Call `workspace_events` with the last cursor after reconnecting. Enable
+`approval_status` to inspect pending requests and subscribe to approval alerts.
+The [StoneTread watcher](examples/stonetread/README.md#watch-multiple-workspaces)
+uses both features to monitor several listeners.
 
 With `sessions` enabled, use [`session_history`](docs/protocol.md#batched-history) to read turns from up to 50 selected sessions. The [StoneTread reviewer](examples/stonetread/README.md#human-approval-over-mcp) can ask a person to allow or deny one pending edit and recover its recorded decision on reconnect.
 
