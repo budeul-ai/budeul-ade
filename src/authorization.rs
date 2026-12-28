@@ -38,6 +38,7 @@ pub enum WorkerFeature {
 }
 
 pub const EVENTS: &str = "ade://workspace/events";
+pub const TURN_STATUS: &str = "ade://workspace/turn-status";
 pub const APPROVALS: &str = "ade://workspace/approvals";
 
 // A request keeps only the verified fingerprint. The bearer is discarded at entry.
@@ -130,10 +131,14 @@ impl Grant {
     }
 
     pub fn resources(&self, cfg: &Config) -> Vec<&'static str> {
-        [(EVENTS, "workspace_events"), (APPROVALS, "approval_list")]
-            .into_iter()
-            .filter_map(|(uri, tool)| self.authorize_tool(cfg, tool).ok().map(|_| uri))
-            .collect()
+        [
+            (EVENTS, "workspace_events"),
+            (TURN_STATUS, "workspace_events"),
+            (APPROVALS, "approval_list"),
+        ]
+        .into_iter()
+        .filter_map(|(uri, tool)| self.authorize_tool(cfg, tool).ok().map(|_| uri))
+        .collect()
     }
 
     pub(crate) fn client(role: Role, proof: String) -> Self {

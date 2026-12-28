@@ -28,6 +28,9 @@ fn pending(db: &Connection, epoch: i64) -> Result<Vec<String>> {
 #[derive(Default, Clone, PartialEq, Eq)]
 pub struct Head {
     pub last: i64,
+    // The single execution slot makes the newest row the last transition,
+    // even if a whole turn starts and finishes between samples.
+    pub turn: Option<(i64, String)>,
     pub pending: Vec<String>,
     pub epoch: i64,
 }
@@ -57,6 +60,12 @@ impl Monitor {
                 .query_row("SELECT coalesce(max(rowid),0) FROM events", [], |r| {
                     r.get(0)
                 })
+                .db()?,
+            turn: tx
+                .prepare_cached("SELECT rowid,status FROM turns ORDER BY rowid DESC LIMIT 1")
+                .db()?
+                .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()
                 .db()?,
             pending: pending(&tx, epoch)?,
             epoch,
