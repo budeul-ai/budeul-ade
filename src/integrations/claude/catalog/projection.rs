@@ -1,36 +1,50 @@
 //! Map validated Claude Code choices to the operator's public model names.
-use super::{Catalog, Config, Preferences, public_id};
+use super::{Catalog, Config, Model, Preferences, public_id};
+
+/// Whether a listed selector runs exactly this canonical ID. A long-context
+/// selector can resolve to a bare ID, so its own suffix decides the variant.
+fn selects(row: &Model, id: &str) -> bool {
+    public_id(id)
+        && row.value != "default"
+        && row.resolved_model.trim_end_matches("[1m]") == id.trim_end_matches("[1m]")
+        && row.value.ends_with("[1m]") == id.ends_with("[1m]")
+}
+
+/// Give every operator alias the capabilities of one CLI row, preferring an
+/// exact selector. The allowlist remains the public surface. A private routing
+/// name never becomes either a choice or an observation.
+fn aliases(cfg: &Config, rows: &[Model]) -> Vec<Model> {
+    let mut found = vec![];
+    for (alias, id) in &cfg.execution.models {
+        let exact = rows
+            .iter()
+            .position(|row| row.value != "default" && row.value == *id);
+        if let Some(at) = exact.or_else(|| rows.iter().position(|row| selects(row, id))) {
+            found.push((at, alias));
+        }
+    }
+    // CLI order first, then alias order for names that share a row.
+    found.sort();
+    found
+        .into_iter()
+        .map(|(at, alias)| Model {
+            value: alias.clone(),
+            display_name: alias.clone(),
+            resolved_model: cfg
+                .public_models
+                .get(&rows[at].resolved_model)
+                .unwrap_or(alias)
+                .clone(),
+            efforts: rows[at].efforts.clone(),
+            supports_auto: rows[at].supports_auto,
+        })
+        .collect()
+}
 
 pub(super) fn project(cfg: &mut Config, mut catalog: Catalog, prefs: Preferences) {
     let explicit = !cfg.execution.models.is_empty();
-    catalog.models.retain_mut(|row| {
-        if !explicit && cfg.local() {
-            return true;
-        }
-        if row.value == "default" {
-            return false;
-        }
-        // The operator's allowlist remains the public surface. A private
-        // routing name never becomes either a choice or an observation.
-        if let Some((key, _)) = cfg
-            .execution
-            .models
-            .iter()
-            .find(|(_, id)| **id == row.value)
-        {
-            row.value = key.clone();
-            row.resolved_model = cfg
-                .public_models
-                .get(&row.resolved_model)
-                .cloned()
-                .unwrap_or_else(|| key.clone());
-            row.display_name = key.clone();
-            true
-        } else {
-            false
-        }
-    });
     if explicit || !cfg.local() {
+        catalog.models = aliases(cfg, &catalog.models);
         catalog.default_model = None;
         catalog.applied_model = None;
         catalog.applied_effort = None;
@@ -38,18 +52,10 @@ pub(super) fn project(cfg: &mut Config, mut catalog: Catalog, prefs: Preferences
     if !explicit && cfg.local() {
         // A profile can pin the whole canonical ID even when the CLI lists
         // the same model by family. Preserve both choices and their semantics.
-        if let Some(id) = prefs.model.as_deref().filter(|s| public_id(s))
+        if let Some(id) = prefs.model.as_deref()
             && catalog.models.len() < 32
             && !catalog.models.iter().any(|m| m.value == id)
-            && let Some(mut row) = catalog
-                .models
-                .iter()
-                .find(|m| {
-                    m.value != "default"
-                        && m.resolved_model.trim_end_matches("[1m]") == id.trim_end_matches("[1m]")
-                        && m.value.ends_with("[1m]") == id.ends_with("[1m]")
-                })
-                .cloned()
+            && let Some(mut row) = catalog.models.iter().find(|m| selects(m, id)).cloned()
         {
             row.value = id.into();
             row.display_name = id.into();
@@ -105,4 +111,118 @@ pub(super) fn project(cfg: &mut Config, mut catalog: Catalog, prefs: Preferences
     cfg.legacy_catalog = false;
     catalog.available = !catalog.models.is_empty();
     cfg.model_catalog = Some(catalog);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Error, Result,
+        execution::{Effort, ResolvedExecution},
+    };
+    use serde_json::{Value, json};
+
+    fn config(models: Value) -> Config {
+        serde_json::from_value(json!({
+            "listen":"127.0.0.1:0","workspace_id":"demo","generation":1,"access":"local",
+            "workspace":"/work","runner_home":"/home","state_dir":"/state",
+            "claude_path":"/tool","execution":{"auto":true,"models":models}
+        }))
+        .unwrap()
+    }
+
+    // Every selector resolves to the same bare ID, including a long one.
+    fn row(value: &str, efforts: &[Effort], auto: bool) -> Model {
+        Model {
+            value: value.into(),
+            display_name: "CLI label".into(),
+            resolved_model: "claude-opus-5-6".into(),
+            efforts: Some(efforts.to_vec()),
+            supports_auto: Some(auto),
+        }
+    }
+
+    fn listed(models: Vec<Model>) -> Catalog {
+        Catalog {
+            models,
+            ..Default::default()
+        }
+    }
+
+    fn names(cfg: &Config) -> Vec<&str> {
+        let catalog = cfg.model_catalog.as_ref().unwrap();
+        catalog.models.iter().map(|m| m.value.as_str()).collect()
+    }
+
+    fn resolve(cfg: &Config, options: Value) -> Result<ResolvedExecution> {
+        cfg.resolve(None, &serde_json::from_value(options).unwrap())
+    }
+
+    #[test]
+    fn every_alias_enforces_the_capabilities_of_its_own_row() {
+        let mut cfg = config(json!({
+            "current":"claude-opus-5-6","family":"opus","long":"claude-opus-5-6[1m]",
+            "old":"claude-opus-5-5","plain":"default","same":"claude-opus-5-6"
+        }));
+        let routes = cfg.execution.models.clone();
+        let rows = vec![
+            row("default", &[Effort::Max], true),
+            row("opus[1m]", &[Effort::Max], true),
+            row("opus", &[Effort::High], false),
+        ];
+        project(&mut cfg, listed(rows), Preferences::default());
+        // CLI order, then alias order. "old" and "plain" match no selector.
+        assert_eq!(names(&cfg), ["long", "current", "family", "same"]);
+        assert_eq!(cfg.execution.models, routes);
+        assert!(!json!(cfg.model_catalog).to_string().contains("claude-"));
+        for alias in ["current", "family", "same"] {
+            resolve(&cfg, json!({"model":alias,"effort":"high"})).unwrap();
+            assert!(matches!(
+                resolve(&cfg, json!({"model":alias,"effort":"max"})),
+                Err(Error::EffortUnavailable)
+            ));
+            assert!(matches!(
+                resolve(&cfg, json!({"model":alias,"permission_mode":"auto"})),
+                Err(Error::PermissionModeUnavailable)
+            ));
+        }
+        resolve(&cfg, json!({"model":"long","effort":"max"})).unwrap();
+        resolve(&cfg, json!({"model":"long","permission_mode":"auto"})).unwrap();
+    }
+
+    #[test]
+    fn exact_selector_beats_a_canonical_match_and_keeps_the_public_label() {
+        let mut cfg = config(json!({"family":"opus","pinned":"claude-opus-5-6"}));
+        cfg.public_models
+            .insert("claude-opus-5-6".into(), "Opus".into());
+        let rows = vec![
+            row("opus", &[Effort::High], true),
+            row("claude-opus-5-6", &[Effort::Low], true),
+        ];
+        project(&mut cfg, listed(rows), Preferences::default());
+        assert_eq!(names(&cfg), ["family", "pinned"]);
+        assert!(matches!(
+            resolve(&cfg, json!({"model":"pinned","effort":"high"})),
+            Err(Error::EffortUnavailable)
+        ));
+        let catalog = cfg.model_catalog.as_ref().unwrap();
+        assert!(catalog.models.iter().all(|m| m.resolved_model == "Opus"));
+    }
+
+    #[test]
+    fn personal_pin_never_borrows_the_long_context_row() {
+        let mut cfg = config(json!({}));
+        let mut prefs = Preferences::default();
+        let rows = vec![
+            row("opus[1m]", &[Effort::Max], true),
+            row("opus", &[Effort::High], false),
+        ];
+        prefs.model = Some("claude-opus-5-6".into());
+        project(&mut cfg, listed(rows), prefs);
+        assert_eq!(names(&cfg), ["opus[1m]", "opus", "claude-opus-5-6"]);
+        assert!(matches!(
+            resolve(&cfg, json!({"effort":"max"})),
+            Err(Error::EffortUnavailable)
+        ));
+    }
 }
