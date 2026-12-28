@@ -317,8 +317,20 @@ Use `execution.models` for the public selection keys. The special default row
 describes the CLI fallback. Omit an override to inherit a selection.
 
 Only a local first-party configuration without a fixed list can discover
-new public choices. An explicit list remains authoritative. Private provider
-routing is never probed or added automatically. The listener caches a result
+new public choices. An explicit list remains authoritative. For every
+configured alias, ADE first looks for the exact CLI selector. A full model
+ID can also match a family selector that resolves to that version. A
+`[1m]` selector can report the base ID, but a standard selector cannot
+supply limits for a long-context selection. The `default` entry alone
+never supplies an alias. Matching rows follow CLI order, then public name.
+
+Each matching alias inherits the CLI's Effort and Auto limits. This can
+reject a previously accepted setting for a pinned version or second alias
+when the CLI reports it as unsupported. Unlisted routes remain configured
+and keep the existing behavior for unknown limits. Execution still uses
+the operator's original route.
+
+Private provider routing is never probed or added automatically. The listener caches a result
 for five minutes and an unavailable result for 15 seconds. A changed
 environment or launcher invalidates reuse. A changed executable requires
 re-approval. A settings client or owner may force refresh with

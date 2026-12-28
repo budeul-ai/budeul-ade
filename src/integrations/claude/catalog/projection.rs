@@ -1,13 +1,18 @@
 //! Map validated Claude Code choices to the operator's public model names.
 use super::{Catalog, Config, Model, Preferences, public_id};
 
-/// Whether a listed selector runs exactly this canonical ID. A long-context
-/// selector can resolve to a bare ID, so its own suffix decides the variant.
-fn selects(row: &Model, id: &str) -> bool {
-    public_id(id)
-        && row.value != "default"
-        && row.resolved_model.trim_end_matches("[1m]") == id.trim_end_matches("[1m]")
-        && row.value.ends_with("[1m]") == id.ends_with("[1m]")
+/// The CLI can report a bare ID for a long-context selector. The reverse
+/// would attach a long-context model's limits to a standard selection.
+fn pinned_row(rows: &[Model], id: &str) -> Option<usize> {
+    if !public_id(id) {
+        return None;
+    }
+    let long = id.strip_suffix("[1m]");
+    rows.iter().position(|row| {
+        row.value != "default"
+            && row.value.ends_with("[1m]") == long.is_some()
+            && (row.resolved_model == id || long == Some(row.resolved_model.as_str()))
+    })
 }
 
 /// Give every operator alias the capabilities of one CLI row, preferring an
@@ -19,7 +24,7 @@ fn aliases(cfg: &Config, rows: &[Model]) -> Vec<Model> {
         let exact = rows
             .iter()
             .position(|row| row.value != "default" && row.value == *id);
-        if let Some(at) = exact.or_else(|| rows.iter().position(|row| selects(row, id))) {
+        if let Some(at) = exact.or_else(|| pinned_row(rows, id)) {
             found.push((at, alias));
         }
     }
@@ -48,15 +53,15 @@ pub(super) fn project(cfg: &mut Config, mut catalog: Catalog, prefs: Preferences
         catalog.default_model = None;
         catalog.applied_model = None;
         catalog.applied_effort = None;
-    }
-    if !explicit && cfg.local() {
+    } else {
         // A profile can pin the whole canonical ID even when the CLI lists
         // the same model by family. Preserve both choices and their semantics.
         if let Some(id) = prefs.model.as_deref()
             && catalog.models.len() < 32
             && !catalog.models.iter().any(|m| m.value == id)
-            && let Some(mut row) = catalog.models.iter().find(|m| selects(m, id)).cloned()
+            && let Some(at) = pinned_row(&catalog.models, id)
         {
+            let mut row = catalog.models[at].clone();
             row.value = id.into();
             row.display_name = id.into();
             catalog.models.push(row);
@@ -71,8 +76,6 @@ pub(super) fn project(cfg: &mut Config, mut catalog: Catalog, prefs: Preferences
                     .or_insert(item.resolved_model.clone());
             }
         }
-    }
-    if cfg.local() && !explicit {
         let defaults = &mut cfg.execution.defaults;
         catalog.preference_unavailable = prefs.unsupported_model;
         if defaults.model.is_none()
@@ -210,14 +213,27 @@ mod tests {
     }
 
     #[test]
+    fn a_conflicting_context_cannot_supply_limits_for_either_pinned_version() {
+        let mut cfg = config(json!({
+            "base":"claude-opus-5-6","long":"claude-opus-5-6[1m]"
+        }));
+        let mut ambiguous = row("opus", &[Effort::High], true);
+        ambiguous.resolved_model.push_str("[1m]");
+        project(&mut cfg, listed(vec![ambiguous]), Preferences::default());
+        assert!(names(&cfg).is_empty());
+    }
+
+    #[test]
     fn personal_pin_never_borrows_the_long_context_row() {
         let mut cfg = config(json!({}));
-        let mut prefs = Preferences::default();
         let rows = vec![
             row("opus[1m]", &[Effort::Max], true),
             row("opus", &[Effort::High], false),
         ];
-        prefs.model = Some("claude-opus-5-6".into());
+        let prefs = Preferences {
+            model: Some("claude-opus-5-6".into()),
+            ..Default::default()
+        };
         project(&mut cfg, listed(rows), prefs);
         assert_eq!(names(&cfg), ["opus[1m]", "opus", "claude-opus-5-6"]);
         assert!(matches!(

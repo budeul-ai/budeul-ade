@@ -255,3 +255,59 @@ async fn private_routing_never_inherits_an_unrelated_personal_model() {
     let args: Value = serde_json::from_str(done["answer"].as_str().unwrap()).unwrap();
     assert!(args[0].is_null() && args[1].is_null());
 }
+
+#[tokio::test]
+async fn pinned_model_ids_and_aliases_share_discovered_limits_without_exposing_routes() {
+    let h = Host::configured(|cfg| {
+        cfg["model_discovery"] = json!(true);
+        cfg["execution"] = json!({"models":{
+            "current":"claude-sonnet-5-6","family":"sonnet","same":"claude-sonnet-5-6",
+            "old":"claude-sonnet-4-5","long":"claude-fable-5-2[1m]","plain":"claude-fable-5-2",
+            "sibling":"sonnet","private":"private-route-CANARY"
+        }});
+    });
+    let c = h.client(false).await;
+    let caps = call(&c, "workspace_capabilities", json!({})).await;
+    let catalog = &caps["execution"]["model_catalog"];
+    assert_eq!(catalog["available"], true);
+    let rows = catalog["models"].as_array().unwrap();
+    let mut keys: Vec<_> = rows
+        .iter()
+        .map(|row| row["value"].as_str().unwrap())
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["current", "family", "long", "same", "sibling"]);
+    for row in rows {
+        assert_eq!(row["display_name"], row["value"]);
+        assert_eq!(row["resolved_model"], row["value"]);
+        if row["value"] != "long" {
+            assert_eq!(row["efforts"], json!(["low", "medium"]));
+        }
+    }
+    assert!(!catalog.to_string().contains("sonnet"));
+    assert!(!catalog.to_string().contains("fable"));
+    let sid = open(&c, "pinned").await;
+    for model in ["current", "same", "family", "sibling"] {
+        rejected(
+            &c,
+            "turn_start",
+            json!({"session_id":sid,"request_id":"test","prompt":"inspect-options",
+            "options":{"model":model,"effort":"high"}}),
+            "effort_unavailable",
+        )
+        .await;
+    }
+    assert!(!h.work("launches").exists());
+    call(
+        &c,
+        "turn_start",
+        json!({"session_id":sid,"request_id":"test","prompt":"inspect-options",
+        "options":{"model":"current","effort":"medium"}}),
+    )
+    .await;
+    let turn = finish(&c, &sid, "test").await;
+    let args: Value = serde_json::from_str(turn["answer"].as_str().unwrap()).unwrap();
+    assert_eq!(args[0], "claude-sonnet-5-6");
+    assert_eq!(args[1], "medium");
+    assert_eq!(h.launches(), 1);
+}
