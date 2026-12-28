@@ -39,8 +39,7 @@ for binary in budeul-ade budeul-ade-desktop; do
   exe="$app/Contents/MacOS/$binary"
   test -x "$exe"
   if [[ "$arch" == universal ]]; then
-    archs=" $(lipo -archs "$exe") "
-    [[ "$archs" == *" arm64 "* && "$archs" == *" x86_64 "* ]]
+    scripts/verify-macos-slices.sh "$exe" || exit 1
   fi
 done
 "$app/Contents/MacOS/budeul-ade" --version

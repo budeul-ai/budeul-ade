@@ -48,7 +48,7 @@ turns and saved receipts survive changes to `worker_features`.
 | Configuration | Additional worker tools |
 | --- | --- |
 | `worker_features` contains `sessions` | `session_list`, `session_history`, `session_close` |
-| `events` | `workspace_events` and journal cursor notifications |
+| `events` | `workspace_events` plus journal and turn status notifications |
 | `settings` | `session_settings` and read-only `workspace_settings` |
 | `approval_status` | `approval_list`, pending counts and approval notifications |
 | `legacy_resume` | `session_list` and `session_resume` for eligible historical denials |
@@ -75,7 +75,8 @@ The separate operator console keeps its own controls.
 
 Calls by name are checked independently of discovery. Disabled groups return
 `tool_disabled`. Existing feature-specific denials include `queue_disabled`,
-`checks_disabled`, `artifact_unavailable` and `workspace_file_unavailable`.
+`checks_disabled`, `commands_disabled`, `artifact_unavailable` and
+`workspace_file_unavailable`.
 Role errors include `reviewer_read_only`, `settings_only` and
 `approval_forbidden`. Resource permissions are enforced on `resources/list`,
 `resources/read` and `subscriptions/listen`. The transport can advertise
@@ -92,16 +93,16 @@ A replacement worker should match the returned session with its own assignment r
 ## Workspace events and approval alerts
 
 `workspace_capabilities.resources` lists the URIs available to this caller.
-The journal resource requires `workspace_events`. The approval resource
+The journal and turn status resources require `workspace_events`. The approval resource
 requires `approval_list`. With approval access, a pending edit sets
 `execution_slot.phase` to `waiting_for_approval` even when journal access
-is off. If a subscription requests
-both, only permitted URIs are acknowledged. The URIs carry no credentials
+is off. The listener acknowledges only the permitted subset of requested URIs. The URIs carry no credentials
 or private file paths.
 
 | URI | Read result | Invalidation |
 | --- | --- | --- |
 | `ade://workspace/events` | Current turn journal cursor | A committed turn event advances the journal. |
+| `ade://workspace/turn-status` | Slot `state`, active `status` and an optional `phase` with approval visibility | Turn identity, lifecycle status or pending decisions change. Progress alone is silent. |
 | `ade://workspace/approvals` | Number of pending approvals | The set of active, unexpired decision IDs changes. |
 
 With [MCP 2026-07-28 subscriptions](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/subscriptions)
@@ -114,6 +115,22 @@ tool arguments or answers. The stream closes on authority loss, cancellation
 or listener shutdown. Closing it never cancels a turn. Up to eight active
 subscription streams are allowed per listener. A saturated stream returns
 `subscription_limit`. Settings credentials cannot inspect activity.
+
+### Follow one long-running turn
+
+1. Save the assignment, session and request ID before starting work. Check
+   for `ade://workspace/turn-status` in `workspace_capabilities.resources`.
+2. Subscribe to that URI, verify its acknowledgement and **then** call
+   `turn_read` with the saved IDs, `view: "status"` and `wait_ms: 0`. This
+   catches a turn that finished while the subscription was opening.
+3. Recheck that same turn on each hint. A first hint can describe an earlier
+   sample. The resource covers the whole workspace, so even an idle slot
+   cannot certify the outcome of a specific request. Only a recorded terminal
+   status can do that. Route each new approval ID to the reviewer.
+4. On disconnect, revalidate the assignment and repeat from step 2. Use a
+   bounded watchdog for silent transports. If subscriptions are unavailable,
+   use bounded `turn_read` waits. Never resubmit a start to recover status.
+   Stop on revoked access or an `unknown` outcome.
 
 A native client using either protocol version can read the same journal
 through `workspace_events`. Legacy initialize clients can use its bounded
@@ -291,7 +308,7 @@ stays out of assistant progress and session history. A receipt records the
 command metadata separately from `answer_sha256`. Never send secrets in a
 command. The command text is hashed for replay. A command may echo its input.
 
-No policy gives `commands_disabled`. Invalid routing fields and extra arguments
+A missing `commands` policy returns `commands_disabled`. Invalid routing fields and extra arguments
 give `invalid_arguments`. Isolation failure gives `command_isolation_unavailable`.
 An oversized stream (over 24 KiB), invalid UTF-8 or screened output yields
 `command_output_limit`, `command_output_failed` or `sensitive_output_withheld`.

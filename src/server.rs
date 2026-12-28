@@ -5,8 +5,8 @@ mod ui;
 
 use crate::{
     Result,
-    authorization::{APPROVALS, EVENTS},
-    command::{Action, PendingApprovals},
+    authorization::{APPROVALS, EVENTS, TURN_STATUS},
+    command::{Action, Discovery, PendingApprovals},
     config::{Config, Grant},
     protocol,
     store::{self, Store},
@@ -190,10 +190,10 @@ impl ServerHandler for Endpoint {
             .resources(&self.ade.cfg)
             .into_iter()
             .map(|uri| {
-                let name = if uri == EVENTS {
-                    "Workspace events"
-                } else {
-                    "Pending approvals"
+                let name = match uri {
+                    EVENTS => "Workspace events",
+                    TURN_STATUS => "Turn status",
+                    _ => "Pending approvals",
                 };
                 Resource::new(uri, name).with_mime_type("application/json")
             })
@@ -208,6 +208,16 @@ impl ServerHandler for Endpoint {
     ) -> std::result::Result<ReadResourceResponse, ErrorData> {
         let action = match request.uri.as_str() {
             EVENTS => Action::Events(Default::default()),
+            TURN_STATUS => {
+                self.grant
+                    .authorize_tool(&self.ade.cfg, "workspace_events")
+                    .map_err(|e| ErrorData::invalid_request(e.code(), None))?;
+                Action::Capabilities(Discovery {
+                    status_only: true,
+                    refresh_models: false,
+                    preview: None,
+                })
+            }
             APPROVALS => Action::Approvals(PendingApprovals { wait_ms: 0 }),
             _ => return Err(ErrorData::resource_not_found("unknown_resource", None)),
         };
@@ -217,10 +227,20 @@ impl ServerHandler for Endpoint {
                 .await
                 .map_err(|_| ErrorData::internal_error("internal_error", None))?
                 .map_err(|e| ErrorData::invalid_request(e.code(), None))?;
-        let body = if request.uri == EVENTS {
-            json!({"cursor":head["next_cursor"]})
-        } else {
-            json!({"pending_approvals":head["count"]})
+        let body = match request.uri.as_str() {
+            EVENTS => json!({"cursor":head["next_cursor"]}),
+            TURN_STATUS => {
+                // No identifiers, event text or approval details. Clients
+                // retrieve the authoritative outcome with a pinned turn_read.
+                let mut status = json!({"state":head["execution_slot"]["state"]});
+                for key in ["status", "phase"] {
+                    if let Some(value) = head["execution_slot"].get(key) {
+                        status[key] = value.clone();
+                    }
+                }
+                status
+            }
+            _ => json!({"pending_approvals":head["count"]}),
         };
         Ok(ReadResourceResponse::Complete(ReadResourceResult::new(
             vec![

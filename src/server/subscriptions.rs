@@ -3,7 +3,7 @@
 use super::Ade;
 use crate::{
     Result,
-    authorization::{APPROVALS, EVENTS},
+    authorization::{APPROVALS, EVENTS, TURN_STATUS},
     config::{Config, Grant},
     store::events::{Head, Monitor},
 };
@@ -138,6 +138,13 @@ impl Ade {
             .try_acquire()
             .map_err(|_| ErrorData::internal_error("subscription_limit", None))?;
         let mut changes = self.hub.subscribe();
+        // A commit can land between acknowledging the subscription and
+        // registering this receiver. Include the current sampled head.
+        if uris.iter().any(|uri| uri == TURN_STATUS)
+            && matches!(&*changes.borrow(), Signal::Update(_))
+        {
+            changes.mark_changed();
+        }
         let mut last = Head::default();
         let sink = ctx.sink();
         // A busy event journal must not reset the timer for a client that
@@ -159,12 +166,17 @@ impl Ade {
             }
             let next = match changes.borrow_and_update().clone() {
                 Signal::Update(head) if head.epoch == grant.epoch => head,
+                // The shared monitor sleeps with no subscribers. A cached
+                // sample (or one already in flight during handoff) can predate
+                // this grant. A newer epoch still terminates an old stream.
+                Signal::Update(head) if head.epoch < grant.epoch => continue,
                 Signal::Idle => continue,
                 _ => break,
             };
             for uri in uris {
                 let changed = match uri.as_str() {
                     EVENTS => last.last != next.last,
+                    TURN_STATUS => last.turn != next.turn || last.pending != next.pending,
                     APPROVALS => last.pending != next.pending,
                     _ => false,
                 };

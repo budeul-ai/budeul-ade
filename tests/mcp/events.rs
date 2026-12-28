@@ -5,6 +5,7 @@ use rmcp::{
 };
 
 const EVENTS: &str = "ade://workspace/events";
+const TURN_STATUS: &str = "ade://workspace/turn-status";
 const APPROVALS: &str = "ade://workspace/approvals";
 async fn update(subscription: &mut Subscription, uri: &str) {
     let frame = timeout(Duration::from_secs(4), subscription.next())
@@ -34,7 +35,7 @@ async fn modern_mcp_pushes_exact_resource_updates_and_closes_on_handoff() {
             .iter()
             .map(|r| r.uri.as_str())
             .collect::<Vec<_>>(),
-        [EVENTS, APPROVALS]
+        [EVENTS, TURN_STATUS, APPROVALS]
     );
     assert_eq!(
         c.peer_info()
@@ -257,7 +258,7 @@ async fn resource_reads_and_subscriptions_require_event_access() {
     let h = Host::new();
     let c = h.client(false).await;
     assert!(c.list_all_resources().await.unwrap().is_empty());
-    for uri in [EVENTS, APPROVALS] {
+    for uri in [EVENTS, TURN_STATUS, APPROVALS] {
         let error = c
             .read_resource(ReadResourceRequestParams::new(uri))
             .await
@@ -267,7 +268,7 @@ async fn resource_reads_and_subscriptions_require_event_access() {
     let subscription = c
         .listen(
             SubscriptionFilter::builder()
-                .resource_subscriptions([EVENTS, APPROVALS])
+                .resource_subscriptions([EVENTS, TURN_STATUS, APPROVALS])
                 .build(),
         )
         .await;
@@ -294,15 +295,27 @@ async fn resource_discovery_reads_and_acknowledgements_match_independent_grants(
         });
         let c = h.client(false).await;
         let inventory = c.list_all_resources().await.unwrap();
+        let resources = if allowed == EVENTS {
+            vec![EVENTS, TURN_STATUS]
+        } else {
+            vec![APPROVALS]
+        };
         assert_eq!(
             inventory
                 .iter()
                 .map(|item| item.uri.as_str())
                 .collect::<Vec<_>>(),
-            [allowed]
+            resources
         );
         let caps = call(&c, "workspace_capabilities", json!({"status_only":true})).await;
-        assert_eq!(caps["resources"], json!([allowed]));
+        assert_eq!(caps["resources"], json!(resources));
+        if allowed == APPROVALS {
+            assert!(
+                c.read_resource(ReadResourceRequestParams::new(TURN_STATUS))
+                    .await
+                    .is_err()
+            );
+        }
         assert!(!caps.to_string().contains(hidden));
         let denied = c
             .read_resource(ReadResourceRequestParams::new(hidden))
@@ -312,7 +325,7 @@ async fn resource_discovery_reads_and_acknowledgements_match_independent_grants(
         let mut stream = c
             .listen(
                 SubscriptionFilter::builder()
-                    .resource_subscriptions([EVENTS, APPROVALS])
+                    .resource_subscriptions([EVENTS, TURN_STATUS, APPROVALS])
                     .build(),
             )
             .await
@@ -323,7 +336,7 @@ async fn resource_discovery_reads_and_acknowledgements_match_independent_grants(
                 .resource_subscriptions
                 .as_deref()
                 .unwrap(),
-            [allowed]
+            resources
         );
         let sid = open(&c, "s").await;
         let active=call(&c,"turn_start",json!({"session_id":sid,"request_id":"edit","prompt":"write","options":{"permission_mode":"manual"}})).await;
@@ -362,4 +375,152 @@ async fn resource_discovery_reads_and_acknowledgements_match_independent_grants(
             "{feature}: {final_state}"
         );
     }
+}
+
+#[tokio::test]
+async fn turn_status_ignores_progress_and_wakes_at_completion() {
+    let host = Host::features(&["events"]);
+    let c = host.client(false).await;
+    let status = || async {
+        let result = c
+            .read_resource(ReadResourceRequestParams::new(TURN_STATUS))
+            .await
+            .unwrap();
+        let body = serde_json::to_value(result).unwrap();
+        serde_json::from_str::<Value>(body["contents"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(status().await, json!({"state":"idle"}));
+    let mut changes = c
+        .listen(
+            SubscriptionFilter::builder()
+                .resource_subscription(TURN_STATUS)
+                .build(),
+        )
+        .await
+        .unwrap();
+    let session = open(&c, "progress-session").await;
+    start(&c, &session, "work", "steady-progress").await;
+    update(&mut changes, TURN_STATUS).await;
+    // Drain a possible queued -> running change, then show that progress
+    // is still advancing on the original journal without status invalidations.
+    while timeout(Duration::from_millis(300), changes.next())
+        .await
+        .is_ok_and(|r| matches!(r, Ok(Some(_))))
+    {}
+    assert_eq!(status().await, json!({"state":"busy","status":"running"}));
+    let before = call(&c, "workspace_events", json!({})).await;
+    assert!(
+        timeout(Duration::from_millis(500), changes.next())
+            .await
+            .is_err()
+    );
+    let more = call(
+        &c,
+        "workspace_events",
+        json!({"cursor":before["next_cursor"]}),
+    )
+    .await;
+    assert!(
+        more["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "progress")
+    );
+    fs::write(host.work("release"), "done").unwrap();
+    update(&mut changes, TURN_STATUS).await;
+    assert_eq!(status().await, json!({"state":"idle"}));
+    assert_eq!(finish(&c, &session, "work").await["status"], "succeeded");
+    // No later commit can wake this second stream. The current sampled
+    // state must cover the gap between the ACK and receiver registration.
+    let mut later = c
+        .listen(
+            SubscriptionFilter::builder()
+                .resource_subscription(TURN_STATUS)
+                .build(),
+        )
+        .await
+        .unwrap();
+    update(&mut later, TURN_STATUS).await;
+    let legacy = host.client(true).await;
+    let resource = legacy
+        .read_resource(ReadResourceRequestParams::new(TURN_STATUS))
+        .await
+        .unwrap();
+    let body = serde_json::to_value(resource).unwrap();
+    assert_eq!(body["contents"][0]["text"], r#"{"state":"idle"}"#);
+    assert_eq!(host.launches(), 1);
+}
+
+#[tokio::test]
+async fn turn_status_reports_approval_and_cancellation_without_disclosing_a_proposal() {
+    let host = Host::configured(|cfg| {
+        cfg["worker_features"] = json!(["events", "approval_status"]);
+        cfg["tools"] = json!("edit");
+    });
+    let c = host.client(false).await;
+    let mut changes = c
+        .listen(
+            SubscriptionFilter::builder()
+                .resource_subscription(TURN_STATUS)
+                .build(),
+        )
+        .await
+        .unwrap();
+    let session = open(&c, "approvals").await;
+    let turn=call(&c,"turn_start",json!({"session_id":session, "request_id":"manual","prompt":"write","options":{"permission_mode":"manual"}})).await;
+    loop {
+        update(&mut changes, TURN_STATUS).await;
+        let result = c
+            .read_resource(ReadResourceRequestParams::new(TURN_STATUS))
+            .await
+            .unwrap();
+        let body = serde_json::to_value(result).unwrap();
+        let status: Value =
+            serde_json::from_str(body["contents"][0]["text"].as_str().unwrap()).unwrap();
+        if status["phase"] == "waiting_for_approval" {
+            assert_eq!(
+                status,
+                json!({"state":"busy","status":"running","phase":"waiting_for_approval"})
+            );
+            break;
+        }
+    }
+    call(
+        &c,
+        "turn_cancel",
+        json!({"session_id":session,"turn_id":turn["turn_id"]}),
+    )
+    .await;
+    update(&mut changes, TURN_STATUS).await;
+    assert_eq!(finish(&c, &session, "manual").await["status"], "cancelled");
+    assert!(!host.work("review.txt").exists());
+}
+
+#[tokio::test]
+async fn a_new_status_observer_survives_a_cached_head_from_the_previous_epoch() {
+    let mut host = Host::features(&["events"]);
+    let client = host.client(false).await;
+    let filter = || {
+        SubscriptionFilter::builder()
+            .resource_subscription(TURN_STATUS)
+            .build()
+    };
+    let mut initial = client.listen(filter()).await.unwrap();
+    let sid = open(&client, "first-owner").await;
+    start(&client, &sid, "one", "hello").await;
+    finish(&client, &sid, "one").await;
+    update(&mut initial, TURN_STATUS).await;
+    initial.cancel().await.unwrap();
+    // With no subscribers the monitor stops sampling. The cached state still
+    // belongs to the previous epoch when the next owner opens a stream.
+    sleep(Duration::from_millis(350)).await;
+    host.token = Uuid::new_v4().to_string();
+    host.issue(2, now() + 120);
+    let next = host.client(false).await;
+    let mut stream = next.listen(filter()).await.unwrap();
+    update(&mut stream, TURN_STATUS).await;
+    start(&next, &sid, "two", "hello").await;
+    update(&mut stream, TURN_STATUS).await;
+    assert_eq!(finish(&next, &sid, "two").await["status"], "succeeded");
 }

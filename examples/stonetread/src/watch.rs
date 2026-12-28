@@ -14,6 +14,59 @@ use std::io::{self, Write};
 
 const SIGNALS: [&str; 2] = ["ade://workspace/events", "ade://workspace/approvals"];
 
+/// Keep the MCP client alive for exactly the lifetime of its subscription.
+/// Drop the stream first so rmcp can unregister the request.
+pub struct Feed {
+    pub stream: rmcp::service::Subscription,
+    _client: rmcp::service::RunningService<rmcp::RoleClient, ClientConfig>,
+}
+
+pub async fn listen(
+    port: u16,
+    token: &str,
+    signals: &[&str],
+) -> std::result::Result<Feed, Box<dyn std::error::Error + Send + Sync>> {
+    let transport = StreamableHttpClientTransport::with_client(
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?,
+        StreamableHttpClientTransportConfig::with_uri(format!("http://127.0.0.1:{port}/mcp"))
+            .auth_header(token.to_owned()),
+    );
+    let client = tokio::time::timeout(
+        Duration::from_secs(10),
+        ClientConfig::default().serve_with_lifecycle(
+            transport,
+            ClientLifecycleMode::Discover {
+                preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+            },
+        ),
+    )
+    .await??;
+    let feed = tokio::time::timeout(
+        Duration::from_secs(10),
+        client.listen(
+            SubscriptionFilter::builder()
+                .resource_subscriptions(signals.iter().copied())
+                .build(),
+        ),
+    )
+    .await??;
+    let accepted = feed
+        .acknowledged()
+        .resource_subscriptions
+        .as_deref()
+        .unwrap_or_default();
+    if !signals.iter().all(|s| accepted.iter().any(|v| v == s)) {
+        return Err("ADE workspace subscriptions unavailable".into());
+    }
+    Ok(Feed {
+        stream: feed,
+        _client: client,
+    })
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Source {
@@ -50,41 +103,9 @@ impl Source {
     }
 
     async fn stream(&mut self, port: u16, token: &str) -> Result<()> {
-        let transport = StreamableHttpClientTransport::with_client(
-            reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?,
-            StreamableHttpClientTransportConfig::with_uri(format!("http://127.0.0.1:{port}/mcp"))
-                .auth_header(token.to_owned()),
-        );
-        let client = tokio::time::timeout(
-            Duration::from_secs(10),
-            ClientConfig::default().serve_with_lifecycle(
-                transport,
-                ClientLifecycleMode::Discover {
-                    preferred_versions: vec![ProtocolVersion::V_2026_07_28],
-                },
-            ),
-        )
-        .await??;
-        let mut feed = tokio::time::timeout(
-            Duration::from_secs(10),
-            client.listen(
-                SubscriptionFilter::builder()
-                    .resource_subscriptions(SIGNALS)
-                    .build(),
-            ),
-        )
-        .await??;
-        let accepted = feed
-            .acknowledged()
-            .resource_subscriptions
-            .as_deref()
-            .unwrap_or_default();
-        if !SIGNALS.iter().all(|s| accepted.iter().any(|v| v == s)) {
-            return Err("ADE workspace subscriptions unavailable".into());
-        }
+        let mut feed = listen(port, token, &SIGNALS)
+            .await
+            .map_err(|_| "ADE workspace subscriptions unavailable")?;
         let mut previous = None;
         let mut first = true;
         loop {
@@ -115,7 +136,7 @@ impl Source {
                     first = false;
                 }
                 if page["has_more"] != true {
-                    match feed.next().await? {
+                    match feed.stream.next().await? {
                         Some(ServerNotification::ResourceUpdatedNotification(frame))
                             if SIGNALS.contains(&frame.params.uri.as_str()) => {}
                         _ => {

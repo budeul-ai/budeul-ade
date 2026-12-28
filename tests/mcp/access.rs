@@ -372,7 +372,22 @@ async fn discovery_is_scoped_to_each_client_on_the_same_endpoint() {
             assert!(schema("workspace_settings")["properties"]["settings"].is_object());
         }
         let resources = client.list_all_resources().await.unwrap();
-        assert_eq!(resources.len(), if role == "settings" { 0 } else { 2 });
+        let expected = if role == "settings" {
+            vec![]
+        } else {
+            vec![
+                "ade://workspace/events",
+                "ade://workspace/turn-status",
+                "ade://workspace/approvals",
+            ]
+        };
+        assert_eq!(
+            resources
+                .iter()
+                .map(|item| item.uri.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
         let caps = call(&client, "workspace_capabilities", json!({})).await;
         assert_eq!(caps["caller"]["role"], role);
         assert_eq!(caps["caller"]["can_review"], role == "reviewer");

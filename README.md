@@ -101,6 +101,20 @@ An optional [Codex CLI exercise](docs/codex.md) uses an authenticated Codex agen
 
 With a sibling [StoneTread](https://github.com/budeul-ai/stonetread) checkout and Rust 1.100+, run `python3 examples/stonetread/run.py`. A scripted controller uses StoneTread's Runtime and MCP toolset to retry two starts, discover the session, check the answer and close it. See [the example](examples/stonetread/README.md) for the optional live trial, including a GPT-6.1 Terra planner using the OpenAI Responses API and a separate loopback protocol fixture. The ADE server has no framework dependency.
 
+For development trials, the [live controller](examples/stonetread/README.md#review-a-repository-with-a-live-model)
+can use Claude Code on the host as a StoneTread planner. This consumes
+model quota and requires the separate debug example `ade-stonetread-dev`.
+The ordinary `ade-stonetread` host handles MCP operations such as
+`--status` and `--collect`. Claude Code on the VM uses its own login.
+
+For long jobs, enable `"worker_features":["events"]` and use the
+[StoneTread status observer](examples/stonetread/README.md#observe-a-long-running-request).
+The host waits for a state change and checks the original request before
+asking the planner to act again. You can [compare two real observers](examples/stonetread/README.md#compare-model-calls-and-elapsed-time)
+on the same turn. The [two-VM example](examples/stonetread/multi-vm.md)
+shows how to approve a patch, build it independently and review the PR in
+a fresh session.
+
 ## Set up a workspace
 
 Use a separate service account and a fresh private directory per assignment. Prepare the [isolated launcher](docs/linux.md) before connecting a real model to untrusted code.

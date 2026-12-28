@@ -219,6 +219,13 @@ without queuing output. Each stream filters its own URIs, rechecks the lease
 before delivery and ends on shutdown. Metadata reconstruction uses the
 existing turn event journal. No second event table or migration is required.
 
+The same sample includes the newest turn row and status. The single
+execution slot ensures that a brief turn is still visible after it finishes
+between samples. Comparing this pair and pending decision IDs lets the
+[turn status resource](protocol.md#follow-one-long-running-turn) ignore
+progress messages. A cached sample from a previous worker epoch cannot
+close the new controller's subscription. A newer epoch closes old streams.
+
 A listener replacement drops streams but leaves the supervisor and journal
 intact. Resume over the new authenticated endpoint with a cursor scoped to
 the same assignment and lease. The [protocol guide](protocol.md#workspace-events-and-approval-alerts)

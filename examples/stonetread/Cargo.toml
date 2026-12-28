@@ -9,17 +9,29 @@ publish = false
 
 [features]
 terra = ["stonetread/openai-responses"]
-claude-planner = ["dep:tempfile", "tokio/io-util", "tokio/process"]
+# Only the explicitly selected development example uses the Claude CLI.
+claude-planner = []
+
+[[example]]
+name = "ade-stonetread-dev"
+path = "dev/main.rs"
+required-features = ["claude-planner"]
+test = true
 
 [dependencies]
 stonetread = { path = "../../../stonetread/crates/stonetread", default-features = false, features = ["mcp"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
+hex = "0.4"
 futures-util = "0.3"
 rmcp = { version = "=3.15.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest"] }
 reqwest = { version = "0.13", default-features = false }
-tempfile = { version = "3", optional = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "process"] }
 
 [profile.dev]
 debug = 0

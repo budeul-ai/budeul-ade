@@ -48,6 +48,33 @@ else:
 """
 
 
+def check_macos_slices(root):
+    # Run on Linux as well as the stock macOS shell. Each file holds the
+    # exact architecture list that the lipo fixture should return.
+    stub = root / "lipo"
+    stub.write_text('#!/bin/sh\n[ "$1" = "-archs" ] || exit 2\ncat "$2"\n')
+    stub.chmod(0o700)
+    app, daemon = root / "app binary", root / "daemon"
+    env = {"PATH": f"{root}:{os.environ['PATH']}"}
+
+    def verify(ok):
+        result = subprocess.run(
+            [HERE / "verify-macos-slices.sh", app, daemon], env=env, capture_output=True
+        )
+        assert (result.returncode == 0) == ok, result.stderr
+
+    app.write_text("arm64 x86_64\n")
+    daemon.write_text("x86_64 arm64\n")
+    verify(True)
+    for target in (app, daemon):
+        for archs in ("arm64", "x86_64", "arm64e x86_64", "arm64 x86_64h", ""):
+            target.write_text(archs)
+            verify(False)
+        target.write_text("arm64 x86_64\n")
+    daemon.unlink()
+    verify(False)
+
+
 def main():
     version = subprocess.check_output(["python3", HERE / "release-version.py"], text=True).strip()
     tag = "v" + version
@@ -58,6 +85,7 @@ def main():
     assert bad.returncode != 0
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
+        check_macos_slices(root)
         server = root / "remote"
         server.mkdir()
         stub = root / "gh"

@@ -2,7 +2,7 @@
 
 # Build and release
 
-[Check](../.github/workflows/check.yml) runs the headless suite on Ubuntu and the separate Tauri suite on macOS. A pull request or main-branch push also builds and verifies a native Apple Silicon DMG.
+[Check](../.github/workflows/check.yml) runs the headless suite on Ubuntu and the separate Tauri suite on macOS. Pull requests use an Intel Mac. Pushes to `main` run natively on Apple Silicon. Both build a universal DMG and verify the arm64 and x86_64 slices of the app and daemon. Tag builds use an Intel Mac to produce the same universal distribution.
 
 [Release](../.github/workflows/release.yml) accepts a pushed `vX.Y.Z` tag or a published GitHub release. A manual run via **Run workflow** is always a dry run. It produces the same downloadable distribution artifact without creating a tag or publishing a release.
 

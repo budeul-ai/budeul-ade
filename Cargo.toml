@@ -1,6 +1,6 @@
 [package]
 name = "budeul-ade"
-version = "0.1.6"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.97"
 description = "Agent Development Environment: a small MCP server for Claude Code sessions"

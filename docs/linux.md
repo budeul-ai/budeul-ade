@@ -155,6 +155,25 @@ tombstone. To replace an expired or revoked identity, issue a new name.
 A time limit on a client does not expire the workspace. For assignment-wide
 deadlines and host-controlled termination, use managed operation.
 
+## Connect a host to a VM
+
+Run `budeul-ade serve --config "$CONFIG"` inside the VM. Keep the listener
+on loopback. Use its actual port in the forward. For example, with verified
+SSH host keys and an ADE listener on port 17823 in each VM, run each command
+in a separate host terminal.
+
+```sh
+ssh -NT -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -L 127.0.0.1:17823:127.0.0.1:17823 developer-vm
+ssh -NT -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -L 127.0.0.1:17824:127.0.0.1:17823 verifier-vm
+```
+
+Use the local `/mcp` endpoint for each connection. Deliver the corresponding
+worker file to a separate private host directory through a trusted operator
+channel. Keep the reviewer identity separate. Bind each route to the
+`assignment_id` from the operator's workspace record. Recheck it after a
+reconnect and recover the original turn by request ID. Replacing a tunnel
+does not require signing Claude Code in again.
+
 ## Lease commands
 
 Only the local operator can update a lease. Use an absolute lease path under a trusted parent. Do not mix the commands with writers that ignore the lock in the assignment state directory.
@@ -272,6 +291,11 @@ Provide a trusted, dedicated, immutable minimal Linux root with `/bin/sh`, runti
 The listener probes `/usr/bin/bwrap`, user namespaces and the image shell on startup. A configured check failure at startup rejects the configuration. Remove `checks` for a fresh assignment on unsupported machines. Every check runs inside Bubblewrap with private namespaces, no external network, cleared environment, dropped capabilities, a read-only image, a read-only copy of the approved text files and a 64 MiB temporary filesystem. The runner never falls back to host execution. The snapshot hash in the check record identifies the tested copy. This approach is intended for small approved inputs, under the existing evidence limits.
 
 Exit zero indicates success. Codes 1–125 indicate test failure. Reserve 126–255 for runner errors or signal termination. Keep combined output within 24 KiB. Excessive output stops the check. Unsafe text, invalid UTF-8 or excessive serialized evidence withholds the log. Use local export to inspect `tests.jsonl`. The test target and logs remain untrusted observations. Run `scripts/test-linux-checks.sh` on an unprivileged Linux host with Bubblewrap to exercise an offline failure, edit, success, cancellation and timeout.
+
+The [two-VM example](../examples/stonetread/multi-vm.md) keeps the
+development workspace separate from a clean offline build. It compares the
+source archive, approved file snapshot and named check receipt, then sends
+the PR to a fresh read-only session.
 
 ## Optional conversation settings
 
