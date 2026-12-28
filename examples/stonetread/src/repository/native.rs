@@ -115,6 +115,16 @@ impl Native {
         let mut ledger = self.ledger.lock().map_err(|_| "ledger unavailable")?;
         let mut trace = json!({"step":seq,"model":MODEL,"requested_effort":"max",
             "elapsed_ms":start.elapsed().as_millis()});
+        for field in [
+            "input_tokens",
+            "output_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+        ] {
+            if let Some(count) = frame["usage"][field].as_u64() {
+                trace["usage"][field] = json!(count);
+            }
+        }
         if let Some(name) = choice["tool"].as_str() {
             if !request.tools.iter().any(|tool| tool.name == name)
                 || !choice["arguments"].is_object()

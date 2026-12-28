@@ -9,7 +9,7 @@ use stonetread::{
 
 pub(super) const SIGNAL: &str = "ade://workspace/turn-status";
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Mode {
     #[default]
     Auto,
@@ -19,13 +19,37 @@ pub(super) enum Mode {
 
 impl Mode {
     pub(super) fn configured() -> Result<Self> {
-        match std::env::var("ADE_OBSERVATION").as_deref() {
-            Ok("auto") | Err(std::env::VarError::NotPresent) => Ok(Self::Auto),
-            Ok("events") => Ok(Self::Events),
-            Ok("poll") => Ok(Self::Poll),
+        Self::parse(std::env::var_os("ADE_OBSERVATION").as_deref())
+    }
+
+    fn parse(value: Option<&std::ffi::OsStr>) -> Result<Self> {
+        match value
+            .unwrap_or_else(|| std::ffi::OsStr::new("auto"))
+            .to_str()
+        {
+            Some("auto") => Ok(Self::Auto),
+            Some("events") => Ok(Self::Events),
+            Some("poll") => Ok(Self::Poll),
             _ => Err("use ADE_OBSERVATION=auto, events or poll".into()),
         }
     }
+}
+
+#[test]
+fn only_an_unset_or_explicit_auto_setting_selects_automatic_observation() {
+    use std::os::unix::ffi::OsStrExt;
+    assert_eq!(Mode::parse(None).unwrap(), Mode::Auto);
+    for (setting, expected) in [
+        ("auto", Mode::Auto),
+        ("events", Mode::Events),
+        ("poll", Mode::Poll),
+    ] {
+        assert_eq!(Mode::parse(Some(setting.as_ref())).unwrap(), expected);
+    }
+    for invalid in ["", "Events", "events ", "subscribe"] {
+        assert!(Mode::parse(Some(invalid.as_ref())).is_err());
+    }
+    assert!(Mode::parse(Some(std::ffi::OsStr::from_bytes(&[0xff]))).is_err());
 }
 
 #[derive(Default)]
@@ -150,14 +174,15 @@ impl Watching {
             ..Counts::default()
         };
         let start = Instant::now();
+        let events = wait && available && mode != Mode::Poll;
         let style = if !wait {
             "single"
-        } else if available && mode != Mode::Poll {
+        } else if events {
             "events"
         } else {
             "poll"
         };
-        let result = if wait && available && mode != Mode::Poll {
+        let result = if events {
             tokio::select! {
                 biased;
                 _ = cx.cancelled() => Err(ToolsetCallError::Unknown("observation cancelled".into())),

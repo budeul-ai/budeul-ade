@@ -16,3 +16,5 @@ python3 examples/stonetread/test_human.py
 python3 examples/stonetread/test_watch.py
 python3 examples/stonetread/test_headless.py
 python3 examples/stonetread/test_verify_workspaces.py
+python3 examples/stonetread/test_compare_observation.py
+python3 examples/stonetread/test_package_change.py

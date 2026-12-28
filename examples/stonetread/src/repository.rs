@@ -56,6 +56,7 @@ struct Ledger {
     observation: wait::Mode,
     notifications: bool,
     observations: Vec<Value>,
+    started: Option<std::time::Instant>,
     session: Option<String>,
     turn: Option<String>,
     check: Option<String>,
@@ -255,6 +256,11 @@ impl Ledger {
                     return Err("turn changed".into());
                 }
                 event["status"] = result["status"].clone();
+                if event["view"] == "status"
+                    && let Some(started) = self.started
+                {
+                    event["status_at_ms"] = json!(started.elapsed().as_millis());
+                }
                 if result["status"] == "unknown" {
                     return Err("unknown outcome, stop for operator review".into());
                 }
@@ -415,6 +421,7 @@ pub(super) async fn run(port: u16, path: &str) -> Result<()> {
         )
     };
     let started = std::time::Instant::now();
+    ledger.lock().map_err(|_| "ledger unavailable")?.started = Some(started);
     let done = runtime
         .run(
             RunRequest::new(ThreadId::generate(), "controller")
