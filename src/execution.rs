@@ -123,6 +123,13 @@ pub struct ResolvedExecution {
     pub extensions: Vec<String>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Validation {
+    Policy,
+    SavedDiscoveryProfile,
+    Selection,
+}
+
 impl Config {
     /// A running supervisor owns its launch policy. Never mix its aliases,
     /// plugin definitions or pinned executable with a replacement listener.
@@ -192,7 +199,17 @@ impl Config {
             "approval_seconds":p.approval_seconds,"mcp_review":self.local() || p.approval_sha256.is_some()})
     }
 
+    pub(crate) fn discovers_names(&self) -> bool {
+        self.model_catalog
+            .as_ref()
+            .is_some_and(|c| c.discovered_names)
+    }
+
     pub fn validate_policy(&self) -> Result<()> {
+        self.validate_saved_policy(false)
+    }
+
+    pub(crate) fn validate_saved_policy(&self, discovered_at_save: bool) -> Result<()> {
         let p = &self.execution;
         if (p.require_approval && self.tools != Tools::Edit)
             || !(1..=3600).contains(&p.approval_seconds)
@@ -222,12 +239,19 @@ impl Config {
             return Err(crate::Error::InvalidExecutionPolicy);
         }
         self.validate_extensions()?;
-        self.resolve(None, &ExecutionOverrides::default())?;
+        // A refreshed catalog can make one choice unavailable. Keep the
+        // operator's constraints on every profile, including unused ones.
+        self.resolve_for(None, &ExecutionOverrides::default(), Validation::Policy)?;
+        let check = if discovered_at_save && self.discovers_names() {
+            Validation::SavedDiscoveryProfile
+        } else {
+            Validation::Policy
+        };
         for key in p.profiles.keys() {
             if !label(key) {
                 return Err(crate::Error::InvalidProfile);
             }
-            self.resolve(Some(key), &ExecutionOverrides::default())?;
+            self.resolve_for(Some(key), &ExecutionOverrides::default(), check)?;
         }
         Ok(())
     }
@@ -251,6 +275,19 @@ impl Config {
         profile: Option<&str>,
         requested: &ExecutionOverrides,
     ) -> Result<ResolvedExecution> {
+        self.resolve_for(profile, requested, Validation::Selection)
+    }
+
+    fn resolve_for(
+        &self,
+        profile: Option<&str>,
+        requested: &ExecutionOverrides,
+        check: Validation,
+    ) -> Result<ResolvedExecution> {
+        let catalog = self
+            .model_catalog
+            .as_ref()
+            .filter(|_| check == Validation::Selection);
         let p = &self.execution;
         if self.preferences_invalid {
             return Err(crate::Error::WorkspaceSettingsInvalid);
@@ -264,7 +301,7 @@ impl Config {
             );
         }
         let mut o = base.overlay(requested);
-        if let Some(catalog) = &self.model_catalog {
+        if let Some(catalog) = catalog {
             if catalog.preference_unavailable && o.model.is_none() {
                 return Err(crate::Error::ModelUnavailable);
             }
@@ -275,9 +312,12 @@ impl Config {
                     .copied();
             }
         }
-        if o.model
-            .as_ref()
-            .is_some_and(|name| !p.models.contains_key(name))
+        // An unselected saved profile may outlive its dynamically listed
+        // model. Every real selection and settings write still needs a match.
+        if check != Validation::SavedDiscoveryProfile
+            && o.model
+                .as_ref()
+                .is_some_and(|name| !p.models.contains_key(name))
         {
             return Err(crate::Error::ModelUnavailable);
         }
@@ -317,7 +357,7 @@ impl Config {
             max_budget_usd: o.max_budget_usd,
             extensions: o.extensions.unwrap_or_default(),
         };
-        if let Some(catalog) = &self.model_catalog {
+        if let Some(catalog) = catalog {
             catalog.validate(&plan)?;
         }
         self.selected(&plan)?;

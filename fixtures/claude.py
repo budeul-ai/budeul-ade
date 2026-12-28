@@ -90,6 +90,8 @@ def main():
             {"value":"private-route-CANARY","resolvedModel":"/private/route"},
             {"value":"disabled","resolvedModel":"claude-disabled-8-2","disabled":True},
         ]
+        if (state / "omit-sonnet").exists():
+            rows = [row for row in rows if row["value"] != "sonnet"]
         for name,body in [("list_models",{"models":rows}),("get_settings",{"applied":{"model":"claude-sonnet-5-6","effort":"medium","apiProvider":"firstParty"}}),("initialize",{"account":"CANARY","claude_code_version":"2.1.354"})]:
             emit("control_response",response={"subtype":"success","request_id":name,"response":body})
         return
