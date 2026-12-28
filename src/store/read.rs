@@ -1,14 +1,111 @@
 //! Read a single committed snapshot. Compact pages include both MCP representations.
-use super::{Db, STORAGE, quarantined, reference, references, session};
+use super::{Db, STORAGE, quarantined, reference, session};
 use crate::{
     Result,
-    command::{EVENT_PAGE as PAGE, List, Read, TurnData, View, position},
+    command::{Discovery, EVENT_PAGE as PAGE, List, Read, TurnData, View, position},
+    config::{Config, Grant, Role, digest},
 };
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
-pub(super) fn sessions(db: &Connection, args: List) -> Result<Value> {
+/// Read slot and journal checkpoint in the same snapshot. A client may start
+/// waiting at this cursor without missing a change following its inspection.
+pub(super) fn capabilities(
+    db: &Connection,
+    cfg: &Config,
+    grant: &Grant,
+    a: Discovery,
+) -> Result<Value> {
+    let allowed = |name| grant.authorize_tool(cfg, name).is_ok();
+    let mut slot = slot(db)?;
+    let mut result = cfg.capabilities(slot["state"] == "quarantined", a.status_only);
+    result["assignment_id"] = json!(digest(format!("assignment-v1:{}", cfg.binding()?)));
+    result["caller"] = json!({
+        "role":grant.role_name(),
+        "can_start":allowed("turn_start"),
+        "can_manage":grant.can_manage(),
+        "can_review":grant.can_review(),
+        "turn_read_views":match grant.role {
+            Role::Settings=>vec![],
+            Role::Reviewer if cfg.local()=>vec!["status"],
+            _=>vec!["status","events","answer"],
+        },
+    });
+    result["approval_views"] = json!(
+        ["approval_list", "approval_read"]
+            .into_iter()
+            .filter(|name| allowed(name))
+            .collect::<Vec<_>>()
+    );
+    if allowed("workspace_events") {
+        let head = super::events::read(db, cfg, grant, Default::default())?.body;
+        if slot["status"] == "running" && head["pending_approvals"] != 0 {
+            slot["phase"] = json!("waiting_for_approval");
+        }
+        result["workspace_events"]["next_cursor"] = head["next_cursor"].clone();
+        result["workspace_events"]["pending_approvals"] = head["pending_approvals"].clone();
+    }
+    if allowed("turn_read") {
+        result["execution_slot"] = slot;
+    }
+    if !allowed("turn_start") {
+        result["input_modes"] = json!([]);
+    }
+    for (name, key) in [
+        ("workspace_events", "workspace_events"),
+        ("session_history", "session_history"),
+        ("approval_read", "approval_recovery"),
+        ("check_start", "check_targets"),
+        ("check_start", "check_timeout_seconds"),
+    ] {
+        if !allowed(name) {
+            result
+                .as_object_mut()
+                .expect("capabilities object")
+                .remove(key);
+        }
+    }
+    if grant.role == Role::Worker {
+        result["evidence"]["mcp_artifacts"] = json!(cfg.mcp_artifacts);
+        if cfg.mcp_workspace_files {
+            result["workspace_files"] = json!({"idle_only":true, "count":cfg.evidence_files.len()});
+        }
+    }
+    if let Some(choice) = a.preview {
+        result["preview"] = cfg.preview(choice.profile.as_deref(), &choice.options);
+    }
+    Ok(result)
+}
+
+/// The unique partial index also covers a quarantined assignment. A controller
+/// can find the blocking turn without walking every session or seeing prompts.
+fn slot(db: &Connection) -> Result<Value> {
+    let row = db
+        .query_row(
+            "SELECT session_id,id,status FROM turns
+         WHERE status IN ('queued','running','cancelling','unknown')",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .db()?;
+    let Some((session, turn, status)) = row else {
+        return Ok(json!({"state":"idle"}));
+    };
+    Ok(json!({
+        "state":if status=="unknown" {"quarantined"} else {"busy"},
+        "session_id":session,"turn_id":turn,"status":status
+    }))
+}
+
+pub(super) fn sessions(db: &Connection, args: List, resume: bool) -> Result<Value> {
     // Anchor by immutable public ID. No offset scan or private row ID on the wire.
     let after: i64 = match args.cursor {
         Some(cursor) => db
@@ -35,7 +132,7 @@ pub(super) fn sessions(db: &Connection, args: List) -> Result<Value> {
         if let Some(turn) = r.get::<_,Option<String>>(2)? {
             row["latest_turn"] = json!({"turn_id":turn,"status":r.get::<_,String>(3)?,"last_seq":r.get::<_,i64>(4)?});
         }
-        if let Some(id)=r.get::<_,Option<String>>(5)?{row["resume_turn_id"]=json!(id);}
+        if resume && let Some(id)=r.get::<_,Option<String>>(5)?{row["resume_turn_id"]=json!(id);}
         Ok(row)
     }).db()?.collect::<rusqlite::Result<Vec<_>>>().db()?;
     let next = (rows.len() > limit).then(|| rows[limit - 1]["session_id"].clone());
@@ -43,7 +140,7 @@ pub(super) fn sessions(db: &Connection, args: List) -> Result<Value> {
     Ok(json!({"sessions": rows, "next_cursor":next, "quarantined":quarantined(db)?}))
 }
 
-pub(super) fn turn(db: &Connection, a: Read) -> Result<TurnData> {
+pub(super) fn turn(db: &Connection, cfg: &Config, grant: &Grant, a: Read) -> Result<TurnData> {
     let (selector, key) = match (&a.turn_id, &a.request_id) {
         (Some(id), None) => ("id", id),
         (None, Some(id)) => ("request_id", id),
@@ -107,7 +204,7 @@ pub(super) fn turn(db: &Connection, a: Read) -> Result<TurnData> {
     if let Some(check) = super::check_info(db, &id)? {
         result["check"] = check;
     }
-    result["artifacts"] = Value::Array(references(db, &id)?);
+    result["artifacts"] = Value::Array(super::artifact::references(db, cfg, grant, &id)?);
     let prefix = format!(
         "{}:{id}:",
         if a.view == Some(View::Answer) {
@@ -116,7 +213,7 @@ pub(super) fn turn(db: &Connection, a: Read) -> Result<TurnData> {
             "e"
         }
     );
-    let start = position(&a, &prefix)?;
+    let start = position(a.page_token.as_deref(), &prefix, a.cursor as usize)?;
     let events = if matches!(a.view, Some(View::Events) | None) {
         let mut stmt = db
         .prepare(

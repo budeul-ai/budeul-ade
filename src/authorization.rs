@@ -25,6 +25,18 @@ pub enum Role {
     Operator,
 }
 
+/// Operator-selected additions to the default worker client. Grant scope and
+/// the independent execution / sharing policies are enforced separately.
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerFeature {
+    Sessions,
+    Events,
+    Settings,
+    ApprovalStatus,
+    LegacyResume,
+}
+
 // A request keeps only the verified fingerprint. The bearer is discarded at entry.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Grant {
@@ -35,6 +47,78 @@ pub struct Grant {
 }
 
 impl Grant {
+    pub fn role_name(&self) -> &'static str {
+        match self.role {
+            Role::Worker => "worker",
+            Role::Reviewer => "reviewer",
+            Role::Settings => "settings",
+            Role::Operator => "operator",
+        }
+    }
+
+    /// Shared by discovery and dispatch. Argument-dependent restrictions and
+    /// the current grant are checked again on each call.
+    pub fn authorize_tool(&self, cfg: &Config, name: &str) -> Result<()> {
+        match self.role {
+            Role::Operator => Ok(()),
+            Role::Settings => match name {
+                "workspace_capabilities" | "workspace_settings" => Ok(()),
+                _ => Err(Error::SettingsOnly),
+            },
+            Role::Reviewer => match name {
+                "workspace_capabilities"
+                | "session_list"
+                | "session_history"
+                | "turn_read"
+                | "workspace_events"
+                | "approval_list"
+                | "approval_read"
+                | "approval_respond" => Ok(()),
+                _ => Err(Error::ReviewerReadOnly),
+            },
+            Role::Worker => {
+                use WorkerFeature::*;
+                let has = |feature| cfg.worker_features.contains(&feature);
+                let enabled = match name {
+                    "workspace_capabilities"
+                    | "session_open"
+                    | "turn_start"
+                    | "turn_read"
+                    | "turn_cancel" => true,
+                    "session_list" => has(Sessions) || has(LegacyResume),
+                    "session_history" | "session_close" => has(Sessions),
+                    "workspace_events" => has(Events),
+                    "session_settings" | "workspace_settings" => has(Settings),
+                    "session_resume" => has(LegacyResume),
+                    "approval_list" => has(ApprovalStatus),
+                    "approval_read" | "approval_respond" => return Err(Error::ApprovalForbidden),
+                    "check_start" => {
+                        return cfg.checks.as_ref().map(|_| ()).ok_or(Error::ChecksDisabled);
+                    }
+                    "turn_followup" => {
+                        return cfg
+                            .allow_followups
+                            .then_some(())
+                            .ok_or(Error::QueueDisabled);
+                    }
+                    "workspace_files" | "workspace_read" => {
+                        return cfg
+                            .mcp_workspace_files
+                            .then_some(())
+                            .ok_or(Error::WorkspaceFileUnavailable);
+                    }
+                    "artifact_read" => {
+                        return (!cfg.mcp_artifacts.is_empty())
+                            .then_some(())
+                            .ok_or(Error::ArtifactUnavailable);
+                    }
+                    _ => return Err(Error::UnknownTool),
+                };
+                enabled.then_some(()).ok_or(Error::ToolDisabled)
+            }
+        }
+    }
+
     pub(crate) fn client(role: Role, proof: String) -> Self {
         Self {
             role,

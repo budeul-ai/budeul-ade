@@ -2,12 +2,14 @@
 //! Mutations use IMMEDIATE transactions. Read-only views share a WAL snapshot.
 pub mod access;
 mod approval;
+mod artifact;
 pub mod dashboard;
 mod denial;
 pub mod events;
 pub mod export;
 mod followup;
 mod history;
+mod inspection;
 mod migrations;
 mod read;
 mod settings;
@@ -218,6 +220,9 @@ impl Store {
         let tx = if matches!(
             action,
             Action::List(_)
+                | Action::Files(_)
+                | Action::ReadFile(_)
+                | Action::Artifact(_)
                 | Action::History(_)
                 | Action::Events(_)
                 | Action::Read(_)
@@ -231,6 +236,7 @@ impl Store {
         };
         authorize(&tx, cfg, grant)?;
         let runtime = match &action {
+            Action::Capabilities(a) if a.status_only => std::borrow::Cow::Borrowed(cfg),
             Action::Open(_)
             | Action::Settings(_)
             | Action::Start(_)
@@ -263,14 +269,10 @@ impl Store {
                     launch: None,
                 });
             }
-            Action::List(a) => read::sessions(&tx, a)?,
-            Action::Capabilities(a) => {
-                let mut result = cfg.capabilities(quarantined(&tx)?);
-                if let Some(choice) = a.preview {
-                    result["preview"] = cfg.preview(choice.profile.as_deref(), &choice.options);
-                }
-                result
+            Action::List(a) => {
+                read::sessions(&tx, a, grant.authorize_tool(cfg, "session_resume").is_ok())?
             }
+            Action::Capabilities(a) => read::capabilities(&tx, cfg, grant, a)?,
             Action::Open(a) => {
                 let choice = Choice {
                     profile: a.profile,
@@ -372,8 +374,25 @@ impl Store {
                 start = pending;
                 reply
             }
+            Action::Files(_) => inspection::list(&tx, cfg, grant)?,
+            Action::ReadFile(a) => {
+                let page = inspection::read(&tx, cfg, grant, a)?;
+                tx.commit().db()?;
+                return Ok(Committed {
+                    reply: Reply::Text(Box::new(page)),
+                    launch: None,
+                });
+            }
+            Action::Artifact(a) => {
+                let page = artifact::read(&tx, cfg, grant, a)?;
+                tx.commit().db()?;
+                return Ok(Committed {
+                    reply: Reply::Text(Box::new(page)),
+                    launch: None,
+                });
+            }
             Action::Read(a) => {
-                let page = read::turn(&tx, a)?;
+                let page = read::turn(&tx, cfg, grant, a)?;
                 tx.commit().db()?;
                 return Ok(Committed {
                     reply: Reply::Turn(Box::new(page)),
@@ -623,19 +642,7 @@ fn reserve_turn(
     if closed {
         return Err(crate::Error::SessionClosed);
     }
-    if quarantined(db)? {
-        return Err(crate::Error::WorkspaceQuarantined);
-    }
-    let busy: bool = db
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM turns WHERE status IN ('queued','running','cancelling'))",
-            [],
-            |r| r.get(0),
-        )
-        .db()?;
-    if busy {
-        return Err(crate::Error::WorkspaceBusy);
-    }
+    ensure_idle(db)?;
 
     let pending = insert_turn(db, &session_id, &request_id, prompt)?;
     if !check {
@@ -670,6 +677,23 @@ fn session(id: &str, closed: bool) -> Value {
 
 fn reference(session: &str, id: &str, request: &str, status: &str) -> Value {
     json!({"session_id":session,"turn_id":id,"request_id":request,"status":status})
+}
+
+fn ensure_idle(db: &Connection) -> Result<()> {
+    if quarantined(db)? {
+        return Err(crate::Error::WorkspaceQuarantined);
+    }
+    let busy: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM turns WHERE status IN ('queued','running','cancelling'))",
+            [],
+            |r| r.get(0),
+        )
+        .db()?;
+    if busy {
+        return Err(crate::Error::WorkspaceBusy);
+    }
+    Ok(())
 }
 
 fn quarantined(db: &Connection) -> Result<bool> {
@@ -739,7 +763,7 @@ fn record(db: &Connection, cfg: &Config, id: &str, evidence: Evidence) -> Result
     };
     let check = check_info(db, id)?;
     let execution = settings::turn(db, id)?;
-    let receipt = db.query_row(
+    let mut receipt = db.query_row(
         "SELECT session_id,status,created_at,finished_at,error,exit_code,answer FROM turns WHERE id=?1",[id],
         |r| Ok(json!({
             "version":1,"turn_id":id,"session_id":r.get::<_,String>(0)?,"status":r.get::<_,String>(1)?,
@@ -753,6 +777,9 @@ fn record(db: &Connection, cfg: &Config, id: &str, evidence: Evidence) -> Result
             "base_revision":cfg.base_revision,"artifacts":artifacts,"evidence_withheld":evidence.withheld
         }))
     ).db()?;
+    if !cfg.mcp_artifacts.is_empty() {
+        receipt["mcp_artifacts"] = json!(cfg.mcp_artifacts);
+    }
     save("turn_receipt", &format!("{receipt}\n"))
 }
 

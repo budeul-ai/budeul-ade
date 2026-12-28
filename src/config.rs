@@ -158,6 +158,14 @@ pub struct Config {
     /// At most 32 non-sensitive text paths, fixed by the workspace operator.
     #[serde(default)]
     pub evidence_files: Vec<String>,
+    /// Let workers list and read approved current text while the assignment is idle.
+    #[serde(default)]
+    pub mcp_workspace_files: bool,
+    #[serde(default)]
+    pub worker_features: std::collections::BTreeSet<crate::authorization::WorkerFeature>,
+    /// Opt-in sharing of captured artifacts with authenticated MCP workers.
+    #[serde(default)]
+    pub mcp_artifacts: std::collections::BTreeSet<crate::command::ArtifactKind>,
     pub base_revision: Option<String>,
     pub expected_snapshot_sha256: Option<String>,
     /// Exact operator-approved mappings. Only labels can appear on receipts.
@@ -207,6 +215,7 @@ impl Config {
         {
             return Err(crate::Error::InvalidWorkspaceOrTimeout);
         }
+
         cfg.workspace = directory(&cfg.workspace, false)?;
         cfg.state_dir = directory(&cfg.state_dir, true)?;
         cfg.runner_home = directory(&cfg.runner_home, true)?;
@@ -400,24 +409,28 @@ impl Config {
         Ok(digest(key))
     }
 
-    pub fn capabilities(&self, quarantined: bool) -> serde_json::Value {
-        serde_json::json!({
+    pub fn capabilities(&self, quarantined: bool, status_only: bool) -> serde_json::Value {
+        let mut caps = serde_json::json!({
             "authorization":self.access,
-            "access":self.tools,"execution":self.catalog(),
+            "access":self.tools,"coding_agent":crate::integrations::capabilities(),
             "check_targets":self.checks.as_ref().map_or(&[][..], |c| c.targets.as_slice()),
             "check_timeout_seconds":self.checks.as_ref().map(|c|c.timeout_seconds),
             "named_test_commands": !self.test_commands.is_empty(),
             "input_modes": if self.allow_followups {vec!["turn_start","queue"]} else {vec!["turn_start"]},
-            "live_input":false, "approval_views":["approval_list","approval_read"],
+            "live_input":false,
             "workspace_events":{"max_wait_ms":5000,"max_events":128,
                 "resources":["ade://workspace/events","ade://workspace/approvals"]},
             "session_history":{"max_sessions":50,"max_turns":128,"max_answer_bytes":8192},
             "approval_recovery":{"status_only":true,"review_id":true},
-            "evidence": {"patch":!self.evidence_files.is_empty(), "test_excerpts":!self.test_commands.is_empty()},
+            "evidence": {"patch":!self.evidence_files.is_empty(), "test_excerpts":!self.test_commands.is_empty() || self.checks.is_some()},
             "limits":{"active_turns":1,"timeout_seconds":self.timeout_seconds,
                 "prompt_bytes":MAX_PROMPT,"compact_result_bytes":65536},
             "strict_snapshot":self.expected_snapshot_sha256.is_some(),
             "quarantined":quarantined,
-        })
+        });
+        if !status_only {
+            caps["execution"] = self.catalog();
+        }
+        caps
     }
 }

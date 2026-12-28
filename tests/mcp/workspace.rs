@@ -16,7 +16,7 @@ fn update(key: &str, revision: u64, settings: Value) -> Value {
 
 #[tokio::test]
 async fn settings_require_operator_authority_and_keep_existing_sessions() {
-    let mut h = Host::new();
+    let mut h = Host::features(&["settings"]);
     let sid = open(&h.client(true).await, "existing").await;
     let cfg = fs::read(h.config()).unwrap();
     let (editor, secret) = manager(&mut h).await;

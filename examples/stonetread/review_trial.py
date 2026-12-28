@@ -57,6 +57,7 @@ def main():
         )
         config = root / "config.json"
         cfg = json.loads(config.read_text())
+        cfg["worker_features"] = ["sessions"]
         secret = secrets.token_hex(32)
         cfg.update(
             timeout_seconds=120,

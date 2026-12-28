@@ -53,27 +53,12 @@ struct Ade {
     slots: Arc<Semaphore>,
     readers: Arc<Semaphore>,
     hub: Arc<subscriptions::Hub>,
-    models: Arc<crate::integrations::claude::catalog::Cache>,
+    models: Arc<crate::integrations::ModelCatalog>,
 }
 
 impl Ade {
     fn execute(&self, grant: &Grant, action: Action) -> Result<Value> {
-        let refresh = matches!(&action,Action::Capabilities(a) if a.refresh_models);
-        if refresh && !grant.can_manage() {
-            return Err(crate::Error::WorkspaceSettingsForbidden);
-        }
-        // Discovery may start a short-lived trusted CLI. It never holds the
-        // writer lock or delays cancellation, review or result reads.
-        let cfg = match &action {
-            Action::Open(_)
-            | Action::Start(_)
-            | Action::Capabilities(_)
-            | Action::Settings(_)
-            | Action::Workspace(_) => self.models.current(&self.cfg, refresh)?,
-            Action::Followup(f) if f.prompt.is_some() => self.models.current(&self.cfg, false)?,
-            _ => self.cfg.clone(),
-        };
-        let result = crate::application::execute(&self.db, &cfg, grant, action)?;
+        let result = crate::application::execute(&self.db, &self.cfg, &self.models, grant, action)?;
         let response = protocol::render(result)?;
         if !self.authority.permits(&self.cfg, grant)? {
             return Err(crate::Error::LeaseChanged);
@@ -193,8 +178,13 @@ impl ServerHandler for Ade {
     async fn list_resources(
         &self,
         _: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
+        ctx: RequestContext<RoleServer>,
     ) -> std::result::Result<ListResourcesResult, ErrorData> {
+        let grant =
+            extract_grant(&ctx).ok_or_else(|| ErrorData::invalid_request("lease_changed", None))?;
+        if grant.authorize_tool(&self.cfg, "workspace_events").is_err() {
+            return Ok(ListResourcesResult::with_all_items(vec![]));
+        }
         Ok(ListResourcesResult::with_all_items(vec![
             Resource::new(subscriptions::EVENTS, "Workspace events")
                 .with_mime_type("application/json"),
@@ -258,9 +248,13 @@ impl ServerHandler for Ade {
     async fn list_tools(
         &self,
         _: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
+        ctx: RequestContext<RoleServer>,
     ) -> std::result::Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(protocol::tools().to_vec()))
+        let grant =
+            extract_grant(&ctx).ok_or_else(|| ErrorData::invalid_request("lease_changed", None))?;
+        Ok(ListToolsResult::with_all_items(protocol::tools_for(
+            &self.cfg, &grant,
+        )))
     }
 
     async fn call_tool(

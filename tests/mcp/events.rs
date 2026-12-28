@@ -22,7 +22,10 @@ async fn update(subscription: &mut Subscription, uri: &str) {
 
 #[tokio::test]
 async fn modern_mcp_pushes_exact_resource_updates_and_closes_on_handoff() {
-    let mut h = Host::configured(|cfg| cfg["tools"] = json!("edit"));
+    let mut h = Host::configured(|cfg| {
+        cfg["worker_features"] = json!(["events"]);
+        cfg["tools"] = json!("edit");
+    });
     let c = h.client(false).await;
     let legacy = h.client(true).await;
     let advertised = c.list_all_resources().await.unwrap();
@@ -117,7 +120,7 @@ async fn modern_mcp_pushes_exact_resource_updates_and_closes_on_handoff() {
 
 #[tokio::test]
 async fn event_cursor_resumes_across_disconnect_and_never_carries_content() {
-    let mut h = Host::new();
+    let mut h = Host::features(&["events"]);
     let c = h.client(false).await;
     let initial = call(&c, "workspace_events", json!({})).await;
     assert_eq!(initial["events"], json!([]));
@@ -209,7 +212,7 @@ async fn event_cursor_resumes_across_disconnect_and_never_carries_content() {
 
 #[tokio::test]
 async fn a_push_only_observer_learns_of_a_lost_supervisor_without_polling() {
-    let host = Host::new();
+    let host = Host::features(&["events"]);
     let client = host.client(false).await;
     let mut sub = client
         .listen(
@@ -247,4 +250,34 @@ async fn a_push_only_observer_learns_of_a_lost_supervisor_without_polling() {
         true
     );
     sub.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn resource_reads_and_subscriptions_require_event_access() {
+    let h = Host::new();
+    let c = h.client(false).await;
+    assert!(c.list_all_resources().await.unwrap().is_empty());
+    for uri in [EVENTS, APPROVALS] {
+        let error = c
+            .read_resource(ReadResourceRequestParams::new(uri))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("tool_disabled"), "{error:?}");
+    }
+    let subscription = c
+        .listen(
+            SubscriptionFilter::builder()
+                .resource_subscriptions([EVENTS, APPROVALS])
+                .build(),
+        )
+        .await;
+    // Some clients acknowledge the transport handshake before running
+    // the listener. No unauthorized stream may deliver an update.
+    if let Ok(mut stream) = subscription {
+        let sid = open(&c, "s").await;
+        start(&c, &sid, "one", "hello").await;
+        finish(&c, &sid, "one").await;
+        let closed = timeout(Duration::from_secs(3), stream.next()).await;
+        assert!(matches!(closed, Ok(Ok(None) | Err(_))), "{closed:?}");
+    }
 }

@@ -119,6 +119,9 @@ pub struct List {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Discovery {
+    /// Read the current execution slot and event cursor without model discovery.
+    #[serde(default)]
+    pub status_only: bool,
     /// Only a trusted operator or settings client can force a CLI refresh.
     #[serde(default)]
     pub refresh_models: bool,
@@ -154,6 +157,39 @@ pub struct Read {
     #[serde(default)]
     #[schemars(range(max = 5000))]
     pub wait_ms: u16,
+}
+
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactKind {
+    TurnReceipt,
+    Patch,
+    Tests,
+}
+impl ArtifactKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::TurnReceipt => "turn_receipt",
+            Self::Patch => "patch",
+            Self::Tests => "tests",
+        }
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Artifact {
+    pub session_id: String,
+    pub turn_id: String,
+    pub kind: ArtifactKind,
+    /// Exact SHA-256 from the readable reference in turn_read.
+    #[schemars(length(min = 64, max = 64))]
+    pub sha256: String,
+    pub page_token: Option<String>,
+    #[schemars(range(max = 65536))]
+    pub max_bytes: Option<u32>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -230,7 +266,28 @@ pub struct Events {
     pub max_bytes: Option<u32>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Files {}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadFile {
+    /// Opaque identifier returned by workspace_files on this assignment.
+    #[schemars(length(min = 64, max = 64))]
+    pub file_id: String,
+    /// Digest of the selected version. Relist if the file has changed.
+    #[schemars(length(min = 64, max = 64))]
+    pub sha256: String,
+    pub page_token: Option<String>,
+    #[schemars(range(max = 65536))]
+    pub max_bytes: Option<u32>,
+}
+
 pub enum Action {
+    Files(Files),
+    ReadFile(ReadFile),
+    Artifact(Artifact),
     Events(Events),
     History(History),
     Approvals(PendingApprovals),
@@ -251,9 +308,18 @@ pub enum Action {
 }
 
 pub enum Reply {
+    Text(Box<TextPage>),
     Page(Box<Page>),
     Value(Value),
     Turn(Box<TurnData>),
+}
+pub struct TextPage {
+    pub body: Value,
+    pub key: &'static str,
+    pub text: String,
+    pub start: usize,
+    pub prefix: String,
+    pub max_bytes: usize,
 }
 /// A bounded set of candidate rows, each paired with its continuation.
 /// The transport chooses the prefix that fits its serialized budget.
@@ -273,13 +339,13 @@ pub struct TurnData {
     pub start: usize,
     pub prefix: String,
 }
-pub fn position(a: &Read, prefix: &str) -> Result<usize> {
-    match &a.page_token {
-        None => Ok(a.cursor as usize),
-        Some(token) => token
-            .strip_prefix(prefix)
-            .and_then(|s| s.parse::<usize>().ok())
-            .filter(|v| *v <= i64::MAX as usize)
-            .ok_or(crate::Error::InvalidCursor),
-    }
+pub fn position(token: Option<&str>, prefix: &str, default: usize) -> Result<usize> {
+    let Some(token) = token else {
+        return Ok(default);
+    };
+    token
+        .strip_prefix(prefix)
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|v| *v <= i64::MAX as usize)
+        .ok_or(crate::Error::InvalidCursor)
 }

@@ -31,6 +31,12 @@ mod catalog;
 
 #[path = "mcp/access.rs"]
 mod access;
+#[path = "mcp/artifact.rs"]
+mod artifact;
+#[path = "mcp/inspection.rs"]
+mod inspection;
+#[path = "mcp/tools.rs"]
+mod tools;
 
 #[path = "mcp/events.rs"]
 mod events;
@@ -66,39 +72,9 @@ async fn both_mcp_revisions_advertise_the_same_offline_icon() {
 
 #[tokio::test]
 async fn two_conversations_resume_by_exact_id_across_both_mcp_revisions() {
-    let host = Host::new();
+    let host = Host::features(&["sessions"]);
     let a = host.client(true).await;
     let b = host.client(false).await;
-    for client in [&a, &b] {
-        assert_eq!(
-            client
-                .list_all_tools()
-                .await
-                .unwrap()
-                .iter()
-                .map(|t| t.name.as_ref())
-                .collect::<Vec<_>>(),
-            [
-                "workspace_capabilities",
-                "session_list",
-                "session_open",
-                "turn_start",
-                "check_start",
-                "turn_read",
-                "turn_followup",
-                "turn_cancel",
-                "session_close",
-                "session_settings",
-                "approval_respond",
-                "workspace_settings",
-                "session_resume",
-                "approval_list",
-                "workspace_events",
-                "session_history",
-                "approval_read"
-            ]
-        );
-    }
     let first = open(&a, "one").await;
     let other = open(&b, "two").await;
     assert_ne!(first, other);
@@ -151,7 +127,7 @@ async fn two_conversations_resume_by_exact_id_across_both_mcp_revisions() {
 
 #[tokio::test]
 async fn simultaneous_replay_and_listener_replacement_keep_one_process() {
-    let mut host = Host::new();
+    let mut host = Host::features(&["sessions"]);
     let client = host.client(false).await;
     let sid = open(&client, "s").await;
     let other = open(&client, "other").await;

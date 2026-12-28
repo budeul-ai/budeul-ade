@@ -16,7 +16,7 @@ fn lease_status(host: &Host) -> Value {
 
 #[tokio::test]
 async fn operator_updates_are_fenced_and_revoke_is_distinct_from_termination() {
-    let mut host = Host::new();
+    let mut host = Host::features(&["sessions"]);
     let exp = lease_status(&host)["expires_at"].to_string();
     let until = (now() + 1000).to_string();
     let mut children = (0..2)

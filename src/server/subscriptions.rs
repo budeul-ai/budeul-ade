@@ -2,8 +2,8 @@
 //! Subscribers share a coalescing wake-up, never a backlog of private output.
 use super::Ade;
 use crate::{
-    Error, Result,
-    config::{Config, Grant, Role},
+    Result,
+    config::{Config, Grant},
     store::events::{Head, Monitor},
 };
 use rmcp::{ErrorData, model::SubscriptionFilter, service::SubscriptionContext};
@@ -124,9 +124,9 @@ impl Ade {
         ctx: SubscriptionContext,
         grant: Grant,
     ) -> std::result::Result<(), ErrorData> {
-        if grant.role == Role::Settings {
-            return Err(ErrorData::invalid_request(Error::SettingsOnly.code(), None));
-        }
+        grant
+            .authorize_tool(&self.cfg, "workspace_events")
+            .map_err(|e| ErrorData::invalid_request(e.code(), None))?;
         let Some(uris) = &ctx.accepted().resource_subscriptions else {
             return Ok(());
         };

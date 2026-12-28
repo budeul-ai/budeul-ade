@@ -3,6 +3,7 @@ use super::*;
 const REVIEWER: &str = "test-reviewer-authority-1234567890-01234";
 fn trial() -> Host {
     Host::configured(|cfg| {
+        cfg["worker_features"] = json!(["approval_status"]);
         cfg["tools"] = json!("edit");
         cfg["execution"] = json!({"require_approval":true,"approval_sha256":hex::encode(Sha256::digest(REVIEWER.as_bytes()))});
     })

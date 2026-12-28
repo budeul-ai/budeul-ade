@@ -30,8 +30,19 @@ impl Host {
         Self::with_timeout(20)
     }
 
+    pub(super) fn features(features: &[&str]) -> Self {
+        Self::configured(|cfg| cfg["worker_features"] = json!(features))
+    }
+
     pub(super) fn local() -> Self {
+        Self::local_features(&[])
+    }
+
+    pub(super) fn local_features(features: &[&str]) -> Self {
         Self::configured(|cfg| {
+            if !features.is_empty() {
+                cfg["worker_features"] = json!(features);
+            }
             cfg.as_object_mut().unwrap().remove("lease_file");
             cfg["access"] = json!("local");
         })
@@ -225,6 +236,12 @@ pub(super) async fn invoke(c: &Client, name: &str, args: Value, error: bool) -> 
         .await
         .unwrap()
         .unwrap();
+    if !error && let Some(limit) = args["max_bytes"].as_u64() {
+        // Serialize the actual negotiated result. Reconstructing a fresh
+        // CallToolResult would add resultType even on a legacy connection.
+        let size = serde_json::to_vec(&reply).unwrap().len();
+        assert!(size <= limit as usize, "{name}: {size} > {limit}");
+    }
     let value = reply.structured_content.expect("structured result");
     assert_eq!(reply.is_error.unwrap_or(false), error, "{name}: {value}");
     assert!(!value.to_string().contains("CANARY"));

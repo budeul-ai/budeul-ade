@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn bounded_history_preserves_order_and_recovers_without_mixing_sessions() {
-    let mut h = Host::new();
+    let mut h = Host::features(&["sessions"]);
     let c = h.client(false).await;
     let a = open(&c, "a").await;
     let b = open(&c, "b").await;
@@ -81,7 +81,7 @@ async fn bounded_history_preserves_order_and_recovers_without_mixing_sessions() 
 
 #[tokio::test]
 async fn history_rejects_unbounded_inputs_and_never_returns_a_partial_or_changed_answer() {
-    let h = Host::new();
+    let h = Host::features(&["sessions"]);
     let c = h.client(false).await;
     let sid = open(&c, "test").await;
     for req in [
@@ -132,7 +132,7 @@ async fn history_rejects_unbounded_inputs_and_never_returns_a_partial_or_changed
 
 #[tokio::test]
 async fn a_short_answer_that_expands_on_the_wire_falls_back_to_turn_read() {
-    let host = Host::new();
+    let host = Host::features(&["sessions"]);
     let c = host.client(false).await;
     let sid = open(&c, "escapes").await;
     let text = "quote\"\\\n".repeat(240);

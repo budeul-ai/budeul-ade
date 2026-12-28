@@ -1,5 +1,7 @@
 //! Claude Code wire protocol, command options, session homes and provider evidence.
 //! The supervisor owns timeouts, cancellation, leases and the process group.
+pub const ID: &str = "claude_code";
+
 pub mod catalog;
 pub mod extensions;
 mod observations;
