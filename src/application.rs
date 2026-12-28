@@ -76,6 +76,13 @@ mod tests {
 
     #[test]
     fn a_crash_after_commit_cannot_authorize_a_second_dispatch() {
+        for command in [false, true] {
+            crash_after_reservation(command);
+        }
+    }
+
+    // A reservation-only test. Do not launch a model or a sandbox.
+    fn crash_after_reservation(command: bool) {
         let root = tempfile::tempdir().unwrap();
         let path = root.path();
         let token = uuid::Uuid::new_v4().to_string();
@@ -85,9 +92,15 @@ mod tests {
         for name in ["work", "data", "homes"] {
             fs::create_dir(path.join(name)).unwrap();
         }
-        let cfg:Config=serde_json::from_value(json!({"listen":"127.0.0.1:0","workspace_id":"test","generation":1,
+        let mut cfg:Config=serde_json::from_value(json!({"listen":"127.0.0.1:0","workspace_id":"test","generation":1,
             "workspace":path.join("work"),"state_dir":path.join("data"),"runner_home":path.join("homes"),
             "lease_file":lease,"claude_path":"/unused"})).unwrap();
+        if command {
+            cfg.commands = Some(crate::checks::Commands {
+                root: path.join("image"),
+                timeout_seconds: 10,
+            });
+        }
         let grant = cfg.lease().unwrap().authenticate(&token).unwrap();
         let mut db = Store::initialize(&cfg).unwrap();
         let open = db
@@ -106,6 +119,13 @@ mod tests {
             panic!("missing session")
         };
         let start = || {
+            if command {
+                return Action::Exec(crate::command::Exec {
+                    session_id: session["session_id"].as_str().unwrap().to_owned(),
+                    request_id: "r".into(),
+                    cmd: "once".into(),
+                });
+            }
             Action::Start(Start {
                 session_id: session["session_id"].as_str().unwrap().to_owned(),
                 request_id: "r".into(),
@@ -127,5 +147,15 @@ mod tests {
         };
         assert_eq!(row["turn_id"], id);
         assert_eq!(row["status"], "unknown");
+        let fresh = Action::Open(Open {
+            request_id: "other".into(),
+            label: None,
+            profile: None,
+            options: Default::default(),
+        });
+        assert!(matches!(
+            reopened.commit(&cfg, &grant, fresh),
+            Err(crate::Error::WorkspaceQuarantined)
+        ));
     }
 }

@@ -1,4 +1,5 @@
-//! Operator-defined isolation policy for an independent Linux check.
+//! Linux-only isolation for named checks and separately authorized commands.
+//! The image and mount policy never come from an MCP request.
 use crate::{Result, config::Config, launcher::Launcher};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -6,6 +7,7 @@ use std::{
     process::{Command, Stdio},
 };
 const BWRAP: &str = "/usr/bin/bwrap";
+pub const OUTPUT_LIMIT: usize = 24 * 1024;
 pub const DISABLED: crate::Error = crate::Error::CheckIsolationUnavailable;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,29 +31,13 @@ impl Checks {
         {
             return Err(crate::Error::InvalidCheckConfiguration);
         }
-        for path in [
-            cfg.workspace.as_path(),
-            &cfg.state_dir,
-            &cfg.runner_home,
-            config,
-            &cfg.claude_path,
-        ]
-        .into_iter()
-        .chain(cfg.model_env_file.as_deref())
-        .chain(cfg.lease_file.as_deref())
-        {
-            let path = path.canonicalize().map_err(|_| DISABLED)?;
-            if path.starts_with(&self.root) || self.root.starts_with(path) {
-                return Err(crate::Error::OverlappingDirectories);
-            }
-        }
+        validate_root(cfg, config, &self.root, DISABLED)?;
         for name in &self.targets {
             if !crate::config::valid_test_name(name) {
                 return Err(crate::Error::InvalidTestCommand);
             }
             Launcher::pin(&self.root.join("usr/local/bin").join(name))?;
         }
-        Launcher::pin(Path::new(BWRAP))?;
         let ok = self
             .sandbox()
             .args(["/bin/sh", "-c", "exit 0"])
@@ -64,39 +50,162 @@ impl Checks {
     }
 
     pub fn sandbox(&self) -> Command {
-        let mut cmd = Command::new(BWRAP);
-        cmd.env_clear()
-            .current_dir("/")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
+        sandbox(&self.root)
+    }
+}
+
+/// Unlike a named check, a shell can read every file and Git object in the
+/// workspace. A separate image and an explicit grant of that scope are required.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Commands {
+    pub root: PathBuf,
+    pub timeout_seconds: u64,
+}
+
+const UNAVAILABLE: crate::Error = crate::Error::CommandIsolationUnavailable;
+
+impl Commands {
+    pub fn validate(&self, cfg: &Config, config: &Path) -> Result<()> {
+        if !cfg!(target_os = "linux") {
+            return Err(UNAVAILABLE);
+        }
+        if !(1..=3600).contains(&self.timeout_seconds)
+            || !self.root.is_absolute()
+            || !self.root.canonicalize().is_ok_and(|v| v == self.root)
+        {
+            return Err(crate::Error::InvalidCommandConfiguration);
+        }
+        validate_root(cfg, config, &self.root, UNAVAILABLE)?;
+        let shell = self
+            .root
+            .join("bin/sh")
+            .canonicalize()
+            .map_err(|_| UNAVAILABLE)?;
+        if !shell.starts_with(&self.root) {
+            return Err(UNAVAILABLE);
+        }
+        Launcher::pin(&shell)?;
+        // Probe the actual mount layout and script transport. A missing
+        // namespace feature or an unusable image rejects the entire policy.
+        let ok = self
+            .command(&cfg.workspace, "exit 0")?
+            .stdout(Stdio::null())
+            .status();
+        if !ok.is_ok_and(|s| s.success()) {
+            return Err(UNAVAILABLE);
+        }
+        Ok(())
+    }
+
+    pub fn command(&self, workspace: &Path, script: &str) -> Result<Command> {
+        let mut cmd = sandbox(&self.root);
+        // Shell diagnostics include the script name. Use a fixed name in
+        // the sandbox's private /dev so ordinary errors never carry a host
+        // or temporary path. Keep the normal output filter fully enabled.
+        cmd.stdin(script_input(script)?)
             .args([
-                "--die-with-parent",
-                "--unshare-all",
-                "--unshare-user",
-                "--disable-userns",
-                "--cap-drop",
-                "ALL",
-                "--clearenv",
+                "--new-session",
+                "--ro-bind-data",
+                "0",
+                "/dev/ade-command",
                 "--ro-bind",
             ])
-            .arg(&self.root)
+            .arg(workspace)
             .args([
-                "/",
-                "--dev",
-                "/dev",
-                "--proc",
-                "/proc",
-                "--size",
-                "67108864",
-                "--tmpfs",
-                "/tmp",
-                "--setenv",
-                "HOME",
-                "/tmp",
-                "--setenv",
-                "PATH",
-                "/usr/local/bin:/usr/bin:/bin",
+                "/workspace",
+                "--chdir",
+                "/workspace",
+                "--",
+                "/bin/sh",
+                "-c",
+                r#"printf 'ade-command-ready\n'; exec /bin/sh /dev/ade-command </dev/null 2>&1"#,
             ]);
-        cmd
+        Ok(cmd)
     }
+}
+
+// Bubblewrap consumes the complete script before the sandbox starts. No
+// caller bytes in argv, the environment, on-disk script files or ADE logs.
+#[cfg(target_os = "linux")]
+fn script_input(script: &str) -> Result<Stdio> {
+    use nix::sys::memfd::{MFdFlags, memfd_create};
+    use std::io::{Seek, Write};
+    let fd = memfd_create("ade-command", MFdFlags::MFD_CLOEXEC).map_err(|_| UNAVAILABLE)?;
+    let mut input = std::fs::File::from(fd);
+    input
+        .write_all(script.as_bytes())
+        .and_then(|_| input.rewind())
+        .map_err(|_| UNAVAILABLE)?;
+    Ok(Stdio::from(input))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn script_input(_: &str) -> Result<Stdio> {
+    Err(UNAVAILABLE)
+}
+
+fn validate_root(
+    cfg: &Config,
+    config: &Path,
+    root: &Path,
+    unavailable: crate::Error,
+) -> Result<()> {
+    for path in [
+        cfg.workspace.as_path(),
+        &cfg.state_dir,
+        &cfg.runner_home,
+        config,
+        &cfg.claude_path,
+    ]
+    .into_iter()
+    .chain(cfg.model_env_file.as_deref())
+    .chain(cfg.claude_settings_file.as_deref())
+    .chain(cfg.lease_file.as_deref())
+    {
+        let path = path.canonicalize().map_err(|_| unavailable)?;
+        if path.starts_with(root) || root.starts_with(path) {
+            return Err(crate::Error::OverlappingDirectories);
+        }
+    }
+
+    Launcher::pin(Path::new(BWRAP))?;
+    Ok(())
+}
+
+fn sandbox(root: &Path) -> Command {
+    let mut cmd = Command::new(BWRAP);
+    cmd.env_clear()
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .args([
+            "--die-with-parent",
+            "--unshare-all",
+            "--unshare-user",
+            "--disable-userns",
+            "--cap-drop",
+            "ALL",
+            "--clearenv",
+            "--ro-bind",
+        ])
+        .arg(root)
+        .args([
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--size",
+            "67108864",
+            "--tmpfs",
+            "/tmp",
+            "--setenv",
+            "HOME",
+            "/tmp",
+            "--setenv",
+            "PATH",
+            "/usr/local/bin:/usr/bin:/bin",
+        ]);
+    cmd
 }

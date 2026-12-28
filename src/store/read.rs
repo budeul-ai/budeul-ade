@@ -66,6 +66,15 @@ pub(super) fn capabilities(
                 .remove(key);
         }
     }
+    if allowed("exec_command")
+        && let Some(commands) = &cfg.commands
+    {
+        result["exec_command"] = json!({
+            "shell":"sh","workspace":"read_only","network":false,"interactive":false,
+            "cmd_bytes":crate::config::MAX_COMMAND,"output_bytes":crate::checks::OUTPUT_LIMIT,
+            "timeout_seconds":commands.timeout_seconds,
+        });
+    }
     if grant.role == Role::Worker {
         result["evidence"]["mcp_artifacts"] = json!(cfg.mcp_artifacts);
         if cfg.mcp_workspace_files {
@@ -151,7 +160,7 @@ pub(super) fn turn(db: &Connection, cfg: &Config, grant: &Grant, a: Read) -> Res
         "SELECT id,request_id,status,CASE WHEN ?3 THEN answer END,error,exit_code,cost_usd
         FROM turns WHERE session_id=?1 AND {selector}=?2"
     );
-    let (mut result, answer) = db
+    let (mut result, mut answer) = db
         .query_row(
             &sql,
             params![
@@ -203,6 +212,12 @@ pub(super) fn turn(db: &Connection, cfg: &Config, grant: &Grant, a: Read) -> Res
     }
     if let Some(check) = super::check_info(db, &id)? {
         result["check"] = check;
+    }
+    let with_output = matches!(a.view, None | Some(View::Answer))
+        && grant.authorize_tool(cfg, "exec_command").is_ok();
+    if let Some(command) = super::commands::read(db, &id, with_output)? {
+        result["command"] = command.metadata;
+        answer = command.output;
     }
     result["artifacts"] = Value::Array(super::artifact::references(db, cfg, grant, &id)?);
     let prefix = format!(

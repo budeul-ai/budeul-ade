@@ -3,6 +3,7 @@
 pub mod access;
 mod approval;
 mod artifact;
+mod commands;
 pub mod dashboard;
 mod denial;
 pub mod events;
@@ -20,7 +21,7 @@ use crate::{
     command::{Action, Choice, Reply, Start},
     config::{Config, Grant, digest, now},
     evidence::Evidence,
-    operation::{Conversation, Outcome, PendingTurn},
+    operation::{Conversation, Kind, Outcome, PendingTurn},
 };
 use nix::libc;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -343,7 +344,24 @@ impl Store {
                 session(&a.session_id, true)
             }
             Action::Start(a) => {
-                let (reply, pending) = reserve_turn(&tx, cfg, a, false)?;
+                let (reply, pending) = reserve_turn(&tx, cfg, a, Kind::Coding)?;
+                start = pending;
+                reply
+            }
+            Action::Exec(a) => {
+                grant.authorize_tool(cfg, "exec_command")?;
+                let (reply, pending) = reserve_turn(
+                    &tx,
+                    cfg,
+                    Start {
+                        profile: None,
+                        options: Default::default(),
+                        session_id: a.session_id,
+                        request_id: a.request_id,
+                        prompt: a.cmd,
+                    },
+                    Kind::Command,
+                )?;
                 start = pending;
                 reply
             }
@@ -362,15 +380,8 @@ impl Store {
                         request_id: a.request_id,
                         prompt: a.target,
                     },
-                    true,
+                    Kind::Check,
                 )?;
-                if let Some(t) = &pending {
-                    tx.execute(
-                        "INSERT INTO checks(turn_id,target) VALUES(?1,?2)",
-                        params![t.id, t.prompt],
-                    )
-                    .db()?;
-                }
                 start = pending;
                 reply
             }
@@ -473,7 +484,10 @@ impl Store {
         if digest(prompt) != hash {
             return Err(crate::Error::RequestConflict);
         }
-        if authorize(&tx, cfg, grant).is_err() {
+        if authorize(&tx, cfg, grant).is_err()
+            || (commands::kind(&tx, id)? == Kind::Command
+                && grant.authorize_tool(cfg, "exec_command").is_err())
+        {
             tx.execute(
                 "UPDATE turns SET status='failed',error='lease_changed',finished_at=?2 WHERE id=?1",
                 params![id, now()],
@@ -518,13 +532,9 @@ impl Store {
             .db()
     }
 
-    pub fn prepare_check(
-        &self,
-        id: &str,
-        capture: &crate::evidence::Capture,
-    ) -> Result<Option<String>> {
-        let target = check_target(&self.0, id)?;
-        if target.is_some() {
+    pub fn prepare_operation(&self, id: &str, capture: &crate::evidence::Capture) -> Result<Kind> {
+        let kind = commands::kind(&self.0, id)?;
+        if kind == Kind::Check {
             self.0
                 .execute(
                     "UPDATE checks SET snapshot_sha256=?2 WHERE turn_id=?1",
@@ -532,7 +542,7 @@ impl Store {
                 )
                 .db()?;
         }
-        Ok(target)
+        Ok(kind)
     }
 
     pub fn progress(&self, id: &str, kind: &str, text: &str) -> Result<()> {
@@ -561,7 +571,11 @@ impl Store {
             outcome = Outcome::error("cancelled", crate::Error::Cancelled);
         }
         // Only a clean success or a verified refusal preserves an exact conversation.
-        if check_target(&tx, id)?.is_none() {
+        let kind = commands::kind(&tx, id)?;
+        if kind == Kind::Command {
+            commands::save(&tx, id, outcome.answer.take())?;
+        }
+        if kind == Kind::Coding {
             if outcome.status == "succeeded"
                 || (outcome.error == Some(crate::Error::PermissionDenied)
                     && outcome.provider_session_id.is_some())
@@ -593,7 +607,7 @@ fn reserve_turn(
     db: &Connection,
     cfg: &Config,
     args: Start,
-    check: bool,
+    kind: Kind,
 ) -> Result<(Value, Option<PendingTurn>)> {
     let Start {
         profile,
@@ -612,7 +626,7 @@ fn reserve_turn(
         .optional()
         .db()?;
     if let Some((id, original, status)) = prior {
-        if original != digest(&prompt) || check != check_target(db, &id)?.is_some() {
+        if original != digest(&prompt) || kind != commands::kind(db, &id)? {
             return Err(crate::Error::RequestConflict);
         }
         settings::replay(db, &id, &choice)?;
@@ -645,9 +659,25 @@ fn reserve_turn(
     ensure_idle(db)?;
 
     let pending = insert_turn(db, &session_id, &request_id, prompt)?;
-    if !check {
-        let resolved = settings::resolve(db, cfg, &session_id, &choice)?;
-        settings::reserve(db, &pending.id, &choice.fingerprint()?, &resolved)?;
+    match kind {
+        Kind::Coding => {
+            let resolved = settings::resolve(db, cfg, &session_id, &choice)?;
+            settings::reserve(db, &pending.id, &choice.fingerprint()?, &resolved)?;
+        }
+        Kind::Check => {
+            db.execute(
+                "INSERT INTO checks(turn_id,target) VALUES(?1,?2)",
+                params![pending.id, pending.prompt],
+            )
+            .db()?;
+        }
+        Kind::Command => {
+            db.execute(
+                "INSERT INTO command_runs(turn_id) VALUES(?1)",
+                [&pending.id],
+            )
+            .db()?;
+        }
     }
     let reply = reference(&session_id, &pending.id, &request_id, "queued");
     Ok((reply, Some(pending)))
@@ -702,14 +732,6 @@ fn quarantined(db: &Connection) -> Result<bool> {
         [],
         |r| r.get(0),
     )
-    .db()
-}
-
-fn check_target(db: &Connection, id: &str) -> Result<Option<String>> {
-    db.query_row("SELECT target FROM checks WHERE turn_id=?1", [id], |r| {
-        r.get(0)
-    })
-    .optional()
     .db()
 }
 
@@ -777,6 +799,9 @@ fn record(db: &Connection, cfg: &Config, id: &str, evidence: Evidence) -> Result
             "base_revision":cfg.base_revision,"artifacts":artifacts,"evidence_withheld":evidence.withheld
         }))
     ).db()?;
+    if let Some(command) = commands::read(db, id, false)? {
+        receipt["command"] = command.metadata;
+    }
     if !cfg.mcp_artifacts.is_empty() {
         receipt["mcp_artifacts"] = json!(cfg.mcp_artifacts);
     }

@@ -100,6 +100,16 @@ pub struct Start {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct Exec {
+    pub session_id: String,
+    pub request_id: String,
+    /// Noninteractive POSIX shell script, at most 16 KiB of UTF-8. No secrets.
+    #[schemars(length(min = 1, max = 16384))]
+    pub cmd: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Check {
     pub session_id: String,
     pub request_id: String,
@@ -300,6 +310,7 @@ pub enum Action {
     Capabilities(Discovery),
     Open(Open),
     Start(Start),
+    Exec(Exec),
     Check(Check),
     Read(Read),
     Cancel(Cancel),

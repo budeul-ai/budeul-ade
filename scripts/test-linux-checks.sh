@@ -34,7 +34,7 @@ printf '#!/bin/sh\necho "Authorization: Bearer LOG_CANARY"\n' > "$root/usr/local
 chmod 700 "$root"/usr/local/bin/*
 export ADE_TEST_CHECK_ROOT="$root"
 if [[ $# == 1 ]]; then
-  "$1" isolated_check --ignored --nocapture
+  "$1" isolated_ --ignored --nocapture
 else
-  cargo test --locked --test mcp isolated_check -- --ignored
+  cargo test --locked --test mcp isolated_ -- --ignored
 fi

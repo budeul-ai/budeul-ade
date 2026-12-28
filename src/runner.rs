@@ -7,7 +7,7 @@ use crate::{
     Result,
     config::{Config, Grant},
     evidence::{Capture, Evidence},
-    operation::{Conversation, Job, Outcome, ProcessEvent, ProcessIo},
+    operation::{Conversation, Job, Kind, Outcome, ProcessEvent, ProcessIo},
     store::{self, Store},
 };
 use nix::{
@@ -99,11 +99,11 @@ pub fn supervise() -> Result<()> {
                 .map(|_| ());
         }
         let prompt = std::mem::take(&mut job.prompt);
-        let check = db.prepare_check(id, &capture)?;
-        let mut outcome = if let Some(target) = check.as_deref() {
-            check::run(&job, target, &db, &mut capture)
-        } else {
-            run(&job, prompt, &db, &conversation, &mut capture)
+        let kind = db.prepare_operation(id, &capture)?;
+        let mut outcome = match kind {
+            Kind::Coding => run(&job, prompt, &db, &conversation, &mut capture),
+            Kind::Check => check::run(&job, &prompt, &db, &mut capture),
+            Kind::Command => check::command(&job, &prompt, &db, &mut capture),
         };
         if outcome
             .answer
@@ -113,9 +113,9 @@ pub fn supervise() -> Result<()> {
             outcome = Outcome::error("failed", crate::Error::SensitiveOutputWithheld);
         }
         let mut evidence = capture.finish(cfg, outcome.status != "unknown");
-        // Isolated checks cannot edit the source. A concurrent outside edit
+        // Isolated checks and commands cannot edit the source. A concurrent outside edit
         // must never be exported as a change made by the test runner.
-        if check.is_some() && evidence.before != evidence.after {
+        if kind != Kind::Coding && evidence.before != evidence.after {
             evidence = Evidence {
                 withheld: true,
                 ..Evidence::default()

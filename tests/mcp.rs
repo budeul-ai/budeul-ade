@@ -33,6 +33,8 @@ mod catalog;
 mod access;
 #[path = "mcp/artifact.rs"]
 mod artifact;
+#[path = "mcp/commands.rs"]
+mod commands;
 #[path = "mcp/inspection.rs"]
 mod inspection;
 #[path = "mcp/tools.rs"]

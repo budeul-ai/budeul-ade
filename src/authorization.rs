@@ -92,6 +92,13 @@ impl Grant {
                     "session_resume" => has(LegacyResume),
                     "approval_list" => has(ApprovalStatus),
                     "approval_read" | "approval_respond" => return Err(Error::ApprovalForbidden),
+                    "exec_command" => {
+                        return cfg
+                            .commands
+                            .as_ref()
+                            .map(|_| ())
+                            .ok_or(Error::CommandsDisabled);
+                    }
                     "check_start" => {
                         return cfg.checks.as_ref().map(|_| ()).ok_or(Error::ChecksDisabled);
                     }

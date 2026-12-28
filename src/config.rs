@@ -13,6 +13,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub const MAX_COMMAND: usize = 16 * 1024;
 pub const MAX_PROMPT: usize = 64 * 1024;
 pub const SETUP_TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 const MAX_CONFIG: u64 = 32 * 1024;
@@ -173,6 +174,8 @@ pub struct Config {
     pub public_models: BTreeMap<String, String>,
     #[serde(default)]
     pub allow_followups: bool,
+    /// Grants workers read-only shell access to the entire prepared tree.
+    pub commands: Option<crate::checks::Commands>,
     pub checks: Option<crate::checks::Checks>,
 }
 
@@ -309,6 +312,9 @@ impl Config {
         {
             return Err(crate::Error::InvalidTestCommand);
         }
+        if let Some(commands) = &cfg.commands {
+            commands.validate(&cfg, path)?;
+        }
         if let Some(checks) = &cfg.checks {
             checks.validate(&cfg, path)?;
         }
@@ -400,6 +406,13 @@ impl Config {
         }
         if let Some(checks) = &self.checks {
             key.push_str(&serde_json::to_string(checks).map_err(|_| crate::Error::InvalidBinding)?);
+        }
+        // Enabling a shell must never silently upgrade an existing grant.
+        if let Some(commands) = &self.commands {
+            key.push_str(":commands-v1:");
+            key.push_str(
+                &serde_json::to_string(commands).map_err(|_| crate::Error::InvalidBinding)?,
+            );
         }
         // Legacy assignments keep their exact binding. Removing a lease file
         // or switching a managed config to local never unlocks its old DB.

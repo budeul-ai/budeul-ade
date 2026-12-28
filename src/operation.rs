@@ -27,6 +27,15 @@ pub struct Conversation {
     pub previous_model_selected: bool,
 }
 
+/// Persisted as mutually exclusive check / command rows. A historical turn
+/// without either marker is a coding turn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Coding,
+    Check,
+    Command,
+}
+
 pub struct PendingTurn {
     pub id: String,
     pub prompt: String,
