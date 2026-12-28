@@ -27,12 +27,12 @@ fn answer_page(
     if !text.is_char_boundary(start) {
         return Err(crate::Error::InvalidCursor);
     }
-    // Reserve the largest possible cursor. Each input byte occurs in structured
-    // JSON and in an escaped JSON string. Count both in one pass, then verify
-    // the complete serialized result in the caller.
+    // Measure the envelope with `true` and no cursor digits, the smallest case.
+    // Each input byte occurs in structured JSON and in an escaped JSON string.
+    // Count both in one pass, then verify the complete result in the caller.
     result["answer_chunk"] = json!("");
-    result["has_more"] = json!(false);
-    result["next_page_token"] = json!(format!("{prefix}{}", text.len()));
+    result["has_more"] = json!(true);
+    result["next_page_token"] = json!(prefix);
     let mut left = budget.saturating_sub(encoded_size(&result));
     let mut end = start;
     for byte in text[start..].bytes() {
@@ -42,11 +42,15 @@ fn answer_page(
             0..=31 => 13,
             _ => 2,
         };
-        if size > left {
+        // Both copies also carry this position's cursor digits and, at the end,
+        // the extra byte of `false`. The total only grows, so stop at a miss.
+        let next = end + 1;
+        let tail = next.ilog10() as usize + 1 + usize::from(next == text.len());
+        if size + 2 * tail > left {
             break;
         }
         left -= size;
-        end += 1;
+        end = next;
     }
     let end = text.floor_char_boundary(end);
     if start == end && end != text.len() {
@@ -167,4 +171,75 @@ fn collection(page: crate::command::Page) -> Result<Value> {
     (encoded_size(&body) <= page.max_bytes)
         .then_some(body)
         .ok_or(SMALL)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PREFIX: &str = "a:turn:";
+
+    fn page(text: &str, start: usize, end: usize) -> Value {
+        json!({
+            "status": "succeeded",
+            "answer_chunk": &text[start..end],
+            "has_more": end < text.len(),
+            "next_page_token": format!("{PREFIX}{end}"),
+        })
+    }
+
+    fn read(text: &str, start: usize, budget: usize) -> Result<Value> {
+        let result = json!({"status": "succeeded"});
+        answer_page(result, Some(text.to_owned()), PREFIX, start, budget)
+    }
+
+    // Each page comes back at its measured size. One byte less gives the
+    // previous boundary, or an error when not even one character fits.
+    fn check_pages(text: &str, start: usize) {
+        for (offset, c) in text[start..].char_indices() {
+            let previous = start + offset;
+            let want = page(text, start, previous + c.len_utf8());
+            let budget = encoded_size(&want);
+            assert_eq!(read(text, start, budget).ok(), Some(want));
+            let below = read(text, start, budget - 1);
+            if previous == start {
+                assert!(matches!(below, Err(crate::Error::BudgetTooSmall)));
+            } else {
+                assert_eq!(below.ok(), Some(page(text, start, previous)));
+            }
+        }
+    }
+
+    #[test]
+    fn exact_budget_fits_a_non_final_character() {
+        check_pages("ab", 0);
+    }
+
+    #[test]
+    fn cursor_digits_are_charged_as_sent() {
+        // Crosses 9 to 10 and 99 to 100.
+        check_pages(&"x".repeat(101), 0);
+    }
+
+    #[test]
+    fn escapes_and_utf8_are_charged_in_both_copies() {
+        let text = "a\"\\\n\u{1}\u{e9}\u{d55c}\u{1f600}b";
+        for (start, _) in text.char_indices() {
+            check_pages(text, start);
+        }
+    }
+
+    #[test]
+    fn invalid_cursors_are_rejected() {
+        // Inside a character, past the end, and without an answer.
+        for (answer, start) in [(Some("\u{e9}"), 1), (Some("\u{e9}"), 3), (None, 1)] {
+            let answer = answer.map(str::to_owned);
+            let result = answer_page(json!({}), answer, PREFIX, start, usize::MAX);
+            assert!(matches!(result, Err(crate::Error::InvalidCursor)));
+        }
+        // The end itself is valid and gives an empty final page.
+        let want = page("\u{e9}", 2, 2);
+        let budget = encoded_size(&want);
+        assert_eq!(read("\u{e9}", 2, budget).ok(), Some(want));
+    }
 }
