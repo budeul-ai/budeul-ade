@@ -12,6 +12,7 @@ fn encoded_size(value: &Value) -> usize {
 
 fn answer_page(
     mut result: Value,
+    key: &str,
     answer: Option<String>,
     prefix: &str,
     start: usize,
@@ -30,7 +31,7 @@ fn answer_page(
     // Reserve the largest possible cursor. Each input byte occurs in structured
     // JSON and in an escaped JSON string. Count both in one pass, then verify
     // the complete serialized result in the caller.
-    result["answer_chunk"] = json!("");
+    result[key] = json!("");
     result["has_more"] = json!(false);
     result["next_page_token"] = json!(format!("{prefix}{}", text.len()));
     let mut left = budget.saturating_sub(encoded_size(&result));
@@ -48,11 +49,15 @@ fn answer_page(
         left -= size;
         end += 1;
     }
-    let end = text.floor_char_boundary(end);
-    if start == end && end != text.len() {
-        return Err(SMALL);
+    let mut end = text.floor_char_boundary(end);
+    // The conservative cursor reservation may obscure an exact first
+    // character fit. The caller always checks the actual envelope.
+    if start == end
+        && let Some(first) = text[start..].chars().next()
+    {
+        end += first.len_utf8();
     }
-    result["answer_chunk"] = json!(&text[start..end]);
+    result[key] = json!(&text[start..end]);
     result["has_more"] = json!(end < text.len());
     result["next_page_token"] = json!(format!("{prefix}{end}"));
     Ok(result)
@@ -61,6 +66,12 @@ fn answer_page(
 pub fn render(reply: Reply) -> Result<Value> {
     let data = match reply {
         Reply::Value(v) => return Ok(v),
+        Reply::Text(t) => {
+            let page = answer_page(t.body, t.key, Some(t.text), &t.prefix, t.start, t.max_bytes)?;
+            return (encoded_size(&page) <= t.max_bytes)
+                .then_some(page)
+                .ok_or(SMALL);
+        }
         Reply::Page(page) => return collection(*page),
         Reply::Turn(d) => d,
     };
@@ -80,7 +91,7 @@ pub fn render(reply: Reply) -> Result<Value> {
                 .ok_or(SMALL);
         }
         Some(View::Answer) => {
-            let page = answer_page(result, answer, &prefix, start, budget)?;
+            let page = answer_page(result, "answer_chunk", answer, &prefix, start, budget)?;
             return (encoded_size(&page) <= budget).then_some(page).ok_or(SMALL);
         }
         None => {

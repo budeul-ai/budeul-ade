@@ -87,11 +87,23 @@ desktop pipe share an [allowlist](../src/channels.rs). The desktop identity
 handshake stays private. An explicit [error mapping](../src/error.rs) keeps
 the same public codes across CLI, JSON and persisted outcomes.
 
+Tool discovery projects the shared registry through the caller's grant and
+the operator's policy. The same decision protects direct calls and event
+access. The [worker defaults and opt-ins](protocol.md#optional-tools-and-migration)
+are part of the protocol. The operator console retains its separate allowlist.
+
 The [application](../src/application.rs) checks the caller's role and consumes
 the optional launch instruction from a successful transaction after dropping
 the writer lock. A duplicate request can recover the reply but cannot obtain
 a second launch. A crash between commit and dispatch is reconciled as
 `unknown`. Starting a replacement listener never authorizes a replay.
+
+A coding turn, an isolated command and a named check share the reservation
+and [process monitor](../src/runner.rs). Their operation kinds are distinct
+even for identical input bytes. [Command output](../src/store/commands.rs)
+stays outside provider history. Commands mount a read-only checkout. Named
+checks see a staged copy of approved text. A successful command therefore
+cannot substitute for a check receipt.
 
 The [resolver](../src/execution.rs) turns profile, session and turn
 `ExecutionOverrides` into a validated `ResolvedExecution`. Preview uses the

@@ -43,7 +43,10 @@ impl Drop for Pipe {
 
 #[tokio::test]
 async fn desktop_pipe_and_headless_mcp_can_trade_control_without_replaying() {
-    let mut host = Host::configured(|cfg| cfg["allow_followups"] = json!(true));
+    let mut host = Host::configured(|cfg| {
+        cfg["worker_features"] = json!(["sessions"]);
+        cfg["allow_followups"] = json!(true);
+    });
     let mut pipe = Pipe::start(&mut host);
     let state = pipe.call("state", json!({}));
     assert!(state["sessions"].as_array().unwrap().is_empty());

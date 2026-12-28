@@ -27,6 +27,16 @@ pub(super) fn run(tx: &Transaction<'_>, previous: i64) -> Result<()> {
         // to acquire any missing auxiliary tables without rewriting data.
         tx.execute_batch(include_str!("preferences.sql")).db()?;
     }
+    // Additive for existing version 4 databases. Older clients cannot open a
+    // command-enabled assignment because the binding includes its policy.
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS command_runs (
+            turn_id TEXT PRIMARY KEY REFERENCES turns(id),
+            output TEXT, sha256 TEXT,
+            CHECK((output IS NULL) = (sha256 IS NULL))
+        ) STRICT;",
+    )
+    .db()?;
     if previous < 4 {
         // Local client grants are provisioned explicitly. A historical lease
         // must never turn into a non-expiring client during an upgrade.

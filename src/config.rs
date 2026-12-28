@@ -13,6 +13,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub const MAX_COMMAND: usize = 16 * 1024;
 pub const MAX_PROMPT: usize = 64 * 1024;
 pub const SETUP_TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 const MAX_CONFIG: u64 = 32 * 1024;
@@ -158,6 +159,14 @@ pub struct Config {
     /// At most 32 non-sensitive text paths, fixed by the workspace operator.
     #[serde(default)]
     pub evidence_files: Vec<String>,
+    /// Let workers list and read approved current text while the assignment is idle.
+    #[serde(default)]
+    pub mcp_workspace_files: bool,
+    #[serde(default)]
+    pub worker_features: std::collections::BTreeSet<crate::authorization::WorkerFeature>,
+    /// Opt-in sharing of captured artifacts with authenticated MCP workers.
+    #[serde(default)]
+    pub mcp_artifacts: std::collections::BTreeSet<crate::command::ArtifactKind>,
     pub base_revision: Option<String>,
     pub expected_snapshot_sha256: Option<String>,
     /// Exact operator-approved mappings. Only labels can appear on receipts.
@@ -165,6 +174,8 @@ pub struct Config {
     pub public_models: BTreeMap<String, String>,
     #[serde(default)]
     pub allow_followups: bool,
+    /// Grants workers read-only shell access to the entire prepared tree.
+    pub commands: Option<crate::checks::Commands>,
     pub checks: Option<crate::checks::Checks>,
 }
 
@@ -207,6 +218,7 @@ impl Config {
         {
             return Err(crate::Error::InvalidWorkspaceOrTimeout);
         }
+
         cfg.workspace = directory(&cfg.workspace, false)?;
         cfg.state_dir = directory(&cfg.state_dir, true)?;
         cfg.runner_home = directory(&cfg.runner_home, true)?;
@@ -300,6 +312,9 @@ impl Config {
         {
             return Err(crate::Error::InvalidTestCommand);
         }
+        if let Some(commands) = &cfg.commands {
+            commands.validate(&cfg, path)?;
+        }
         if let Some(checks) = &cfg.checks {
             checks.validate(&cfg, path)?;
         }
@@ -392,6 +407,13 @@ impl Config {
         if let Some(checks) = &self.checks {
             key.push_str(&serde_json::to_string(checks).map_err(|_| crate::Error::InvalidBinding)?);
         }
+        // Enabling a shell must never silently upgrade an existing grant.
+        if let Some(commands) = &self.commands {
+            key.push_str(":commands-v1:");
+            key.push_str(
+                &serde_json::to_string(commands).map_err(|_| crate::Error::InvalidBinding)?,
+            );
+        }
         // Legacy assignments keep their exact binding. Removing a lease file
         // or switching a managed config to local never unlocks its old DB.
         if self.local() {
@@ -400,24 +422,27 @@ impl Config {
         Ok(digest(key))
     }
 
-    pub fn capabilities(&self, quarantined: bool) -> serde_json::Value {
-        serde_json::json!({
+    pub fn capabilities(&self, quarantined: bool, status_only: bool) -> serde_json::Value {
+        let mut caps = serde_json::json!({
             "authorization":self.access,
-            "access":self.tools,"execution":self.catalog(),
+            "access":self.tools,"coding_agent":crate::integrations::capabilities(),
             "check_targets":self.checks.as_ref().map_or(&[][..], |c| c.targets.as_slice()),
             "check_timeout_seconds":self.checks.as_ref().map(|c|c.timeout_seconds),
             "named_test_commands": !self.test_commands.is_empty(),
             "input_modes": if self.allow_followups {vec!["turn_start","queue"]} else {vec!["turn_start"]},
-            "live_input":false, "approval_views":["approval_list","approval_read"],
-            "workspace_events":{"max_wait_ms":5000,"max_events":128,
-                "resources":["ade://workspace/events","ade://workspace/approvals"]},
+            "live_input":false,
+            "workspace_events":{"max_wait_ms":5000,"max_events":128},
             "session_history":{"max_sessions":50,"max_turns":128,"max_answer_bytes":8192},
             "approval_recovery":{"status_only":true,"review_id":true},
-            "evidence": {"patch":!self.evidence_files.is_empty(), "test_excerpts":!self.test_commands.is_empty()},
+            "evidence": {"patch":!self.evidence_files.is_empty(), "test_excerpts":!self.test_commands.is_empty() || self.checks.is_some()},
             "limits":{"active_turns":1,"timeout_seconds":self.timeout_seconds,
                 "prompt_bytes":MAX_PROMPT,"compact_result_bytes":65536},
             "strict_snapshot":self.expected_snapshot_sha256.is_some(),
             "quarantined":quarantined,
-        })
+        });
+        if !status_only {
+            caps["execution"] = self.catalog();
+        }
+        caps
     }
 }

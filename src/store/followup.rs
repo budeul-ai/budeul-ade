@@ -78,7 +78,7 @@ pub(super) fn call(db: &Connection, cfg: &Config, grant: &Grant, a: Followup) ->
         .optional()
         .db()?
         .ok_or(crate::Error::TurnNotFound)?;
-    if super::check_target(db, &a.turn_id)?.is_some() {
+    if super::commands::kind(db, &a.turn_id)? != crate::operation::Kind::Coding {
         return Err(crate::Error::FollowupNotSupported);
     }
     if !running {

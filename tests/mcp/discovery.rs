@@ -83,7 +83,7 @@ async fn compact_reads_fit_serialized_mcp_results_and_replay_after_restart() {
 
 #[tokio::test]
 async fn replacement_discovers_active_session_and_cancels_without_checkpoint() {
-    let mut host = Host::new();
+    let mut host = Host::features(&["sessions"]);
     let c = host.client(false).await;
     let caps = call(&c, "workspace_capabilities", json!({})).await;
     assert_eq!(caps["access"], "read");
@@ -124,7 +124,7 @@ async fn replacement_discovers_active_session_and_cancels_without_checkpoint() {
         "cancelled"
     );
     assert_eq!(host.launches(), 1);
-    let other = Host::new();
+    let other = Host::features(&["sessions"]);
     rejected(
         &other.client(true).await,
         "session_list",

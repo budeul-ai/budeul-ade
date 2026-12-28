@@ -96,6 +96,7 @@ async fn explicit_aliases_and_private_provider_details_stay_private() {
 #[tokio::test]
 async fn personal_profile_projects_safe_preferences_and_resets_one_turn() {
     let h = Host::configured(|cfg| {
+        cfg["worker_features"] = json!(["settings"]);
         cfg.as_object_mut().unwrap().remove("lease_file");
         cfg["access"] = json!("local");
         cfg["model_discovery"] = json!(true);
@@ -177,6 +178,7 @@ async fn personal_profile_projects_safe_preferences_and_resets_one_turn() {
 #[tokio::test]
 async fn profile_must_be_trusted_and_client_revocation_still_works_after_removal() {
     let h = Host::configured(|cfg| {
+        cfg["worker_features"] = json!(["sessions"]);
         cfg.as_object_mut().unwrap().remove("lease_file");
         cfg["access"] = json!("local");
         cfg["model_discovery"] = json!(true);

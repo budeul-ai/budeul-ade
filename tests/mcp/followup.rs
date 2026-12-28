@@ -3,7 +3,10 @@ use super::*;
 #[tokio::test]
 async fn followup_promotion_is_atomic_with_parent_success_and_survives_listener_loss() {
     for mode in ["success", "withdraw", "handoff", "cancel", "lost"] {
-        let mut host = Host::configured(|cfg| cfg["allow_followups"] = json!(true));
+        let mut host = Host::configured(|cfg| {
+            cfg["worker_features"] = json!(["sessions"]);
+            cfg["allow_followups"] = json!(true);
+        });
         let c = host.client(true).await;
         let sid = open(&c, "s").await;
         let parent = start(&c, &sid, "first", "wait").await;

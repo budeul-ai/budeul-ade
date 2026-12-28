@@ -183,6 +183,8 @@ python3 examples/stonetread/test_human.py
 
 ## Read selected sessions
 
+Enable `sessions` in the operator’s `worker_features` before starting the listener.
+
 With the worker token in `ADE_TOKEN_FILE` and the current `ADE_PORT`,
 use the read-only StoneTread client to fetch a bounded MCP page.
 
@@ -196,6 +198,11 @@ and repeat with the same ordered session IDs. Keep this output private.
 The example limits each result to 16,000 bytes.
 
 ## Watch multiple workspaces
+
+The watcher uses both `events` and `approval_status`. Set
+`"worker_features":["events","approval_status"]` in each private configuration,
+restart the listeners, then reconnect. Add `sessions` if the same worker
+also reads session history. Approval decisions require a separate reviewer.
 
 The operator can watch up to 16 local ADE assignments without sending a
 turn or giving the planning model a reviewer credential. Each entry names a

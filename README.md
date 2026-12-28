@@ -68,7 +68,7 @@ python3 scripts/smoke.py
 The script starts the actual server on a random loopback port. It negotiates MCP, lists the available tools, opens one conversation and asks a deterministic CLI to remember its previous input. It removes the disposable workspace on exit.
 
 ```text
-Connected: workspace_capabilities, session_list, session_open, turn_start, check_start, turn_read, turn_followup, turn_cancel, session_close, session_settings, approval_respond, workspace_settings, session_resume, approval_list, workspace_events, session_history, approval_read
+Connected: workspace_capabilities, session_open, turn_start, turn_read, turn_cancel
 Turn a: first
 Turn b: first -> second
 ```
@@ -116,19 +116,32 @@ The helper creates an empty `work/`, a private `data/` for SQLite, a `homes/` di
 
 Point a native Streamable HTTP MCP client at `http://127.0.0.1:7823/mcp`. Supply the trimmed token as a Bearer credential. The server rejects requests with an Origin header and accepts loopback listeners only. For a remote client, place the listener behind an authenticated private TLS gateway.
 
+A default MCP worker sees **five tools**. Call `tools/list` with each
+credential to discover its current permissions.
+
 | Tool | What it does |
 | --- | --- |
-| `workspace_capabilities` | Reports access, input modes, limits, check targets and evidence settings. |
-| `session_list` | Finds active and idle sessions after a lost checkpoint. |
-| `session_open` | Returns an opaque conversation ID. |
-| `turn_start` | Records one prompt by request ID and queues the CLI. |
-| `turn_read` | Retrieves status, progress, answers or references. Use a compact view for a 64 KiB client. |
-| `turn_followup` | Queues, inspects or withdraws an explicit next instruction when enabled. |
-| `check_start` | Runs an approved Linux check on a private snapshot without a model call. |
-| `turn_cancel` | Requests process group termination. Confirm the result with `turn_read`. |
-| `session_close` | Seals an idle conversation while retaining its results. |
+| `workspace_capabilities` | Reports the caller, active slot, execution policy and limits. Use `status_only: true` to skip model discovery. |
+| `session_open` | Returns an opaque conversation ID. Reuse the same request ID after a lost response. |
+| `turn_start` | Delegates one instruction. Keep the same session for follow-up instructions. |
+| `turn_read` | Looks up status, progress and results by turn or request ID. |
+| `turn_cancel` | Requests termination. Confirm the outcome with `turn_read`. |
 
-Each listener serves **one preassigned working tree**. Sessions have separate CLI histories and share that tree. Use different assignments for unrelated users or tasks. One turn runs at a time. No MCP argument selects an account, executable, endpoint or directory.
+**For existing hosts**, add `"worker_features":["sessions","events"]` to
+the private configuration to restore session management and event
+subscriptions. Restart the listener, reconnect and refresh `tools/list`.
+Operators can grant workers preference access with `settings`. Approval
+decisions require separate reviewer authority. See [all optional tools and upgrade
+steps](docs/protocol.md#optional-tools-and-migration).
+
+For repository inspection choose [approved text and captured
+evidence](docs/protocol.md#read-approved-files-and-captured-evidence)
+or enable [`exec_command`](docs/linux.md#read-only-development-commands)
+in a dedicated Linux assignment. Commands read the entire working tree.
+[`check_start`](docs/protocol.md#run-an-independent-check) runs named
+checks against an approved snapshot. Each requires explicit configuration.
+
+Each listener serves **one preassigned working tree**. Sessions have separate CLI histories and share that tree. Use different assignments for unrelated users or tasks. One turn runs at a time. Operators choose the account, CLI, endpoint, image and working tree.
 
 ## Use Claude Code
 
@@ -152,12 +165,13 @@ Claude Code [ignores the token in bare mode](https://code.claude.com/docs/en/hea
 
 ## Review a change
 
-[Subscribe to workspace activity](docs/protocol.md#workspace-events-and-approval-alerts)
-for progress and pending approval alerts. Call `workspace_events` after reconnect
-to recover changes. The [StoneTread watcher](examples/stonetread/README.md#watch-multiple-workspaces)
-supports several authenticated listeners.
+Enable `events` to [subscribe to workspace activity](docs/protocol.md#workspace-events-and-approval-alerts).
+Call `workspace_events` with the last cursor after reconnecting. Enable
+`approval_status` to inspect pending requests and subscribe to approval alerts.
+The [StoneTread watcher](examples/stonetread/README.md#watch-multiple-workspaces)
+uses both features to monitor several listeners.
 
-Use [`session_history`](docs/protocol.md#batched-history) to read turns from up to 50 selected sessions. The [StoneTread reviewer](examples/stonetread/README.md#human-approval-over-mcp) can ask a person to allow or deny one pending edit and recover its recorded decision on reconnect.
+With `sessions` enabled, use [`session_history`](docs/protocol.md#batched-history) to read turns from up to 50 selected sessions. The [StoneTread reviewer](examples/stonetread/README.md#human-approval-over-mcp) can ask a person to allow or deny one pending edit and recover its recorded decision on reconnect.
 
 The operator can [verify approved starting files](docs/linux.md#approved-snapshots), enable [isolated checks](docs/linux.md#independent-linux-checks) and [export a sequence of turns](docs/protocol.md#multi-turn-export). The default configuration leaves these features off. Before upgrading an existing installation, review [database compatibility](docs/protocol.md#upgrades).
 

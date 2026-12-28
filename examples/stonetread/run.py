@@ -66,6 +66,7 @@ def run(model_env, terra=False, fixture=False):
         )
         config = root / "config.json"
         cfg = json.loads(config.read_text())
+        cfg["worker_features"] = ["sessions"]
         cfg["listen"] = "127.0.0.1:0"
         cfg["timeout_seconds"] = 100
         if model_env:

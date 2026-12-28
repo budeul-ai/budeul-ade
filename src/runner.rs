@@ -1,13 +1,13 @@
 //! A supervisor is a short-lived, independent process. It owns a process group,
 //! monitors a cancellation record, and stores the result even if HTTP disappears.
 pub mod check;
-use crate::integrations::claude;
+use crate::integrations;
 
 use crate::{
     Result,
     config::{Config, Grant},
     evidence::{Capture, Evidence},
-    operation::{Conversation, Job, Outcome},
+    operation::{Conversation, Job, Kind, Outcome, ProcessEvent, ProcessIo},
     store::{self, Store},
 };
 use nix::{
@@ -22,7 +22,6 @@ use std::{
     io::{self, Read},
     os::unix::process::CommandExt,
     process::{Child, Command, ExitStatus, Stdio},
-    sync::mpsc::RecvTimeoutError,
     thread,
     time::{Duration, Instant},
 };
@@ -100,23 +99,28 @@ pub fn supervise() -> Result<()> {
                 .map(|_| ());
         }
         let prompt = std::mem::take(&mut job.prompt);
-        let check = db.prepare_check(id, &capture)?;
-        let mut outcome = if let Some(target) = check.as_deref() {
-            check::run(&job, target, &db, &mut capture)
-        } else {
-            run(&job, prompt, &db, &conversation, &mut capture)
+        let kind = db.prepare_operation(id, &capture)?;
+        let mut outcome = match kind {
+            Kind::Coding => run(&job, prompt, &db, &conversation, &mut capture),
+            Kind::Check => check::run(&job, &prompt, &db, &mut capture),
+            Kind::Command => check::command(&job, &prompt, &db, &mut capture),
         };
         if outcome
             .answer
             .as_deref()
             .is_some_and(|a| !capture.filter.safe(a))
         {
+            let exit_code = outcome.exit_code;
             outcome = Outcome::error("failed", crate::Error::SensitiveOutputWithheld);
+            if kind == Kind::Command {
+                // Output policy cannot erase a confirmed command exit.
+                outcome.exit_code = exit_code;
+            }
         }
         let mut evidence = capture.finish(cfg, outcome.status != "unknown");
-        // Isolated checks cannot edit the source. A concurrent outside edit
+        // Isolated checks and commands cannot edit the source. A concurrent outside edit
         // must never be exported as a change made by the test runner.
-        if check.is_some() && evidence.before != evidence.after {
+        if kind != Kind::Coding && evidence.before != evidence.after {
             evidence = Evidence {
                 withheld: true,
                 ..Evidence::default()
@@ -147,18 +151,24 @@ fn run(
         Ok(o) => o,
         Err(e) => return Outcome::error("failed", e),
     };
-    let (child, _inputs) = match claude::spawn_cli(job, conversation, capture, &options) {
+    let (child, connection) = match integrations::launch(job, conversation, capture, &options) {
         Ok(child) => child,
         Err(code) => return Outcome::error("failed", code),
     };
     let mut group = Group::new(child);
-    let mut io = claude::SessionIo::attach(
-        &mut group.child,
-        prompt,
-        conversation.resume.as_deref(),
-        &options,
-    );
-    let deadline = Instant::now() + Duration::from_secs(options.timeout_seconds);
+    let io = connection.attach(&mut group.child, prompt);
+    monitor(job, db, capture, group, io, options.timeout_seconds)
+}
+
+fn monitor(
+    job: &Job,
+    db: &Store,
+    capture: &mut Capture,
+    mut group: Group,
+    mut io: impl ProcessIo,
+    seconds: u64,
+) -> Outcome {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
     let mut next_check = Instant::now();
 
     let mut eof = false;
@@ -173,7 +183,7 @@ fn run(
                 Ok(true) => return group.stop("cancelled", crate::Error::Cancelled),
                 Err(_) => return group.stop("failed", crate::Error::LeaseOrStorageLost),
             }
-            if let Err(error) = io.flush(job, db) {
+            if let Err(error) = io.service(job, db) {
                 return group.stop("failed", error);
             }
             next_check = Instant::now() + Duration::from_millis(150);
@@ -184,21 +194,17 @@ fn run(
             if group.sweep_on_exit().is_err() {
                 return group.stop("unknown", crate::Error::ProcessGroupUnconfirmed);
             }
-            match io.events.recv_timeout(Duration::from_millis(40)) {
-                Ok(Ok(frame)) => {
+            match io.poll(job, db, capture, Duration::from_millis(40)) {
+                Ok(ProcessEvent::Progress(kind, text)) => {
                     quiet_after_exit = None;
-                    match io.accept(job, db, frame, capture) {
-                        Ok(Some((kind, text))) => {
-                            if db.progress(&job.id, kind, &text).is_err() {
-                                return group.stop("unknown", crate::Error::ProgressStorageFailed);
-                            }
-                        }
-                        Ok(None) => (),
-                        Err(error) => return group.stop("unknown", error),
+                    if db.progress(&job.id, kind, &text).is_err() {
+                        return group.stop("unknown", crate::Error::ProgressStorageFailed);
                     }
                 }
-                Ok(Err(error)) => return group.stop("unknown", error),
-                Err(RecvTimeoutError::Timeout) => {
+                Ok(ProcessEvent::Consumed) => quiet_after_exit = None,
+                Ok(ProcessEvent::Closed) => eof = true,
+                Ok(ProcessEvent::Failed(error)) => return group.stop("failed", error),
+                Ok(ProcessEvent::Idle) => {
                     if group.swept
                         && quiet_after_exit.get_or_insert_with(Instant::now).elapsed()
                             > Duration::from_secs(2)
@@ -206,13 +212,16 @@ fn run(
                         return group.stop("unknown", crate::Error::UnclosedOutput);
                     }
                 }
-                Err(RecvTimeoutError::Disconnected) => eof = true,
+                Err(crate::Error::Cancelled) => {
+                    return group.stop("cancelled", crate::Error::Cancelled);
+                }
+                Err(error) => return group.stop("unknown", error),
             }
             continue;
         }
         match group.exited() {
             Ok(Some(status)) => {
-                return io.finish(status);
+                return io.finish(status, capture);
             }
             Ok(None) => thread::sleep(Duration::from_millis(20)),
             Err(_) => return Outcome::error("unknown", crate::Error::ProcessGroupUnconfirmed),

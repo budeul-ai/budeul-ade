@@ -140,10 +140,16 @@ impl Config {
         ))
         .map(crate::config::digest)
         .map_err(|_| crate::Error::InvalidExecutionPolicy)?;
-        Ok(match &self.discovery_revision {
+        let revision = match &self.discovery_revision {
             None => legacy,
             Some(revision) => crate::config::digest(format!("execution-v2:{legacy}:{revision}")),
-        })
+        };
+        if self.mcp_artifacts.is_empty() {
+            return Ok(revision);
+        }
+        Ok(crate::config::digest(
+            serde_json::json!(["execution-v3", revision, self.mcp_artifacts]).to_string(),
+        ))
     }
 
     /// Evaluate each candidate against the same unresolved options as a real

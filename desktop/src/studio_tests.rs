@@ -28,6 +28,7 @@ fn prepare_workspace(dir: &Path, name: &str, kind: &str) -> Profile {
     let config = root.join("config.json");
     let mut cfg: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
     cfg["allow_followups"] = json!(true);
+    cfg["worker_features"] = json!(["sessions", "approval_status"]);
     cfg["workspace_label"] = json!("Same name");
     fs::write(&config, serde_json::to_vec(&cfg).unwrap()).unwrap();
     Profile::new(config, false).unwrap()

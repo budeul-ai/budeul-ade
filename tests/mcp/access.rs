@@ -40,7 +40,7 @@ pub(super) fn issue(h: &Host, id: &str, role: &str, until: Option<u64>) -> Strin
 
 #[tokio::test]
 async fn scoped_roles_rotation_and_independent_revocation_survive_restart() {
-    let mut h = Host::local();
+    let mut h = Host::local_features(&["events", "approval_status"]);
     let a = issue(&h, "alpha", "worker", None);
     let b = issue(&h, "beta", "worker", None);
     let settings = issue(&h, "config", "settings", None);
@@ -261,7 +261,7 @@ async fn only_a_current_reviewer_may_answer_a_local_approval() {
 
 #[tokio::test]
 async fn progress_cannot_delay_revocation_of_an_approval_only_subscriber() {
-    let h = Host::local();
+    let h = Host::local_features(&["sessions"]);
     let worker = h
         .client_with_token(false, issue(&h, "agent", "worker", None))
         .await;
@@ -321,4 +321,172 @@ async fn a_listener_cannot_reuse_its_reader_after_the_database_is_replaced() {
     fs::rename(original, db).unwrap();
     h.stop();
     assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn discovery_is_scoped_to_each_client_on_the_same_endpoint() {
+    let h = Host::local_features(&["events", "settings", "approval_status"]);
+    let mut assignment = None;
+    for (name, role, legacy) in [
+        ("agent", "worker", true),
+        ("review", "reviewer", false),
+        ("prefs", "settings", true),
+        ("replacement", "worker", false),
+    ] {
+        let client = h
+            .client_with_token(legacy, issue(&h, name, role, None))
+            .await;
+        let tools = client.list_all_tools().await.unwrap();
+        let has = |key: &str| tools.iter().any(|t| t.name == key);
+        assert!(has("workspace_capabilities"));
+        assert_eq!(has("turn_start"), role == "worker");
+        assert_eq!(has("turn_cancel"), role == "worker");
+        assert_eq!(has("turn_read"), role != "settings");
+        assert_eq!(has("workspace_settings"), role != "reviewer");
+        assert_eq!(has("approval_respond"), role == "reviewer");
+        assert_eq!(has("approval_read"), role == "reviewer");
+        assert!(!has("check_start") && !has("turn_followup"));
+        let schema = |key: &str| &tools.iter().find(|t| t.name == key).unwrap().input_schema;
+        if role == "worker" {
+            assert_eq!(schema("workspace_settings")["properties"], json!({}));
+            assert!(
+                schema("turn_read")["properties"]
+                    .get("page_token")
+                    .is_some()
+            );
+        } else if role == "reviewer" {
+            assert_eq!(
+                schema("turn_read")["properties"]["view"]["enum"],
+                json!(["status"])
+            );
+            assert!(
+                schema("turn_read")["properties"]
+                    .get("page_token")
+                    .is_none()
+            );
+            assert_eq!(
+                schema("session_history")["properties"]["include_answers"]["enum"],
+                json!([false])
+            );
+        } else {
+            assert!(schema("workspace_settings")["properties"]["settings"].is_object());
+        }
+        let resources = client.list_all_resources().await.unwrap();
+        assert_eq!(resources.len(), if role == "settings" { 0 } else { 2 });
+        let caps = call(&client, "workspace_capabilities", json!({})).await;
+        assert_eq!(caps["caller"]["role"], role);
+        assert_eq!(caps["caller"]["can_review"], role == "reviewer");
+        assert_eq!(caps["caller"]["can_manage"], role == "settings");
+        assert_eq!(caps["caller"]["can_start"], role == "worker");
+        assert_eq!(
+            caps["caller"]["turn_read_views"],
+            match role {
+                "reviewer" => json!(["status"]),
+                "settings" => json!([]),
+                _ => json!(["status", "events", "answer"]),
+            }
+        );
+        assert_eq!(
+            caps["approval_views"],
+            match role {
+                "reviewer" => json!(["approval_list", "approval_read"]),
+                "settings" => json!([]),
+                _ => json!(["approval_list"]),
+            }
+        );
+        assert_eq!(caps.get("execution_slot").is_none(), role == "settings");
+        assert!(
+            caps["assignment_id"]
+                .as_str()
+                .is_some_and(|s| s.len() == 64)
+        );
+        assert_eq!(
+            *assignment.get_or_insert(caps["assignment_id"].clone()),
+            caps["assignment_id"]
+        );
+        assert!(!caps.to_string().contains(h.root.path().to_str().unwrap()));
+    }
+    let other = Host::new();
+    let different = call(
+        &other.client(false).await,
+        "workspace_capabilities",
+        json!({}),
+    )
+    .await;
+    assert_ne!(different["assignment_id"], assignment.unwrap());
+    assert!(!h.work("launches").exists());
+}
+
+#[tokio::test]
+async fn changing_worker_features_preserves_sessions_and_resets_discovery() {
+    let mut host = Host::features(&[
+        "sessions",
+        "settings",
+        "events",
+        "approval_status",
+        "legacy_resume",
+    ]);
+    let worker = host.client(true).await;
+    let sid = open(&worker, "persist").await;
+    let names = worker
+        .list_all_tools()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|t| t.name.to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(names.len(), 13);
+    for name in [
+        "session_list",
+        "session_close",
+        "session_history",
+        "session_resume",
+        "session_settings",
+        "workspace_settings",
+        "workspace_events",
+        "approval_list",
+    ] {
+        assert!(names.iter().any(|n| n == name), "{name}");
+    }
+    let caps = call(
+        &worker,
+        "workspace_capabilities",
+        json!({"status_only":true}),
+    )
+    .await;
+    assert!(caps.get("execution").is_none() && caps["workspace_events"]["next_cursor"].is_string());
+    let path = host.config();
+    host.stop();
+    let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    config["worker_features"] = json!(["settings"]);
+    private(&path, &config);
+    host.start();
+    let w = host.client(false).await;
+    let next = call(&w, "workspace_capabilities", json!({"status_only":true})).await;
+    assert_eq!(next["assignment_id"], caps["assignment_id"]);
+    assert!(next.get("session_history").is_none() && next.get("workspace_events").is_none());
+    assert_eq!(next["approval_views"], json!([]));
+    assert_eq!(w.list_all_tools().await.unwrap().len(), 7);
+    assert_eq!(open(&w, "persist").await, sid);
+    for (name, args) in [
+        ("session_list", json!({})),
+        ("session_history", json!({"session_ids":[sid]})),
+        ("session_resume", json!({"session_id":sid,"turn_id":"gone"})),
+        ("workspace_events", json!({})),
+        ("approval_list", json!({})),
+    ] {
+        rejected(&w, name, args, "tool_disabled").await;
+    }
+    assert_eq!(
+        call(&w, "workspace_settings", json!({})).await["can_manage"],
+        false
+    );
+    rejected(
+        &w,
+        "workspace_settings",
+        json!({"settings":{},"expected_revision":0,"request_id":"blocked"}),
+        "workspace_settings_forbidden",
+    )
+    .await;
+    assert!(!host.work("launches").exists());
 }

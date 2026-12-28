@@ -1,8 +1,13 @@
-//! Operator-selected Linux checks. Copy only previously inspected bytes. The
-//! sandbox sees neither the live workspace nor a path into the daemon's state.
+//! Two distinct Linux sandbox inputs share the same bounded process monitor.
+//! Checks receive a staged snapshot. Commands get a read-only workspace.
 use super::{Group, Job};
 use crate::{
-    Result, checks::DISABLED, config::Config, evidence::Capture, operation::Outcome, store::Store,
+    Result,
+    checks::{DISABLED, OUTPUT_LIMIT},
+    config::Config,
+    evidence::Capture,
+    operation::{Outcome, ProcessEvent, ProcessIo},
+    store::Store,
 };
 
 use std::{
@@ -10,15 +15,33 @@ use std::{
     io::Read,
     os::unix::process::CommandExt,
     path::PathBuf,
-    process::Stdio,
+    process::{Command, Stdio},
     sync::mpsc,
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const STAGE: crate::Error = crate::Error::CheckSnapshotUnavailable;
-const LIMIT: u64 = 24 * 1024;
-const READY: &[u8] = b"ade-check-ready\n";
+#[derive(Clone, Copy)]
+enum Task<'a> {
+    Check(&'a str),
+    Command,
+}
+
+impl Task<'_> {
+    fn marker(self) -> &'static [u8] {
+        match self {
+            Self::Check(_) => b"ade-check-ready\n",
+            Self::Command => b"ade-command-ready\n",
+        }
+    }
+    fn unavailable(self) -> crate::Error {
+        match self {
+            Self::Check(_) => DISABLED,
+            Self::Command => crate::Error::CommandIsolationUnavailable,
+        }
+    }
+}
 
 struct Stage(PathBuf);
 impl Drop for Stage {
@@ -52,15 +75,9 @@ pub(super) fn run(job: &Job, target: &str, db: &Store, capture: &mut Capture) ->
     let Ok(folder) = stage(&job.cfg, capture, &job.id) else {
         return Outcome::error("failed", STAGE);
     };
-    if db.should_stop(&job.cfg, &job.id) != Ok(false)
-        || !job.cfg.permits(&job.grant).unwrap_or(false)
-    {
-        return Outcome::error("failed", crate::Error::LeaseChanged);
-    }
     // The shell program is constant. An exact operator allowlist picks argv[1].
-    let child = checks
-        .sandbox()
-        .arg("--ro-bind")
+    let mut cmd = checks.sandbox();
+    cmd.arg("--ro-bind")
         .arg(&folder.0)
         .args([
             "/workspace",
@@ -71,63 +88,135 @@ pub(super) fn run(job: &Job, target: &str, db: &Store, capture: &mut Capture) ->
             r#"printf 'ade-check-ready\n'; exec "$1" 2>&1"#,
             "check",
         ])
-        .arg(format!("/usr/local/bin/{target}"))
-        .stdout(Stdio::piped())
-        .process_group(0)
-        .spawn();
+        .arg(format!("/usr/local/bin/{target}"));
+    run_isolated(
+        job,
+        db,
+        capture,
+        cmd,
+        Task::Check(target),
+        checks.timeout_seconds,
+    )
+}
+
+pub(super) fn command(job: &Job, script: &str, db: &Store, capture: &mut Capture) -> Outcome {
+    let Some(policy) = job.cfg.commands.as_ref() else {
+        return Outcome::error("failed", crate::Error::CommandsDisabled);
+    };
+    let cmd = match policy.command(&job.cfg.workspace, script) {
+        Ok(cmd) => cmd,
+        Err(e) => return Outcome::error("failed", e),
+    };
+    run_isolated(job, db, capture, cmd, Task::Command, policy.timeout_seconds)
+}
+
+fn run_isolated(
+    job: &Job,
+    db: &Store,
+    capture: &mut Capture,
+    mut cmd: Command,
+    task: Task<'_>,
+    timeout: u64,
+) -> Outcome {
+    if db.should_stop(&job.cfg, &job.id) != Ok(false)
+        || !job.cfg.permits(&job.grant).unwrap_or(false)
+    {
+        return Outcome::error("failed", crate::Error::LeaseChanged);
+    }
+    let child = cmd.stdout(Stdio::piped()).process_group(0).spawn();
     let Ok(child) = child else {
-        return Outcome::error("failed", DISABLED);
+        return Outcome::error("failed", task.unavailable());
     };
     let mut group = Group::new(child);
     let stdout = group.child.stdout.take().expect("piped stdout");
     let (send, recv) = mpsc::channel();
+    let limit = OUTPUT_LIMIT + task.marker().len();
     thread::spawn(move || {
         let mut log = Vec::new();
         let result = stdout
-            .take(LIMIT + READY.len() as u64 + 1)
+            .take(limit as u64 + 1)
             .read_to_end(&mut log)
             .map(|_| log);
         let _ = send.send(result);
     });
-    let deadline = Instant::now() + Duration::from_secs(checks.timeout_seconds);
-    let mut log = None;
-    loop {
-        if Instant::now() >= deadline {
-            return group.stop("failed", crate::Error::TimeLimit);
-        }
-        match db.should_stop(&job.cfg, &job.id) {
-            Ok(false) => (),
-            Ok(true) => return group.stop("cancelled", crate::Error::Cancelled),
-            Err(_) => return group.stop("failed", crate::Error::LeaseOrStorageLost),
-        }
-        if log.is_none() {
-            match recv.recv_timeout(Duration::from_millis(80)) {
-                Ok(Ok(bytes)) if bytes.len() > LIMIT as usize + READY.len() => {
-                    return group.stop("failed", crate::Error::CheckLogLimit);
-                }
-                Ok(Ok(bytes)) => log = Some(bytes),
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                _ => return group.stop("failed", crate::Error::CheckLogFailed),
+    let io = Output {
+        task,
+        recv,
+        log: None,
+    };
+    super::monitor(job, db, capture, group, io, timeout)
+}
+
+struct Output<'a> {
+    task: Task<'a>,
+    recv: mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    log: Option<Vec<u8>>,
+}
+
+impl ProcessIo for Output<'_> {
+    fn poll(
+        &mut self,
+        _job: &Job,
+        _db: &Store,
+        _capture: &mut Capture,
+        wait: Duration,
+    ) -> Result<ProcessEvent> {
+        Ok(match self.recv.recv_timeout(wait) {
+            Ok(Ok(bytes)) if bytes.len() > OUTPUT_LIMIT + self.task.marker().len() => {
+                ProcessEvent::Failed(match self.task {
+                    Task::Check(_) => crate::Error::CheckLogLimit,
+                    Task::Command => crate::Error::CommandOutputLimit,
+                })
             }
-        }
-        match group.exited() {
-            Ok(Some(status)) => {
-                let Some(bytes) = log.as_deref().and_then(|b| b.strip_prefix(READY)) else {
-                    return Outcome::error("failed", crate::Error::CheckRunnerFailed);
-                };
-                let mut outcome = match status.code() {
-                    Some(0) => Outcome::success(),
-                    Some(126..=255) | None => {
-                        Outcome::error("failed", crate::Error::CheckRunnerFailed)
-                    }
-                    _ => Outcome::error("failed", crate::Error::TestFailed),
-                };
-                outcome.exit_code = status.code();
-                capture.check_log(target, bytes);
-                return outcome;
+            Ok(Ok(bytes)) => {
+                self.log = Some(bytes);
+                ProcessEvent::Closed
             }
-            Ok(None) => thread::sleep(Duration::from_millis(40)),
-            Err(_) => return Outcome::error("unknown", crate::Error::ProcessGroupUnconfirmed),
-        }
+            Err(mpsc::RecvTimeoutError::Timeout) => ProcessEvent::Idle,
+            _ => ProcessEvent::Failed(match self.task {
+                Task::Check(_) => crate::Error::CheckLogFailed,
+                Task::Command => crate::Error::CommandOutputFailed,
+            }),
+        })
+    }
+    fn finish(self, status: std::process::ExitStatus, capture: &mut Capture) -> Outcome {
+        let Some(bytes) = self
+            .log
+            .as_deref()
+            .and_then(|b| b.strip_prefix(self.task.marker()))
+        else {
+            return Outcome::error(
+                "failed",
+                match self.task {
+                    Task::Command => self.task.unavailable(),
+                    Task::Check(_) => crate::Error::CheckRunnerFailed,
+                },
+            );
+        };
+        let Task::Check(target) = self.task else {
+            // The common supervisor checks the entire output for sensitive
+            // data before storing it, including text from non-zero exits.
+            let Ok(text) = std::str::from_utf8(bytes) else {
+                let mut result = Outcome::error("failed", crate::Error::CommandOutputFailed);
+                result.exit_code = status.code();
+                return result;
+            };
+            let mut result = if status.success() {
+                Outcome::success()
+            } else {
+                Outcome::error("failed", crate::Error::CommandFailed)
+            };
+            result.exit_code = status.code();
+            result.answer = Some(text.to_owned());
+            return result;
+        };
+        let mut outcome = match status.code() {
+            Some(0) => Outcome::success(),
+            Some(126..=255) | None => Outcome::error("failed", crate::Error::CheckRunnerFailed),
+            _ => Outcome::error("failed", crate::Error::TestFailed),
+        };
+        outcome.exit_code = status.code();
+        capture.check_log(target, bytes);
+        outcome
     }
 }

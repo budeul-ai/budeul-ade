@@ -46,7 +46,11 @@ def prepare(root):
     )
     config = root / "config.json"
     cfg = json.loads(config.read_bytes())
-    cfg.update(tools="edit", execution={"approval_seconds": 45})
+    cfg.update(
+        tools="edit",
+        worker_features=["events", "sessions", "approval_status"],
+        execution={"approval_seconds": 45},
+    )
     config.write_text(json.dumps(cfg))
     assert not (root / "lease.json").exists() and not (root / "client.token").exists()
 

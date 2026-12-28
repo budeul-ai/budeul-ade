@@ -143,7 +143,8 @@ def trial(model_env, edit):
         subprocess.run(["python3", ROOT / "scripts/workspace.py", "init", root, cli], check=True)
         config = root / "config.json"
         cfg = json.loads(config.read_text())
-        cfg.update(listen="127.0.0.1:0", timeout_seconds=90, allow_followups=True)
+        cfg.update(listen="127.0.0.1:0", timeout_seconds=90, allow_followups=True,
+                   worker_features=["sessions"])
         if model_env:
             cfg["model_env_file"] = str(model_env.resolve(strict=True))
         if edit:

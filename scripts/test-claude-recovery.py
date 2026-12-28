@@ -101,6 +101,7 @@ def prepare(root, model, mode, binary, managed):
         tools="edit",
         model_env_file=str(model),
         allow_followups=True,
+        worker_features=["legacy_resume"],
         timeout_seconds=100,
         evidence_files=["trial.txt"],
         execution={

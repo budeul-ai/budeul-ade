@@ -7,11 +7,24 @@ use crate::{
     runner,
     store::{Committed, Store},
 };
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-pub fn execute(db: &Mutex<Store>, cfg: &Config, grant: &Grant, action: Action) -> Result<Reply> {
+fn authorize(cfg: &Config, grant: &Grant, action: &Action) -> Result<()> {
+    if !grant.can_manage()
+        && (matches!(action, Action::Capabilities(a) if a.refresh_models)
+            || matches!(action, Action::Workspace(a) if a.settings.is_some()))
+    {
+        return Err(crate::Error::WorkspaceSettingsForbidden);
+    }
+    // Immediate delivery has never been supported, even on queue-enabled hosts.
+    if grant.role == crate::config::Role::Worker
+        && matches!(action, Action::Followup(a) if a.action == crate::command::Delivery::Immediate)
+    {
+        return Err(crate::Error::LiveInputUnsupported);
+    }
+    grant.authorize_tool(cfg, action.tool_name())?;
     if cfg.local() && grant.role == crate::config::Role::Reviewer {
-        match &action {
+        match action {
             Action::Read(a) if a.view != Some(crate::command::View::Status) => {
                 return Err(crate::Error::ReviewerReadOnly);
             }
@@ -19,32 +32,32 @@ pub fn execute(db: &Mutex<Store>, cfg: &Config, grant: &Grant, action: Action) -
             _ => (),
         }
     }
-    // A reviewer credential has a separate, read-and-decide-only tool surface.
-    if grant.role == crate::config::Role::Reviewer
-        && !matches!(
-            action,
-            Action::Review(_)
-                | Action::Approvals(_)
-                | Action::Decide(_)
-                | Action::Read(_)
-                | Action::Capabilities(_)
-                | Action::List(_)
-                | Action::History(_)
-                | Action::Events(_)
-        )
-    {
-        return Err(crate::Error::ReviewerReadOnly);
-    }
-    if grant.role == crate::config::Role::Settings
-        && !matches!(action, Action::Workspace(_) | Action::Capabilities(_))
-    {
-        return Err(crate::Error::SettingsOnly);
-    }
+    Ok(())
+}
 
+pub fn execute(
+    db: &Mutex<Store>,
+    base: &Arc<Config>,
+    models: &crate::integrations::ModelCatalog,
+    grant: &Grant,
+    action: Action,
+) -> Result<Reply> {
+    authorize(base, grant, &action)?;
+    let refresh = matches!(&action,Action::Capabilities(a) if a.refresh_models);
+    // Discovery may start a short-lived trusted CLI. It never holds the
+    // writer lock or delays cancellation, review or result reads.
+    let cfg = match &action {
+        Action::Open(_) | Action::Start(_) | Action::Settings(_) | Action::Workspace(_) => {
+            models.current(base, refresh)?
+        }
+        Action::Capabilities(a) if !a.status_only => models.current(base, refresh)?,
+        Action::Followup(f) if f.prompt.is_some() => models.current(base, false)?,
+        _ => base.clone(),
+    };
     let Committed { reply, launch } = db
         .lock()
         .map_err(|_| crate::Error::StorageUnavailable)?
-        .commit(cfg, grant, action)?;
+        .commit(&cfg, grant, action)?;
     if let Some((effective, pending)) = launch {
         runner::launch(effective, grant.clone(), pending.id, pending.prompt)?;
     }
@@ -63,6 +76,13 @@ mod tests {
 
     #[test]
     fn a_crash_after_commit_cannot_authorize_a_second_dispatch() {
+        for command in [false, true] {
+            crash_after_reservation(command);
+        }
+    }
+
+    // A reservation-only test. Do not launch a model or a sandbox.
+    fn crash_after_reservation(command: bool) {
         let root = tempfile::tempdir().unwrap();
         let path = root.path();
         let token = uuid::Uuid::new_v4().to_string();
@@ -72,9 +92,15 @@ mod tests {
         for name in ["work", "data", "homes"] {
             fs::create_dir(path.join(name)).unwrap();
         }
-        let cfg:Config=serde_json::from_value(json!({"listen":"127.0.0.1:0","workspace_id":"test","generation":1,
+        let mut cfg:Config=serde_json::from_value(json!({"listen":"127.0.0.1:0","workspace_id":"test","generation":1,
             "workspace":path.join("work"),"state_dir":path.join("data"),"runner_home":path.join("homes"),
             "lease_file":lease,"claude_path":"/unused"})).unwrap();
+        if command {
+            cfg.commands = Some(crate::checks::Commands {
+                root: path.join("image"),
+                timeout_seconds: 10,
+            });
+        }
         let grant = cfg.lease().unwrap().authenticate(&token).unwrap();
         let mut db = Store::initialize(&cfg).unwrap();
         let open = db
@@ -93,6 +119,13 @@ mod tests {
             panic!("missing session")
         };
         let start = || {
+            if command {
+                return Action::Exec(crate::command::Exec {
+                    session_id: session["session_id"].as_str().unwrap().to_owned(),
+                    request_id: "r".into(),
+                    cmd: "once".into(),
+                });
+            }
             Action::Start(Start {
                 session_id: session["session_id"].as_str().unwrap().to_owned(),
                 request_id: "r".into(),
@@ -114,5 +147,15 @@ mod tests {
         };
         assert_eq!(row["turn_id"], id);
         assert_eq!(row["status"], "unknown");
+        let fresh = Action::Open(Open {
+            request_id: "other".into(),
+            label: None,
+            profile: None,
+            options: Default::default(),
+        });
+        assert!(matches!(
+            reopened.commit(&cfg, &grant, fresh),
+            Err(crate::Error::WorkspaceQuarantined)
+        ));
     }
 }

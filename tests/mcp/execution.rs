@@ -3,6 +3,7 @@ use super::*;
 const REVIEW: &str = "test-only-independent-review-secret-12345";
 fn host() -> Host {
     Host::configured(|cfg| {
+        cfg["worker_features"] = json!(["settings"]);
         cfg["tools"] = json!("edit");
         cfg["allow_followups"] = json!(true);
         cfg["execution"] = json!({"models":{"quick":"sonnet"},"approval_sha256":hex::encode(Sha256::digest(REVIEW.as_bytes())),
@@ -356,6 +357,7 @@ async fn mode_candidates_use_unresolved_defaults_and_match_real_turns() {
         ("manual", json!(["plan", "manual"])),
     ] {
         let h = Host::configured(|cfg| {
+            cfg["worker_features"] = json!(["settings"]);
             cfg["tools"] = json!("edit");
             cfg["execution"] = json!({"profiles":{"explore":{"read_only":true},"plan":{"permission_mode":"plan"}}});
             if kind == "default" {

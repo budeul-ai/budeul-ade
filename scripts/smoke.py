@@ -20,7 +20,7 @@ def write_private(path, data):
     path.write_text(json.dumps(data), encoding="utf-8")
 
 
-def connect(url, token):
+def connect(url, token, *, announce=True):
     # Use loopback directly, even when the host defines an HTTP proxy.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     serial = 0
@@ -55,8 +55,17 @@ def connect(url, token):
     assert info["protocolVersion"] == VERSION
     rpc("notifications/initialized", {})
     tools = rpc("tools/list", {})["tools"]
-    assert {"session_open", "session_list", "turn_start", "turn_read", "turn_cancel", "session_close", "workspace_capabilities"} <= {t["name"] for t in tools}
-    print("Connected:", ", ".join(t["name"] for t in tools))
+    names = {tool["name"] for tool in tools}
+    # The shared helper also connects independent review and settings clients.
+    assert "workspace_capabilities" in names
+    if "turn_start" in names:
+        assert {"session_open", "turn_read", "turn_cancel"} <= names
+    elif "approval_respond" in names:
+        assert {"approval_read", "approval_list", "turn_read"} <= names
+    else:
+        assert names == {"workspace_capabilities", "workspace_settings"}
+    if announce:
+        print("Connected:", ", ".join(t["name"] for t in tools))
     return call
 
 
@@ -78,7 +87,7 @@ def run(call):
         assert turn["status"] == "succeeded", turn.get("error")
         print(f"Turn {key}: {turn['answer']}")
     assert turn["answer"] == "first -> second"
-    assert call("session_close", session_id=sid)["status"] == "closed"
+    assert call("session_open", request_id="conversation")["session_id"] == sid
 
 
 def demo(call):

@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn a_confirmed_denial_never_replays_and_preserves_the_conversation() {
     for first in [true, false] {
-        let mut h = Host::new();
+        let mut h = Host::features(&["sessions"]);
         let c = h.client(false).await;
         let sid = open(&c, "s").await;
         if !first {
@@ -35,7 +35,7 @@ async fn a_confirmed_denial_never_replays_and_preserves_the_conversation() {
 #[tokio::test]
 async fn an_inconsistent_denial_is_never_resumable() {
     for prompt in ["denied-bad-exit", "denied-mismatch"] {
-        let h = Host::new();
+        let h = Host::features(&["legacy_resume"]);
         let c = h.client(false).await;
         let sid = open(&c, "s").await;
         start(&c, &sid, "deny", prompt).await;
@@ -57,7 +57,7 @@ async fn an_inconsistent_denial_is_never_resumable() {
 
 #[tokio::test]
 async fn a_legacy_auto_close_requires_the_exact_denied_turn_and_explicit_intent() {
-    let mut h = Host::new();
+    let mut h = Host::features(&["sessions", "legacy_resume"]);
     let c = h.client(false).await;
     let sid = open(&c, "legacy").await;
     start(&c, &sid, "ready", "hello").await;

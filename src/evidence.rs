@@ -1,5 +1,5 @@
 //! Optional per-turn evidence. An operator chooses the files, never a caller.
-//! MCP exposes opaque references. Only the local operator can export bytes.
+//! MCP exposes references by default. Sharing a captured body is opt-in.
 use crate::{
     Result,
     config::{Config, digest},
@@ -32,7 +32,8 @@ pub fn validate(cfg: &Config) -> Result<()> {
     {
         return Err(crate::Error::InvalidSnapshotConfig);
     }
-    if cfg.evidence_files.len() > 32
+    if (cfg.mcp_workspace_files && cfg.evidence_files.is_empty())
+        || cfg.evidence_files.len() > 32
         || cfg.evidence_files.iter().collect::<BTreeSet<_>>().len() != cfg.evidence_files.len()
         || cfg.evidence_files.iter().any(|p| !allowed_path(p))
     {
@@ -205,7 +206,7 @@ pub fn valid_digest(value: &str) -> bool {
 }
 
 // Name, presence and content only. A partial inventory cannot attest to a repository.
-fn manifest(files: &Snapshot) -> Value {
+pub(crate) fn manifest(files: &Snapshot) -> Value {
     let entries: BTreeMap<_, _> = files
         .iter()
         .map(|(name, text)| (name, text.as_ref().map(digest)))
@@ -230,7 +231,7 @@ fn identity(files: &Snapshot) -> Option<String> {
     }
     manifest(files)["sha256"].as_str().map(str::to_owned)
 }
-fn snapshot(cfg: &Config, filter: &Filter) -> Result<Snapshot> {
+pub(crate) fn snapshot(cfg: &Config, filter: &Filter) -> Result<Snapshot> {
     let mut files = Snapshot::new();
     let mut bytes = 0;
     for path in &cfg.evidence_files {

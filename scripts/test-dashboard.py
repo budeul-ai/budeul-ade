@@ -304,6 +304,7 @@ def check_profiles(browser, root):
     binary = Path(os.getenv("CARGO_TARGET_DIR", ROOT / "target")) / "debug/budeul-ade"
     subprocess.run(["python3", ROOT / "scripts/workspace.py","init",root,ROOT / "fixtures/claude.py","--ephemeral-port"],check=True)
     cfg=root/"config.json"
+    cfg.write_text(json.dumps({**json.loads(cfg.read_text()), "worker_features":["settings"]}))
     before=cfg.read_bytes()
     listener=subprocess.Popen([binary,"serve","--config",cfg,"--ui",root/"console"],stdout=subprocess.PIPE,text=True)
     page=browser.new_page(viewport={"width":1160,"height":770})

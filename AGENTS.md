@@ -70,6 +70,20 @@ abstractions when multiple implementations need the same behavior.
 | Operator snapshots and session state | [dashboard.rs](src/store/dashboard.rs), [state.js](src/dashboard/state.js) |
 | Evidence capture and local export | [evidence.rs](src/evidence.rs), [main.rs](src/main.rs) |
 
+## Scope worker tools and commands
+
+- **Keep worker access narrow.** The default tools are
+  `workspace_capabilities`, `session_open`, `turn_start`, `turn_read`, and
+  `turn_cancel`. Require matching role and operator scope at discovery, direct
+  calls, reads, and subscription acknowledgements. Apply the same checks to
+  approval and event features, each enabled independently.
+- **Treat commands as turns.** The opt-in Linux `exec_command` shares turn
+  recovery and cancellation, excludes provider credentials, and keeps output
+  distinct from provider answers and named check evidence.
+- **Test every affected boundary.** Cover both MCP versions, both ownership
+  modes, and calls to hidden tools for protocol changes. Include
+  `scripts/test-linux-checks.sh` for Linux execution changes.
+
 ## Before opening a pull request
 
 1. Add a regression test for a bug or a client-visible behavior change. Use

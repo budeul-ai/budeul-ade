@@ -143,9 +143,13 @@ pub(super) fn read(db: &Connection, cfg: &Config, grant: &Grant, args: Events) -
             rows.push((item, token(&tid, seq)));
         }
     }
+    let mut body = json!({"next_cursor":checkpoint});
+    if grant.authorize_tool(cfg, "approval_list").is_ok() {
+        body["pending_approvals"] = json!(pending(db, grant.epoch)?.len());
+    }
     Ok(Page {
         key: "events",
-        body: json!({"next_cursor":checkpoint,"pending_approvals":pending(db,grant.epoch)?.len()}),
+        body,
         rows,
         more,
         max_bytes: args.max_bytes.unwrap_or(61440) as usize,

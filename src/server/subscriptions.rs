@@ -2,8 +2,9 @@
 //! Subscribers share a coalescing wake-up, never a backlog of private output.
 use super::Ade;
 use crate::{
-    Error, Result,
-    config::{Config, Grant, Role},
+    Result,
+    authorization::{APPROVALS, EVENTS},
+    config::{Config, Grant},
     store::events::{Head, Monitor},
 };
 use rmcp::{ErrorData, model::SubscriptionFilter, service::SubscriptionContext};
@@ -12,9 +13,6 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{Semaphore, watch};
-
-pub const EVENTS: &str = "ade://workspace/events";
-pub const APPROVALS: &str = "ade://workspace/approvals";
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Signal {
@@ -97,10 +95,10 @@ impl Hub {
     }
 }
 
-pub fn accepted(requested: &SubscriptionFilter) -> SubscriptionFilter {
+pub fn accepted(requested: &SubscriptionFilter, allowed: Vec<&str>) -> SubscriptionFilter {
     let mut filter = SubscriptionFilter::builder();
     if let Some(uris) = &requested.resource_subscriptions {
-        for uri in [EVENTS, APPROVALS] {
+        for uri in allowed {
             if uris.iter().any(|value| value == uri) {
                 filter = filter.resource_subscription(uri);
             }
@@ -124,14 +122,15 @@ impl Ade {
         ctx: SubscriptionContext,
         grant: Grant,
     ) -> std::result::Result<(), ErrorData> {
-        if grant.role == Role::Settings {
-            return Err(ErrorData::invalid_request(Error::SettingsOnly.code(), None));
-        }
         let Some(uris) = &ctx.accepted().resource_subscriptions else {
             return Ok(());
         };
         if uris.is_empty() {
             return Ok(());
+        }
+        let allowed = grant.resources(&self.cfg);
+        if uris.iter().any(|uri| !allowed.contains(&uri.as_str())) {
+            return Err(ErrorData::invalid_request("tool_disabled", None));
         }
         let _permit = self
             .hub
