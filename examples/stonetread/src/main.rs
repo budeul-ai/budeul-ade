@@ -1,10 +1,13 @@
 //! A StoneTread host. Run only against a disposable ADE assignment.
 //! The controller is scripted by default. Terra is opt-in and has a bounded scope.
+mod headless;
 mod human;
 mod observe;
 mod pending;
 #[cfg(feature = "claude-planner")]
 mod planner;
+#[cfg(feature = "claude-planner")]
+mod repository;
 mod review;
 #[cfg(feature = "terra")]
 mod terra;
@@ -58,7 +61,7 @@ fn reading_a_failed_turn_succeeds_while_a_tool_rejection_fails() {
 }
 
 impl Host {
-    async fn scripted(tools: McpToolset) -> Result<Self> {
+    async fn scripted(tools: impl stonetread::Toolset) -> Result<Self> {
         let model = ScriptedProvider::new();
         let runtime = Runtime::builder()
             .store(MemoryStore::new())
@@ -157,6 +160,17 @@ async fn main() -> Result<()> {
     }
     let port: u16 = env::var("ADE_PORT")?.parse()?;
     let token_file = env::var("ADE_TOKEN_FILE")?;
+    if env::args().nth(1).as_deref() == Some("--repository") {
+        #[cfg(feature = "claude-planner")]
+        return repository::run(port, &token_file).await;
+        #[cfg(not(feature = "claude-planner"))]
+        return Err("rebuild with --features claude-planner".into());
+    }
+    if let Some(mode @ ("--status" | "--submit" | "--collect" | "--check")) =
+        env::args().nth(1).as_deref()
+    {
+        return headless::run(port, &token_file, mode).await;
+    }
     if let Some(mode @ ("--review" | "--review-status")) = env::args().nth(1).as_deref() {
         return human::run(port, &token_file, mode == "--review-status").await;
     }

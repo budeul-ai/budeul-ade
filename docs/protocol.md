@@ -48,7 +48,7 @@ turns and saved receipts survive changes to `worker_features`.
 | Configuration | Additional worker tools |
 | --- | --- |
 | `worker_features` contains `sessions` | `session_list`, `session_history`, `session_close` |
-| `events` | `workspace_events` and journal cursor notifications |
+| `events` | `workspace_events` plus journal and turn status notifications |
 | `settings` | `session_settings` and read-only `workspace_settings` |
 | `approval_status` | `approval_list`, pending counts and approval notifications |
 | `legacy_resume` | `session_list` and `session_resume` for eligible historical denials |

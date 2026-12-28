@@ -16,6 +16,321 @@ For a trusted, disposable trial with Claude Code on PATH, supply the absolute pa
 python3 examples/stonetread/run.py --model-env "$HOME/ade-private/model.json"
 ```
 
+## Control a headless workspace
+
+Use a [dedicated worker credential and a loopback forward](../../docs/linux.md#connect-a-host-to-a-vm).
+The [example host](src/headless.rs) uses StoneTread's `McpToolset` and
+`Runtime` with a deterministic provider. It never opens ADE's database or
+working tree. Each invocation creates a new process. Only the selected
+operation's tools are available. The host must authorize the instruction
+before calling `--submit`. It can consume quota and change files on a
+real workspace. Start with the offline CLI fixture in the Linux guide.
+
+```sh
+cargo build --manifest-path examples/stonetread/Cargo.toml
+host=examples/stonetread/target/debug/ade-stonetread
+export ADE_PORT=17823
+export ADE_TOKEN_FILE="$HOME/ade-private/planner.token"
+"$host" --status
+```
+
+Use a private, regular file for the bearer. The host reads it once per
+invocation. Verify the endpoint, `assignment_id`, caller role and execution
+slot. The following JSON objects are stdin for separate commands. Replace
+placeholders and generate fresh opaque keys for each new instruction. Store
+these keys outside model context before sending. Treat stdout as private.
+
+**Submit one authorized instruction** with `"$host" --submit`.
+
+```json
+{"assignment_id":"<pinned assignment>","session_request_id":"<open key>","request_id":"<turn key>","prompt":"Describe the failing check.","read_only":true}
+```
+
+Use the returned `session_id` in place of `session_request_id` for a new turn
+in the same conversation. Omit `read_only` to use workspace and session
+policy. No flag expands that policy. If the submission response was lost
+and the session ID is known, collect by the original request ID first.
+If both IDs were lost in transit, the original submission with both saved
+keys and identical arguments recovers its identity. Never generate a
+replacement key to resolve uncertainty.
+
+**Read the current outcome** with `"$host" --collect`.
+
+```json
+{"assignment_id":"<pinned assignment>","session_id":"<session>","request_id":"<turn key>"}
+```
+
+The host waits up to four seconds per status read. Repeat collection for
+queued, running or cancelling turns. For `phase:"waiting_for_approval"`,
+use the [independent reviewer](#human-approval-over-mcp). Stop on `unknown`.
+Collection has no execution, approval or cancellation tools. A terminal
+result includes any successful answer and an `evidence` object containing
+only [explicitly shared artifacts](../../docs/protocol.md#read-approved-files-and-captured-evidence).
+The host reassembles UTF-8 pages, verifies the reference digest of each
+shared body and checks the receipt against the answer and inventory when
+available. Empty evidence gives no assurance about file contents.
+
+**Run a named Linux check** with `"$host" --check` on an assignment with
+`check_targets`. Pick an exact target from `--status`.
+
+```json
+{"assignment_id":"<pinned assignment>","session_id":"<session>","request_id":"<check key>","target":"ade-test-unit"}
+```
+
+Use `--collect` with the check key. Verify the exit status and compare
+`check.snapshot_sha256` with the edit receipt's `after_sha256`. A match
+covers only the approved snapshot. Review changes and repeat the check
+in a trusted clean checkout before publishing.
+
+### Reproduce the headless tests
+
+After building both binaries, run `python3 examples/stonetread/test_headless.py`
+without provider credentials. The offline test replaces the listener twice,
+interrupts a separate StoneTread reviewer, checks one synthetic edit, applies
+the patch to a clean copy and continues the original conversation. The test
+automatically accepts only the exact fixture diff. Never reuse this policy
+for repository edits.
+
+## Review a repository with a live model
+
+The opt-in [repository controller](src/repository.rs) uses StoneTread's
+`Runtime`, a live `ModelProvider` and the real `McpToolset`. Each planning
+decision is a tool-free Claude Code invocation in an empty directory under
+the host's native login. The CLI receives the StoneTread messages and
+available tool schemas. StoneTread checks and executes the chosen call.
+The controller requires `claude-opus-5-6` with `--effort max`. The example
+does not fall back to a different model or a scripted response.
+
+**These runs consume model quota.** The planner sees results, including
+any shared patch and test output it reads. Use a disposable, approved copy
+of a repository. Keep the MCP token out of model input. Do not pass secrets
+in `goal`. The coding CLI on the VM and the planning CLI on the host each
+need their own working [Claude Code authentication](https://code.claude.com/docs/en/authentication).
+A Mac login stays on that Mac. A trusted Linux operator may sign in to
+Claude Code inside the VM, or supply a dedicated
+[operator-managed environment file](../../docs/linux.md#subscription-token).
+
+### Prepare the coding endpoint
+
+Use one [headless assignment](../../docs/linux.md#connect-a-host-to-a-vm)
+per disposable checkout. The following fields are a configuration fragment
+for an operator who wants to review a single Rust file with the option to
+approve an edit. For inspection alone, use `tools: "read"` and omit
+`require_approval`. With a native CLI login on the VM set
+`access: "local"`, `model_discovery: true` and `claude_login: true` and
+omit `model_env_file`. For a native sandbox launcher preserve the absolute
+working directory. For a separate token file follow the Linux guide.
+
+```json
+{
+  "tools": "edit",
+  "worker_features": ["events"],
+  "timeout_seconds": 900,
+  "execution": {
+    "models": {"claude-opus-5-6": "claude-opus-5-6"},
+    "defaults": {"model": "claude-opus-5-6", "effort": "max"},
+    "max_turns": 64,
+    "require_approval": true,
+    "approval_seconds": 600
+  },
+  "public_models": {"claude-opus-5-6": "claude-opus-5-6"},
+  "evidence_files": ["src/protocol/page.rs"],
+  "mcp_artifacts": ["turn_receipt", "patch", "tests"]
+}
+```
+
+The evidence list controls capture. Enforce the editable scope through
+isolation and a separate [reviewer](#human-approval-over-mcp). To run
+a check, provision a [named Linux target](../../docs/linux.md#independent-linux-checks)
+that compiles or tests the staged bytes. A successful CLI turn alone
+does not verify the patch. If a test requires other files, the operator
+must provide a matching immutable base and dependencies to the check image.
+
+### Connect and review
+
+Build on the host. Use a private terminal, an already authenticated SSH
+forward to the VM, and the worker credential. Read the assignment ID from
+a trusted first connection, then keep it with the task record.
+
+```sh
+umask 077
+cargo build --manifest-path examples/stonetread/Cargo.toml --features claude-planner
+host=examples/stonetread/target/debug/ade-stonetread
+export ADE_PORT=17823
+export ADE_TOKEN_FILE="$HOME/ade-private/planner.token"
+export ADE_LIVE_CLAUDE="$(command -v claude)"
+"$host" --status
+"$host" --repository < review.json > review-result.json 2> review-trace.log
+```
+
+Use a new, opaque `request_id` for every intentional new instruction.
+The controller opens at most one session with the same key in the session
+namespace. Replace the placeholders in these example input files.
+
+```json
+{
+  "assignment_id": "<trusted assignment_id>",
+  "request_id": "review-01",
+  "goal": "Delegate a read-only review of src/protocol/page.rs against docs/protocol.md. Find a concrete functional bug or explain why no proposed defect is reproducible. No edits or shell commands."
+}
+```
+
+To delegate a new fix in a verified session, include `session_id`, set
+`edit` explicitly and select an operator-provisioned `check` if available.
+A separate reviewer handles each proposed edit. Only a worker can submit
+the task. The planner has no reviewer credentials or approval tools.
+
+```json
+{
+  "assignment_id": "<same assignment_id>",
+  "session_id": "<review session_id>",
+  "request_id": "fix-02",
+  "edit": true,
+  "check": "ade-test-unit",
+  "goal": "Fix the reproduced issue in src/protocol/page.rs. Add a regression test there. Inspect the patch and compare the actual test result with the expected behavior."
+}
+```
+
+The host validates the configured assignment and model before dispatch.
+It also requires the exact public Model and Effort on the turn, so saved
+session preferences cannot silently change the selection. A review uses
+`read_only: true`. An edit requires `permission_mode: "manual"` and MCP
+review support. Turn options do not modify the session preferences.
+
+### Observe a long-running request
+
+Keep the model outside the waiting loop. When the model requests
+`turn_read` with `view: "status"` and `wait_ms: 5000`, the
+[host](src/repository/wait.rs) chooses the transport. Each read uses the
+same credentials and the original session and turn or request ID.
+
+| Host setting | Behavior |
+| --- | --- |
+| `ADE_OBSERVATION=auto` (default) | Prefer turn status notifications when offered. Fall back to the bounded polling policy if unavailable. |
+| `ADE_OBSERVATION=events` | Require the `events` feature and a subscription. Stop if the connection cannot be restored. |
+| `ADE_OBSERVATION=poll` | Use the original policy of up to 12 five-second reads per planning step, with a one-minute budget. |
+
+The controller subscribes to [turn status](../../docs/protocol.md#follow-one-long-running-turn)
+and checks the acknowledged URI before taking a fresh status snapshot.
+A notification prompts an immediate read. It never certifies completion.
+Progress alone causes no wake-up. A silent stream gets a status probe
+after two minutes. The host retries an interrupted stream once, with a new
+snapshot after acknowledgement. An event wait lasts at most 15 minutes
+plus transport time. The controller allows 32 decisions and 30 minutes in
+total. The VM has its own turn timeout.
+
+Each new pending decision returns to the planner. If it chooses to wait
+again, the same approval does not repeatedly wake it. The reviewer retains
+sole control of the decision. Use a new `observe_only` process with the
+saved IDs if either the host or the server stops.
+
+The JSON report counts StoneTread `model_calls`, `elapsed_ms` and
+`observations`. Each observation records status requests, stream connections,
+notifications, watchdog probes and any fallback. The trace omits the
+credential and prompt. The provider can make additional internal requests.
+
+### Recover and verify
+
+Keep a separate private trace for each run. Immediately before authorizing
+`turn_start` or `check_start`, the host writes one JSON line with a `recover`
+object to stderr. That object is a new read-only input for `--repository`.
+It carries the original assignment, session and request IDs, with no prompt
+or credential. A checkpoint records an attempt. It does not prove that the
+server accepted the request.
+
+For example, after reconnecting to the same assignment, extract the last
+checkpoint from the original trace. Use a fresh trace for the recovery.
+
+```sh
+jq -Rse '[split("\n")[] | fromjson? | .recover? // empty] | last // empty' \
+  review-trace.log > observe.json &&
+  "$host" --repository < observe.json > observed.json 2> observe-trace.log
+```
+
+For an interrupted controller, use `observe_only: true` with the saved
+assignment, session and request IDs. Keep `edit: true` if a patch is
+required and include `check` only for an already submitted check. This
+mode offers only discovery and read tools. It cannot resend the coding
+instruction or start a test. A check uses the key `<request_id>-check`.
+If the checkpoint predates acceptance and the request cannot be found,
+reconcile the original submission before authorizing more work. An
+`unknown` outcome requires operator review.
+
+```json
+{
+  "assignment_id": "<same assignment_id>",
+  "session_id": "<original session_id>",
+  "request_id": "review-01",
+  "observe_only": true,
+  "goal": "Check the original answer and receipt, then summarize the evidence."
+}
+```
+
+To verify an independent copy, apply the reviewed patch to a clean checkout.
+Pin its [approved snapshot](../../docs/linux.md#approved-snapshots) in a
+separate check assignment. Set `verify_snapshot` to the original receipt's
+`after_sha256` and include a named `check`. The example offers no coding
+start in this mode. Only the host's planner uses a model.
+
+```json
+{
+  "assignment_id": "<independent assignment_id>",
+  "request_id": "verify-03",
+  "check": "ade-test-unit",
+  "verify_snapshot": "<approved post-edit SHA-256>",
+  "goal": "Verify the exact snapshot and report the result and scope of the unit suite."
+}
+```
+
+Output includes the controller's `report`, an action trace and the host's
+[verification](src/repository/evidence.rs). Require a successful process
+exit and `completed: true`. A planner that stopped while its coding turn
+was still active does not satisfy this check. The host requires the actual
+terminal status, complete answer, matching receipt and observed coding model.
+It checks the requested effort because the worker receipt can omit observed
+effort. Edit and check runs additionally require the corresponding patch and
+test log hashes. The host compares the check snapshot with the post-edit
+digest, or the separately pinned digest in independent mode. The operator
+still needs to review change scope and decide whether to apply the patch.
+
+### Check the same snapshot on multiple VMs
+
+The [batch example](verify_workspaces.py) runs the live verification mode on
+independent loopback forwards. Each workspace needs a worker credential,
+its own trusted assignment ID, a strict initial snapshot, a named check
+and access to test logs and receipts. Set `ADE_LIVE_CLAUDE` on the host as
+above. These runs consume host model quota. The VM processes run checks
+only.
+
+Prepare a private plan with 2 to 16 workspaces. The snapshot must cover
+the same selected paths and bytes on each VM. Check the full source
+revision separately. Replace the placeholders with the values the operator
+verified when preparing the workspaces.
+
+```json
+{
+  "request_id": "pr-41-check",
+  "snapshot_sha256": "<expected SHA-256>",
+  "workspaces": [
+    {"name":"build","port":17823,"assignment_id":"<build assignment>","token_file":"/private/build/worker.token","check":"ade-test-project"},
+    {"name":"portable","port":17824,"assignment_id":"<portable assignment>","token_file":"/private/portable/worker.token","check":"ade-test-portable"}
+  ]
+}
+```
+
+```sh
+umask 077
+python3 examples/stonetread/verify_workspaces.py plan.json checks-41
+```
+
+Use a fresh output directory for each plan. At most four checks run
+concurrently. The host validates the plan before dispatch. Each controller
+verifies its own test log and snapshot. `summary.json` lists the check ID
+and log hash for every verified result. Different targets can legitimately
+produce different logs. On failure, inspect the private JSON and trace
+in `workspaces/`, then [recover by the saved IDs](#recover-and-verify). The batch
+command never automatically restarts submitted work.
+
 ## Exercise GPT-6.1 Terra as the planner
 
 The optional `terra` Cargo feature enables StoneTread's typed OpenAI Responses provider. The example starts an isolated assignment containing one JSON file with a random timeout and a separate marker. The agent must delegate a change to Claude, confirm the patch, then ask for the old timeout from the same conversation. The host verifies the original number, the edited JSON, preservation of the marker, patch and receipt digests, and the two-turn execution record.
