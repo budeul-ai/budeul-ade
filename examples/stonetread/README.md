@@ -139,7 +139,10 @@ working directory. For a separate token file follow the Linux guide.
 }
 ```
 
-The evidence list controls capture. Enforce the editable scope through
+Set at least one `evidence_files` path for every repository job, including
+read-only reviews. Both snapshot hashes must be present and valid. Equal
+hashes confirm that the approved files were unchanged. Unlisted files need
+an independent check. Enforce the editable scope through
 isolation and a separate [reviewer](#human-approval-over-mcp). To run
 a check, provision a [named Linux target](../../docs/linux.md#independent-linux-checks)
 that compiles or tests the staged bytes. A successful CLI turn alone
@@ -214,8 +217,12 @@ The controller subscribes to [turn status](../../docs/protocol.md#follow-one-lon
 and checks the acknowledged URI before taking a fresh status snapshot.
 A notification prompts an immediate read. It never certifies completion.
 Progress alone causes no wake-up. A silent stream gets a status probe
-after two minutes. The host retries an interrupted stream once, with a new
-snapshot after acknowledgement. An event wait lasts at most 15 minutes
+after two minutes. Before reconnecting, the host waits one second for
+the listener to return. It tries once with the same endpoint and worker,
+then takes a new snapshot after acknowledgement. In automatic mode a
+failed subscription can fall back to bounded reads. Transient transport
+errors during fallback share the same one-minute and 12-read limits.
+Authorization and tool errors stop that wait. An event wait lasts at most 15 minutes
 plus transport time. The controller allows 32 decisions and 30 minutes in
 total. The VM has its own turn timeout.
 
@@ -240,7 +247,7 @@ running. Run the following while it is active.
 
 ```sh
 umask 077
-jq -Rse '[split("\n")[] | fromjson? | .recover? // empty] | last // empty' \
+jq -Rse '[split("\n")[] | fromjson? | select(.recover? or .start_rejected?)] | last | .recover // empty' \
   review-trace.log > observe.json &&
   python3 examples/stonetread/compare_observation.py observe.json comparison
 ```
@@ -249,7 +256,7 @@ Use a new output directory. The [comparison](compare_observation.py)
 starts both processes together, forces one transport per process and
 rejects fallback, failed reports, different evidence or a turn that was
 already complete. Keep the individual logs for investigation. The summary
-counts planner calls including the final report, status requests including
+counts planner calls including the final report, connections, status requests including
 probes, time to the first confirmed terminal status (`terminal_ms`), and
 wall time through process exit. It reports token counters when
 the CLI returns them for every decision. The model and status durations
@@ -264,13 +271,17 @@ Keep a separate private trace for each run. Immediately before authorizing
 object to stderr. That object is a new read-only input for `--repository`.
 It carries the original assignment, session and request IDs, with no prompt
 or credential. A checkpoint records an attempt. It does not prove that the
-server accepted the request.
+server accepted the request. If the server refuses a start, including
+`request_conflict`, the trace records `start_rejected` and the run fails.
+Do not collect an older success under the same key as proof of this attempt.
+Only explicit `observe_only` recovery can look up a request without a
+matching start acknowledgement. Resolve any known rejection first.
 
 For example, after reconnecting to the same assignment, extract the last
 checkpoint from the original trace. Use a fresh trace for the recovery.
 
 ```sh
-jq -Rse '[split("\n")[] | fromjson? | .recover? // empty] | last // empty' \
+jq -Rse '[split("\n")[] | fromjson? | select(.recover? or .start_rejected?)] | last | .recover // empty' \
   review-trace.log > observe.json &&
   "$host" --repository < observe.json > observed.json 2> observe-trace.log
 ```

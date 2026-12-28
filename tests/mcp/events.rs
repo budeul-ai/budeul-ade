@@ -431,6 +431,24 @@ async fn turn_status_ignores_progress_and_wakes_at_completion() {
     update(&mut changes, TURN_STATUS).await;
     assert_eq!(status().await, json!({"state":"idle"}));
     assert_eq!(finish(&c, &session, "work").await["status"], "succeeded");
+    // No later commit can wake this second stream. The current sampled
+    // state must cover the gap between the ACK and receiver registration.
+    let mut later = c
+        .listen(
+            SubscriptionFilter::builder()
+                .resource_subscription(TURN_STATUS)
+                .build(),
+        )
+        .await
+        .unwrap();
+    update(&mut later, TURN_STATUS).await;
+    let legacy = host.client(true).await;
+    let resource = legacy
+        .read_resource(ReadResourceRequestParams::new(TURN_STATUS))
+        .await
+        .unwrap();
+    let body = serde_json::to_value(resource).unwrap();
+    assert_eq!(body["contents"][0]["text"], r#"{"state":"idle"}"#);
     assert_eq!(host.launches(), 1);
 }
 

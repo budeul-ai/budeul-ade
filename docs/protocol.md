@@ -75,7 +75,8 @@ The separate operator console keeps its own controls.
 
 Calls by name are checked independently of discovery. Disabled groups return
 `tool_disabled`. Existing feature-specific denials include `queue_disabled`,
-`checks_disabled`, `artifact_unavailable` and `workspace_file_unavailable`.
+`checks_disabled`, `commands_disabled`, `artifact_unavailable` and
+`workspace_file_unavailable`.
 Role errors include `reviewer_read_only`, `settings_only` and
 `approval_forbidden`. Resource permissions are enforced on `resources/list`,
 `resources/read` and `subscriptions/listen`. The transport can advertise
@@ -307,7 +308,7 @@ stays out of assistant progress and session history. A receipt records the
 command metadata separately from `answer_sha256`. Never send secrets in a
 command. The command text is hashed for replay. A command may echo its input.
 
-No policy gives `commands_disabled`. Invalid routing fields and extra arguments
+A missing `commands` policy returns `commands_disabled`. Invalid routing fields and extra arguments
 give `invalid_arguments`. Isolation failure gives `command_isolation_unavailable`.
 An oversized stream (over 24 KiB), invalid UTF-8 or screened output yields
 `command_output_limit`, `command_output_failed` or `sensitive_output_withheld`.

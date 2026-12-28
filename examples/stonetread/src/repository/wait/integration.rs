@@ -22,6 +22,31 @@ fn tools(port: u16, token: Arc<String>, names: &[&'static str]) -> McpToolset {
         .unwrap()
 }
 
+async fn serve(binary: &std::ffi::OsStr, config: &Path) -> (tokio::process::Child, u16) {
+    let mut server = Command::new(binary)
+        .args(["serve", "--config"])
+        .arg(config)
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let line = BufReader::new(server.stdout.take().unwrap())
+        .lines()
+        .next_line()
+        .await
+        .unwrap()
+        .unwrap();
+    let port = line
+        .strip_prefix("listening on http://127.0.0.1:")
+        .unwrap()
+        .split('/')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    (server, port)
+}
+
 #[tokio::test]
 #[ignore = "scripts/check-stonetread.sh supplies the local ADE binary"]
 async fn observe_over_mcp() {
@@ -57,27 +82,10 @@ async fn observe_over_mcp() {
         .unwrap();
     assert!(issued.success());
     let token = Arc::new(fs::read_to_string(path).unwrap().trim().to_owned());
-    let mut server = Command::new(&binary)
-        .args(["serve", "--config"])
-        .arg(&config)
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let line = BufReader::new(server.stdout.take().unwrap())
-        .lines()
-        .next_line()
-        .await
-        .unwrap()
-        .unwrap();
-    let port = line
-        .strip_prefix("listening on http://127.0.0.1:")
-        .unwrap()
-        .split('/')
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap();
+    let (mut server, port) = serve(&binary, &config).await;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    cfg["listen"] = json!(format!("127.0.0.1:{port}"));
+    fs::write(&config, cfg.to_string()).unwrap();
     let owner = Host::scripted(tools(
         port,
         token.clone(),
@@ -132,7 +140,15 @@ async fn observe_over_mcp() {
     let edit=owner.call("turn_start",json!({"session_id":sid,"request_id":"edit","prompt":"write","options":{"permission_mode":"manual"}})).await.unwrap();
     assert_eq!(read("edit").await.unwrap()["phase"], "waiting_for_approval");
     let (outcome, ()) = tokio::join!(read("edit"), async {
-        tokio::time::sleep(Duration::from_millis(450)).await;
+        // Lose the stream after the first decision. Reconnect on the
+        // trusted route while the original supervisor still owns the edit.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        server.kill().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let (new_server, new_port) = serve(&binary, &config).await;
+        assert_eq!(port, new_port);
+        server = new_server;
+        tokio::time::sleep(Duration::from_millis(1200)).await;
         owner
             .call(
                 "turn_cancel",
@@ -142,6 +158,10 @@ async fn observe_over_mcp() {
             .unwrap();
     });
     assert_eq!(outcome.unwrap()["status"], "cancelled");
+    assert_eq!(
+        ledger.lock().unwrap().observations.last().unwrap()["connections"],
+        2
+    );
     assert_eq!(
         fs::read_to_string(root.join("work/launches"))
             .unwrap()
@@ -159,6 +179,48 @@ async fn observe_over_mcp() {
     assert_eq!(
         ledger.lock().unwrap().observations.last().unwrap()["mode"],
         "poll"
+    );
+    // A longer interruption also spans the first reconnect. Auto mode
+    // must keep waiting inside the same model step on the pinned read.
+    ledger.lock().unwrap().notifications = true;
+    fs::remove_file(root.join("work/release")).unwrap();
+    let sid = owner
+        .call("session_open", json!({"request_id":"after-cancel"}))
+        .await
+        .unwrap()["session_id"]
+        .clone();
+    let job = owner.call("turn_start",json!({
+        "session_id":sid, "request_id":"fallback", "prompt":"wait","options":{"read_only":true}
+    })).await.unwrap();
+    let fallback = observer.call(
+        "turn_read",
+        json!({"session_id":sid,"request_id":"fallback","view":"status","wait_ms":5000}),
+    );
+    let (outcome, ()) = tokio::join!(fallback, async {
+        tokio::time::sleep(Duration::from_millis(550)).await;
+        server.kill().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(2400)).await;
+        let (new_server, new_port) = serve(&binary, &config).await;
+        assert_eq!(port, new_port);
+        server = new_server;
+        fs::write(root.join("work/release"), "done").unwrap();
+    });
+    let outcome = outcome.unwrap();
+    assert_eq!(outcome["turn_id"], job["turn_id"]);
+    assert_eq!(outcome["status"], "succeeded");
+    {
+        let state = ledger.lock().unwrap();
+        let observed = state.observations.last().unwrap();
+        assert_eq!(observed["fallback"], true);
+        assert_eq!(observed["connections"], 1);
+        assert!(observed["status_requests"].as_u64().unwrap() >= 3);
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("work/launches"))
+            .unwrap()
+            .lines()
+            .count(),
+        3
     );
     observer.runtime.shutdown().await;
     owner.runtime.shutdown().await;

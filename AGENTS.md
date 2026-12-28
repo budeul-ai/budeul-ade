@@ -77,6 +77,9 @@ abstractions when multiple implementations need the same behavior.
   `turn_cancel`. Require matching role and operator scope at discovery, direct
   calls, reads, and subscription acknowledgements. Apply the same checks to
   approval and event features, each enabled independently.
+- **Use subscriptions as hints.** Keep progress out of turn status alerts.
+  After acknowledgement or reconnect, read the original request to confirm
+  its state. Test approval changes and controller handoff with a live stream.
 - **Treat commands as turns.** The opt-in Linux `exec_command` shares turn
   recovery and cancellation, excludes provider credentials, and keeps output
   distinct from provider answers and named check evidence.

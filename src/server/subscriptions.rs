@@ -141,7 +141,7 @@ impl Ade {
         // A commit can land between acknowledging the subscription and
         // registering this receiver. Include the current sampled head.
         if uris.iter().any(|uri| uri == TURN_STATUS)
-            && matches!(&*changes.borrow(), Signal::Update(head) if head.epoch == grant.epoch)
+            && matches!(&*changes.borrow(), Signal::Update(_))
         {
             changes.mark_changed();
         }

@@ -64,6 +64,15 @@ struct Counts {
 
 type Reply = std::result::Result<ToolsetOutput, ToolsetCallError>;
 
+// The only operation eligible for a transport retry is the pinned status
+// read. A tool rejection, revoked grant or changed tool must surface at once.
+fn interrupted(error: &ToolsetCallError) -> bool {
+    matches!(
+        error,
+        ToolsetCallError::NotSent(_) | ToolsetCallError::Unknown(_)
+    )
+}
+
 pub(super) struct Watching {
     tools: McpToolset,
     last_approval: Mutex<Option<String>>,
@@ -94,7 +103,24 @@ impl Watching {
         for count in 1..=12 {
             let start = Instant::now();
             counts.reads += 1;
-            let reply = self.tools.call(call.clone(), cx).await?;
+            let reply = match self.tools.call(call.clone(), cx).await {
+                Ok(reply) => reply,
+                Err(error) if counts.fallback && interrupted(&error) && count < 12 => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(error);
+                    }
+                    tokio::select! {
+                        _ = cx.cancelled() => return Err(error),
+                        _ = tokio::time::sleep(remaining.min(Duration::from_secs(5))) => (),
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(error);
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let wait = delay(call, &reply, &self.last_approval);
             counts.active |= wait.is_some();
             if count == 12 || Instant::now() >= deadline || wait.is_none() || cx.is_cancelled() {
@@ -122,14 +148,22 @@ impl Watching {
         let deadline = Instant::now() + Duration::from_secs(900);
         // Reconnect once, always using the same endpoint, token and identifiers.
         // A new subscription needs a new checkpoint even if no hint arrives.
-        for _ in 0..2 {
+        for attempt in 0..2 {
+            if attempt > 0 {
+                // The old listener may be gone before its replacement binds.
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
             let Ok(mut feed) = crate::watch::listen(self.port, &self.token, &[SIGNAL]).await else {
-                break;
+                continue;
             };
             counts.connections += 1;
             loop {
                 counts.reads += 1;
-                let reply = self.tools.call(read.clone(), cx).await?;
+                let reply = match self.tools.call(read.clone(), cx).await {
+                    Ok(reply) => reply,
+                    Err(error) if interrupted(&error) => break,
+                    Err(error) => return Err(error),
+                };
                 if delay(call, &reply, &self.last_approval).is_none() || Instant::now() >= deadline
                 {
                     return Ok(reply);
@@ -291,6 +325,20 @@ impl Toolset for Watching {
     ) -> BoxFuture<'a, std::result::Result<ToolsetOutput, ToolsetCallError>> {
         Box::pin(self.observe(call, cx))
     }
+}
+
+#[test]
+fn access_and_tool_errors_never_trigger_transport_retries() {
+    assert!(interrupted(&ToolsetCallError::NotSent("offline".into())));
+    assert!(interrupted(&ToolsetCallError::Unknown(
+        "disconnected".into()
+    )));
+    assert!(!interrupted(&ToolsetCallError::Unauthorized(
+        "expired".into()
+    )));
+    assert!(!interrupted(&ToolsetCallError::ToolChanged(
+        "removed".into()
+    )));
 }
 
 #[test]
