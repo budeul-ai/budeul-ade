@@ -12,6 +12,13 @@ fn task() -> Task {
     }
 }
 
+fn acknowledge(state: &mut Ledger, job: &Task, tool: &str, key: &str) {
+    state.actions.push(json!({"tool":tool}));
+    let accepted = json!({"session_id":"session","turn_id":"t","request_id":key,"status":"queued"});
+    let response = ModelRequest::new(MODEL, [ChatMessage::tool("begin", accepted.to_string())]);
+    state.accept(job, &response).unwrap();
+}
+
 #[test]
 fn scope_is_bound_before_dispatch_and_only_one_start_is_authorized() {
     let job = task();
@@ -41,6 +48,8 @@ fn scope_is_bound_before_dispatch_and_only_one_start_is_authorized() {
     assert!(!state.allow(&job, "turn_start", &args));
     assert!(!state.allow(&job, "approval_respond", &args));
     let read = json!({"session_id":"session","request_id":"review","view":"status"});
+    assert!(!state.allow(&job, "turn_read", &read));
+    acknowledge(&mut state, &job, "turn_start", "review");
     assert!(state.allow(&job, "turn_read", &read));
     let mut mixed = read;
     mixed["turn_id"] = json!("foreign");
@@ -162,6 +171,7 @@ fn an_independent_verifier_can_run_one_named_check_but_never_code() {
     args["target"] = json!("ade-test-unit");
     assert!(state.allow(&job, "check_start", &args));
     assert!(!state.allow(&job, "check_start", &args));
+    acknowledge(&mut state, &job, "check_start", "review-check");
     assert!(state.allow(
         &job,
         "turn_read",
@@ -179,7 +189,7 @@ fn capability_probe_pins_assignment_and_rejects_a_model_downgrade() {
     let job = task();
     let response = json!({"assignment_id":job.assignment_id,"caller":{"role":"worker"},"quarantined":false,
         "coding_agent":{"id":"claude_code"},"execution":{"defaults":{"model":MODEL,"effort":"max"}},
-        "evidence":{"mcp_artifacts":["turn_receipt"]}});
+        "evidence":{"patch":true,"mcp_artifacts":["turn_receipt"]}});
     let mut state = Ledger {
         actions: vec![json!({"tool":"workspace_capabilities"})],
         ..Default::default()
@@ -194,6 +204,7 @@ fn capability_probe_pins_assignment_and_rejects_a_model_downgrade() {
         ("/execution/defaults/effort", json!("low")),
         ("/execution/defaults/model", json!("other")),
         ("/evidence/mcp_artifacts", json!([])),
+        ("/evidence/patch", json!(false)),
     ] {
         let mut wrong = response.clone();
         *wrong.pointer_mut(location).unwrap() = invalid;
@@ -215,7 +226,7 @@ fn discover(observation: wait::Mode, resources: &[&str]) -> (Ledger, Result<()>,
     let caps = json!({"assignment_id":job.assignment_id,"caller":{"role":"worker"},
         "quarantined":false,"coding_agent":{"id":"claude_code"},
         "execution":{"defaults":{"model":MODEL,"effort":"max"}},
-        "evidence":{"mcp_artifacts":["turn_receipt"]},"resources":resources});
+        "evidence":{"patch":true,"mcp_artifacts":["turn_receipt"]},"resources":resources});
     let start = json!({"session_id":"session","request_id":"review","prompt":"review",
         "options":job.options()});
     let mut state = Ledger {
@@ -262,4 +273,48 @@ fn default_automatic_mode_accepts_a_worker_without_subscriptions() {
     assert!(state.observation == wait::Mode::Auto);
     assert!(state.connected && !state.notifications);
     assert!(started && state.submitted);
+}
+
+#[test]
+fn a_refused_start_cannot_adopt_an_older_success_for_the_same_key() {
+    for (action, key) in [("turn_start", "review"), ("check_start", "review-check")] {
+        let job = Task {
+            check: (action == "check_start").then(|| "ade-test-unit".into()),
+            verify_snapshot: (action == "check_start").then(|| "a".repeat(64)),
+            ..task()
+        };
+        for response in [
+            r#"{"error":"request_conflict"}"#,
+            "transport error",
+            "{}",
+            r#"{"session_id":"session","turn_id":"other","request_id":"unrelated","status":"succeeded"}"#,
+        ] {
+            let mut state = Ledger {
+                connected: true,
+                session: job.session_id.clone(),
+                actions: vec![json!({"tool":action})],
+                ..Default::default()
+            };
+            let start = if action == "turn_start" {
+                json!({"session_id":"session","request_id":key,"prompt":"changed","options":job.options()})
+            } else {
+                json!({"session_id":"session","request_id":key,"target":"ade-test-unit"})
+            };
+            assert!(state.allow(&job, action, &start));
+            let req = ModelRequest::new(MODEL, [ChatMessage::tool("begin", response)]);
+            assert!(
+                state.accept(&job, &req).is_err(),
+                "{action} accepted {response}"
+            );
+            let past = json!({"session_id":"session","request_id":key,"view":"status"});
+            assert!(!state.allow(&job, "turn_read", &past));
+            assert!(!state.allow(&job, action, &start));
+            assert!(
+                state
+                    .proof
+                    .verify(&job, state.turn.as_deref(), state.check.as_deref())
+                    .is_err()
+            );
+        }
+    }
 }

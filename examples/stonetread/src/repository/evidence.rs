@@ -3,6 +3,12 @@
 use super::*;
 use std::collections::BTreeMap;
 
+fn snapshot_hash(value: &Value) -> bool {
+    value
+        .as_str()
+        .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+
 #[derive(Default)]
 pub(super) struct Evidence {
     turns: BTreeMap<String, Turn>,
@@ -165,6 +171,12 @@ impl Evidence {
             .and_then(|id| self.turns.get(id))
             .ok_or("missing coding turn")?;
         let receipt = code.receipt(true)?;
+        if !snapshot_hash(&receipt["before_sha256"])
+            || !snapshot_hash(&receipt["after_sha256"])
+            || receipt["evidence_withheld"] != false
+        {
+            return Err("missing or invalid snapshot evidence".into());
+        }
         let model = &receipt["model"];
         if model["observed"] != MODEL
             || model["requested"] != MODEL
@@ -183,7 +195,6 @@ impl Evidence {
         });
         if task.edit {
             if receipt["capture"] != "patch"
-                || receipt["evidence_withheld"] != false
                 || receipt["execution"]["options"]["permission_mode"] != "manual"
                 || receipt["execution"]["options"]["read_only"] != false
                 || receipt["before_sha256"] == receipt["after_sha256"]
@@ -191,7 +202,8 @@ impl Evidence {
                 return Err("missing patch".into());
             }
             proof["patch_sha256"] = json!(headless::digest(code.file("patch")?));
-        } else if receipt["execution"]["options"]["read_only"] != true
+        } else if receipt["capture"] != "empty"
+            || receipt["execution"]["options"]["read_only"] != true
             || receipt["before_sha256"] != receipt["after_sha256"]
         {
             return Err("review was not read-only".into());
@@ -213,7 +225,7 @@ impl Evidence {
             .and_then(|id| self.turns.get(id))
             .ok_or("missing check")?;
         let receipt = test.receipt(false)?;
-        if !snapshot.as_str().is_some_and(|v| v.len() == 64)
+        if !snapshot_hash(snapshot)
             || test.status["check"]["target"] != target
             || test.status["check"]["snapshot_sha256"] != *snapshot
             || receipt["before_sha256"] != *snapshot
@@ -281,7 +293,8 @@ fn verification_requires_the_matching_receipt_and_stored_answer() {
     let answer = "버들";
     let execution = json!({"options":{"model":MODEL,"effort":"max","read_only":true}});
     let receipt = json!({"model":{"observed":MODEL,"requested":MODEL,"requested_effort":"max"},"session_id":"s",
-        "execution":execution,"cli_exit_code":0,
+        "execution":execution,"cli_exit_code":0, "capture":"empty","evidence_withheld":false,
+        "before_sha256":"a".repeat(64),"after_sha256":"a".repeat(64),
         "turn_id":"t","status":"succeeded","answer_sha256":headless::digest(answer),"artifacts":[]})
     .to_string();
     let hash = headless::digest(&receipt);
@@ -323,6 +336,18 @@ fn verification_requires_the_matching_receipt_and_stored_answer() {
             )
             .unwrap();
         assert_eq!(proof.verify(&task, Some("t"), None).is_ok(), verified);
+    }
+    // Neither two absent hashes nor two equal malformed strings establish
+    // that the approved snapshot was unchanged.
+    for invalid in [Value::Null, json!("x".repeat(64)), json!("short")] {
+        let mut altered: Value = serde_json::from_str(&receipt).unwrap();
+        altered["before_sha256"] = invalid.clone();
+        altered["after_sha256"] = invalid;
+        let turn = proof.turns.get_mut("t").unwrap();
+        let text = altered.to_string();
+        turn.files.get_mut("turn_receipt").unwrap().text = text.clone();
+        turn.status["artifacts"][0]["sha256"] = json!(headless::digest(&text));
+        assert!(proof.verify(&task, Some("t"), None).is_err());
     }
     // Even when the digest is valid for the returned bytes, the execution
     // must agree with the requested model, scope and outcome.
@@ -373,17 +398,21 @@ fn independent_checks_bind_the_named_target_the_input_and_the_log() {
         "after_sha256",
         "target",
         "log",
+        "failed",
+        "nonzero",
     ] {
         let mut doc = receipt.clone();
         let mut actual = log.clone();
         match change {
             "none" => (),
             "log" => actual.push('x'),
+            "failed" => doc["status"] = json!("failed"),
+            "nonzero" => doc["cli_exit_code"] = json!(1),
             "target" => doc["check"]["target"] = json!("another-check"),
             field => doc[field] = json!("c".repeat(64)),
         }
         let text = doc.to_string();
-        let status = json!({"session_id":"s","turn_id":"check","status":"succeeded","exit_code":0,"check":doc["check"],
+        let status = json!({"session_id":"s","turn_id":"check","status":doc["status"],"exit_code":doc["cli_exit_code"],"check":doc["check"],
             "artifacts":[log_ref,{"id":"check","kind":"turn_receipt","sha256":headless::digest(&text),"readable":true}]});
         let complete = |text| Body {
             text,
@@ -407,5 +436,69 @@ fn independent_checks_bind_the_named_target_the_input_and_the_log() {
             change == "none",
             "{change}"
         );
+    }
+}
+
+#[test]
+fn verified_edits_require_the_complete_patch_and_distinct_valid_snapshots() {
+    let job = Task {
+        assignment_id: "1".repeat(64),
+        request_id: "job".into(),
+        session_id: Some("s".into()),
+        edit: true,
+        observe_only: false,
+        goal: "edit".into(),
+        check: None,
+        verify_snapshot: None,
+    };
+    let patch = "a small approved change";
+    let answer = "changed";
+    let before = "a".repeat(64);
+    let after = "b".repeat(64);
+    let execution = json!({"options":{"model":MODEL,"effort":"max","read_only":false,"permission_mode":"manual"}});
+    let patch_ref = json!({"id":"t","kind":"patch","sha256":headless::digest(patch)});
+    let receipt = json!({"session_id":"s","turn_id":"t","status":"succeeded","cli_exit_code":0,"execution":execution,
+        "model":{"requested":MODEL,"observed":MODEL,"requested_effort":"max"},
+        "before_sha256":before,"after_sha256":after,"capture":"patch","evidence_withheld":false,
+        "answer_sha256":headless::digest(answer),"artifacts":[patch_ref]});
+    let mut patch_ref = patch_ref;
+    patch_ref["readable"] = json!(true);
+    let body = |text: &str| Body {
+        text: text.into(),
+        complete: true,
+        next: None,
+    };
+    for change in ["valid", "same", "missing", "incomplete", "withheld"] {
+        let mut doc = receipt.clone();
+        let mut file = body(patch);
+        match change {
+            "same" => doc["before_sha256"] = json!(after),
+            "missing" => doc["after_sha256"] = Value::Null,
+            "incomplete" => file.complete = false,
+            "withheld" => doc["evidence_withheld"] = json!(true),
+            _ => (),
+        }
+        let text = doc.to_string();
+        let status = json!({"session_id":"s","turn_id":"t","status":"succeeded","exit_code":0,
+            "execution":execution,"artifacts":[patch_ref,{"id":"t","kind":"turn_receipt",
+            "sha256":headless::digest(&text),"readable":true}]});
+        let mut proof = Evidence::default();
+        proof.turns.insert(
+            "t".into(),
+            Turn {
+                status,
+                answer: body(answer),
+                files: BTreeMap::from([
+                    ("turn_receipt".into(), body(&text)),
+                    ("patch".into(), file),
+                ]),
+            },
+        );
+        let result = proof.verify(&job, Some("t"), None);
+        assert_eq!(result.is_ok(), change == "valid", "{change}");
+        if let Ok(verified) = result {
+            assert_eq!(verified["patch_sha256"], headless::digest(patch));
+            assert_eq!(verified["after_sha256"], after);
+        }
     }
 }

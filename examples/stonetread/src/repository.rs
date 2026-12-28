@@ -148,8 +148,15 @@ impl Ledger {
                 true
             }
             "turn_read" => {
-                let owns_request = (self.submitted && args["request_id"] == task.request_id)
-                    || (self.checked && args["request_id"] == format!("{}-check", task.request_id));
+                // A dispatch attempt does not prove ownership of a saved
+                // request. Only an acknowledgement or explicit read-only
+                // recovery permits lookup by key.
+                let owns_request = (self.submitted
+                    && (task.observe_only || self.turn.is_some())
+                    && args["request_id"] == task.request_id)
+                    || (self.checked
+                        && (task.observe_only || self.check.is_some())
+                        && args["request_id"] == format!("{}-check", task.request_id));
                 ((owns_request && args["turn_id"].is_null())
                     || (owns_turn(&args["turn_id"]) && args["request_id"].is_null()))
                     && matches!(args["view"].as_str(), Some("status" | "answer" | "events"))
@@ -160,23 +167,44 @@ impl Ledger {
     }
 
     fn accept(&mut self, task: &Task, req: &ModelRequest) -> Result<()> {
-        let Some(ChatMessage::Tool {
-            content,
-            framework: None,
-            ..
-        }) = req.messages().last()
-        else {
-            return Ok(());
-        };
         let Some(event) = self.actions.last_mut() else {
             return Ok(());
         };
-        let Ok(result) = serde_json::from_str::<Value>(content) else {
+        let starting = match event["tool"].as_str() {
+            Some("turn_start") => Some(task.request_id.clone()),
+            Some("check_start") => Some(format!("{}-check", task.request_id)),
+            _ => None,
+        };
+        let reply = match req.messages().last() {
+            Some(ChatMessage::Tool {
+                content,
+                framework: None,
+                ..
+            }) => serde_json::from_str::<Value>(content).ok(),
+            _ => None,
+        };
+        let Some(result) = reply else {
+            if starting.is_some() {
+                return Err(
+                    "unconfirmed start, inspect the saved request without resubmitting".into(),
+                );
+            }
             return Ok(());
         };
         if result["error"].is_string() && !result["turn_id"].is_string() {
             event["rejected"] = json!(true);
+            if starting.is_some() {
+                eprintln!("{}", json!({"start_rejected":starting}));
+                return Err("start rejected, do not recover this attempt as new work".into());
+            }
             return Ok(());
+        }
+        if let Some(key) = starting
+            && (result["request_id"] != key
+                || !result["turn_id"].as_str().is_some_and(|id| !id.is_empty())
+                || !result["status"].is_string())
+        {
+            return Err("start acknowledgement does not identify the requested work".into());
         }
         self.proof.observe(
             self.session.as_deref(),
@@ -212,11 +240,11 @@ impl Ledger {
                         .is_some_and(|items| items.iter().any(|item| item == kind))
                 };
                 if !offers("turn_receipt")
+                    || result["evidence"]["patch"] != true
                     || (task.verify_snapshot.is_some() && result["strict_snapshot"] != true)
                     || task.edit
                         && (result["access"] != "edit"
                             || (!task.observe_only && !manual)
-                            || result["evidence"]["patch"] != true
                             || !offers("patch"))
                     || task.check.as_ref().is_some_and(|target| {
                         !offers("tests")
@@ -245,9 +273,11 @@ impl Ledger {
                     return Err("session changed".into());
                 }
                 let tid = result["turn_id"].as_str().ok_or("missing turn identity")?;
-                let slot = if result["request_id"] == task.request_id {
+                let slot = if self.submitted && result["request_id"] == task.request_id {
                     &mut self.turn
-                } else if result["request_id"] == format!("{}-check", task.request_id) {
+                } else if self.checked
+                    && result["request_id"] == format!("{}-check", task.request_id)
+                {
                     &mut self.check
                 } else {
                     return Err("unexpected work identity".into());
