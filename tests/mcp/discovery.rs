@@ -298,32 +298,48 @@ async fn exact_page_budgets_follow_the_negotiated_mcp_version() {
     let modern = host.client(false).await;
     let legacy = host.client(true).await;
     let sid = open(&modern, "wire").await;
-    start(&modern, &sid, "r", "large-review").await;
+    start(&modern, &sid, "r", "한글 0123456789").await;
     let turn = finish(&modern, &sid, "r").await;
     let tid = turn["turn_id"].as_str().unwrap();
+    let answer = json!({"session_id":sid,"request_id":"r","view":"answer"});
+    let complete = call(&modern, "turn_read", answer.clone()).await;
+    assert_eq!(complete["has_more"], false);
+    let mut end = answer.clone();
+    end["page_token"] = complete["next_page_token"].clone();
+    let last = turn["next_cursor"].as_u64().unwrap();
+    let before_last = format!("e:{tid}:{}", last - 1);
     for (client, typed) in [(&legacy, false), (&modern, true)] {
         for (tool, mut args) in [
             (
                 "turn_read",
                 json!({"session_id":sid,"request_id":"r","view":"status"}),
             ),
+            ("turn_read", answer.clone()),
+            ("turn_read", end.clone()),
             (
                 "turn_read",
-                json!({"session_id":sid,"request_id":"r","view":"answer"}),
+                json!({"session_id":sid,"request_id":"r","view":"events","page_token":before_last}),
             ),
             ("workspace_events", json!({"from_start":true,"limit":1})),
             ("session_history", json!({"session_ids":[sid],"limit":1})),
         ] {
             // Keep the client's actual result envelope, including the legacy omission.
             let mut expected = wire_result(client, tool, &args).await;
-            assert_eq!(expected["isError"], false);
+            assert_eq!(expected["isError"], false, "{tool} {args}");
             assert_eq!(expected.get("resultType").is_some(), typed);
-            if args["view"] == "answer" {
+            if args == answer {
                 let body = &mut expected["structuredContent"];
                 body["answer_chunk"] = json!("한");
                 body["next_page_token"] = json!(format!("a:{tid}:{}", "한".len()));
-                assert_eq!(body["has_more"], true);
+                body["has_more"] = json!(true);
                 expected["content"][0]["text"] = json!(body.to_string());
+            } else if args == end {
+                assert_eq!(expected["structuredContent"]["answer_chunk"], "");
+                assert_eq!(expected["structuredContent"]["has_more"], false);
+            } else if args["view"] == "events" {
+                let events = expected["structuredContent"]["events"].as_array().unwrap();
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0]["seq"], last);
             }
             let size = serde_json::to_vec(&expected).unwrap().len();
             args["max_bytes"] = json!(size - 1);
