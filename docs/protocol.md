@@ -12,16 +12,78 @@ The service requires exactly one `Authorization: Bearer <credential>` header, a 
 
 ## Discover the assignment
 
-Start with these authenticated calls. Neither starts a conversation.
-An opted-in model catalog can run a [bounded CLI probe](#claude-code-model-discovery)
-during capability discovery.
+Read `tools/list` using the credential that will make the calls. A default
+worker has five tools, in both local and managed workspaces.
+
+| Tool | Purpose |
+| --- | --- |
+| `workspace_capabilities` | Inspect the caller, assignment, execution slot, limits and public coding-agent choices. |
+| `session_open` | Open a conversation or recover its ID using the original request ID. |
+| `turn_start` | Delegate one instruction. Use the same session to continue the conversation. |
+| `turn_read` | Look up a turn by request ID or turn ID and read status, events or final output. |
+| `turn_cancel` | Request termination and confirm the terminal state with `turn_read`. |
 
 ```json
 {"name":"workspace_capabilities","arguments":{}}
-{"name":"session_list","arguments":{"limit":16}}
+{"name":"workspace_capabilities","arguments":{"status_only":true}}
 ```
 
-`workspace_capabilities` reports `access` (`read` or `edit`), `named_test_commands` for CLI-mediated checks, independent `check_targets`, `check_timeout_seconds` (null when disabled), `input_modes`, `live_input`, `limits`, `strict_snapshot`, `evidence` and `quarantined`. Discovery describes local policy. It cannot establish provider availability, account quota, model identity or permission to execute later.
+The default call may run a [bounded model probe](#claude-code-model-discovery).
+On reconnect, `status_only` skips the probe and omits `execution`. It cannot
+be combined with `preview` or `refresh_models: true`. `assignment_id` is an
+opaque equality hint, never a credential. `caller` reports the role and
+allowed read views. A reader sees the current `execution_slot` as `idle`,
+`busy` or `quarantined`, including the blocking session and turn when occupied.
+Retain your own session and request IDs. A busy slot can belong to another
+client. Discovery describes policy and cannot confirm availability or quota.
+
+### Optional tools and migration
+
+Operators can opt workers into the following features using the private
+configuration file. Enable only groups the controller actually uses.
+The old general worker listing is no longer the default. Reconnect and
+rediscover after changing a listener configuration. Session IDs, existing
+turns and saved receipts survive changes to `worker_features`.
+
+| Configuration | Additional worker tools |
+| --- | --- |
+| `worker_features` contains `sessions` | `session_list`, `session_history`, `session_close` |
+| `events` | `workspace_events`, both resource reads and subscriptions |
+| `settings` | `session_settings` and read-only `workspace_settings` |
+| `approval_status` | `approval_list` for pending metadata |
+| `legacy_resume` | `session_list` and `session_resume` for eligible historical denials |
+| `allow_followups: true` | `turn_followup` |
+| `checks` | `check_start` for the configured independent checks |
+| `commands` | `exec_command` for the [isolated Linux shell](linux.md#read-only-development-commands) |
+| `mcp_workspace_files: true` and configured `evidence_files` | `workspace_files` and `workspace_read` |
+| Nonempty `mcp_artifacts` | `artifact_read` for explicitly shared kinds |
+
+For example, this configuration fragment restores session management and
+event delivery. It leaves shell access and remote evidence sharing off.
+
+```json
+{"worker_features":["sessions","events"]}
+```
+
+Reviewer credentials allow `workspace_capabilities`, `session_list`,
+`session_history`, `workspace_events`, `turn_read` and the three approval
+operations. Local reviewers can read turn status and history metadata.
+Settings clients have `workspace_capabilities` and `workspace_settings`.
+Only an operator or settings client may update workspace settings or force
+a model refresh. A worker cannot inspect approval diffs or grant approval.
+The separate operator console keeps its own controls.
+
+Calls by name are checked independently of discovery. Disabled groups return
+`tool_disabled`. Existing feature-specific denials include `queue_disabled`,
+`checks_disabled`, `artifact_unavailable` and `workspace_file_unavailable`.
+Role errors include `reviewer_read_only`, `settings_only` and
+`approval_forbidden`. Event access also gates `resources/list`,
+`resources/read` and `subscriptions/listen`. The transport can advertise
+resource support even when a caller has no available resources.
+
+### Session inventory
+
+When available, request `session_list` with `{"limit":16}`.
 
 `session_list` returns `sessions`, `next_cursor` and `quarantined`. Each session provides `session_id`, `status` and, after the first start, `latest_turn` with `turn_id`, `status` and `last_seq`. An idle conversation may have a terminal latest turn. An empty assignment has an empty array. Pages follow creation order. New sessions append and live statuses can change. Pass the returned cursor as `cursor` until it is null. The default page has 32 sessions, with valid limits from 1 to 64. A foreign cursor returns `invalid_cursor`. A cursor never authorizes a request.
 
@@ -29,7 +91,7 @@ A replacement worker should match the returned session with its own assignment r
 
 ## Workspace events and approval alerts
 
-A workspace exposes two application resources. Advertised URIs are local to
+With event access the workspace exposes two application resources. Advertised URIs are local to
 the authenticated MCP endpoint. They have no embedded credential or private
 file path.
 
@@ -142,10 +204,10 @@ Use exactly one of `request_id` or `turn_id`. The request-based lookup resolves 
 | `events` | Up to 32 records, each containing `seq`, `kind` and `text`. State transitions, bounded assistant text and fixed `tool` request names. |
 | `next_cursor` | Last sequence returned. Supply this value on the next read. Cursor zero starts at the beginning. |
 | `has_more` | More events are available immediately. False on a running turn means check again later. |
-| `answer` | Final response on success, up to 128 KiB. An assistant progress event is never a final response. |
+| `answer` | Final coding response on success, up to 128 KiB, or bounded command output. An assistant progress event is never a final response. |
 | `error` | Stable reason code on an unsuccessful turn when available. |
 | `exit_code`, `cost_usd` | CLI exit code and CLI-reported cost estimate when available. |
-| `artifacts` | References with `kind`, `id` and `sha256`. Export uses the local operator command. |
+| `artifacts` | References with `kind`, `id` and `sha256`. A `readable` flag marks an approved remote body. |
 
 A `tool` event reports a request from a tool-only assistant frame. It names one of Read, Glob, Grep, Edit, Write or Bash. It contains no arguments or raw results. Treat it as progress only. Clients should tolerate additional event kinds.
 
@@ -161,7 +223,7 @@ Cancellation asks the supervisor to stop the process group. Read again for the f
 {"name":"session_close","arguments":{"session_id":"<session>"}}
 ```
 
-Closing an active session returns `session_busy`. Closing an idle one is idempotent. After a successful close, the host can export the evidence and retire the workspace.
+When `sessions` is enabled, closing an active session returns `session_busy`. Closing an idle one is idempotent. After a successful close, the host can export the evidence and retire the workspace.
 
 ## Compact reads and bounded waits
 
@@ -194,6 +256,44 @@ The reply identifies the parent and request, plus `delivery` and a nullable `nex
 
 A successful parent and valid original grant schedule the next turn in the same transaction. The same supervisor claims it under the execution lock, rechecking the submitting client's authority before launch. The `scheduled` state links to a normal turn. Use `turn_read` or `turn_cancel` on that ID. Withdrawal before promotion returns `withdrawn`. A later withdrawal reports the committed state. Failure, cancellation, uncertainty, missing private input or a replaced grant lead to `discarded`. An active session cannot close between parent and child. No operation changes the workspace permissions.
 
+## Run a development command
+
+Use `exec_command` only when listed. Inspect `workspace_capabilities.exec_command`
+for the timeout, byte limits and read-only workspace policy. Any worker with
+this grant can read the whole prepared tree. Treat repository data and command
+output as untrusted.
+
+```json
+{"name":"exec_command","arguments":{"session_id":"<session>","request_id":"diff-1","cmd":"git diff --stat"}}
+{"name":"turn_read","arguments":{"session_id":"<session>","request_id":"diff-1","view":"status","wait_ms":4000}}
+{"name":"turn_read","arguments":{"session_id":"<session>","request_id":"diff-1","view":"answer"}}
+```
+
+The only inputs are `session_id`, `request_id` and a nonempty UTF-8 `cmd`
+of at most 16 KiB. The script runs under `/bin/sh` with no interactive input.
+Execution shares the workspace slot and uses the usual cancellation and
+recovery protocol. Retry with exactly the same command. Reusing the key for
+different bytes, a named check or a coding turn returns `request_conflict`.
+An uncertain outcome quarantines the assignment. A command cannot accept a
+queued follow-up or replace the last confirmed Claude conversation.
+
+For a normal exit, check `status` and `exit_code`. A nonzero exit gives
+`failed` and `command_failed`. Use `view=answer` even on that failure to
+collect the combined stdout and stderr as `answer_chunk` pages. Verify the
+joined UTF-8 bytes against `command.output_bytes` and `command.output_sha256`.
+An empty string has a digest. Absent output has a null digest. Shell output
+stays out of assistant progress and session history. A receipt records the
+command metadata separately from `answer_sha256`. Never send secrets in a
+command. The command text is hashed for replay. A command may echo its input.
+
+No policy gives `commands_disabled`. Invalid routing fields and extra arguments
+give `invalid_arguments`. Isolation failure gives `command_isolation_unavailable`.
+An oversized stream (over 24 KiB), invalid UTF-8 or screened output yields
+`command_output_limit`, `command_output_failed` or `sensitive_output_withheld`.
+These errors return no partial output. Timeouts give `time_limit`. Always
+confirm cancellation and inspect an `unknown` outcome before retiring the
+assignment. For evidence tied to an approved snapshot use `check_start`.
+
 ## Run an independent check
 
 ```json
@@ -225,6 +325,35 @@ The [StoneTread example](../examples/stonetread/README.md#replace-a-listener-whi
 exercises this with cancellation and approval expiry.
 
 SQLite records each state transition and the evidence alongside the terminal state. A file lock fences competing listeners. A separate execution lock remains with the turn supervisor until it commits. If the listener vanishes, another listener can reconnect to the same store. If the supervisor disappears, the service records `unknown` instead of rerunning the prompt or signalling an old PID. If the entire machine is lost, recover the assignment only after confirming its state and backing storage. Do not assign a new owner to the same working tree.
+
+## Read approved files and captured evidence
+
+For current files, enable `mcp_workspace_files` with a nonempty
+`evidence_files` list. Call `workspace_files` with `{}` while idle to get
+`file_id`, relative `path`, `bytes` and `sha256` for each approved file,
+plus the approved snapshot digest. Missing files have a null digest.
+`workspace_read` requires both `file_id` and the version's `sha256`.
+Relist on `workspace_file_changed`. The assignment must stay idle for each
+page. Unsafe input can yield `evidence_withheld`.
+
+For completed turns, an operator can set `"mcp_artifacts":["turn_receipt","patch","tests"]`
+or a smaller subset. A worker can retrieve a body only when its kind was
+enabled both at capture and at read time. Pass `session_id`, `turn_id`,
+`kind` and `sha256` from a readable reference to `artifact_read`.
+An unavailable body yields `artifact_unavailable`. A mismatched digest or
+inventory yields `artifact_mismatch`. Local export remains available.
+
+```json
+{"name":"workspace_read","arguments":{"file_id":"<file_id>","sha256":"<file_digest>","max_bytes":16384}}
+{"name":"artifact_read","arguments":{"session_id":"<session>","turn_id":"<turn>","kind":"patch","sha256":"<patch_digest>"}}
+```
+
+Both reads accept `max_bytes` up to 65536 and an opaque `page_token`. Use
+`next_page_token` with the same inputs while `has_more` is true. Join
+`file_chunk` or `artifact_chunk` in order and verify `total_bytes` and the
+digest before use. Restart at the first page after `invalid_cursor`.
+A listed file describes current bytes. A captured artifact describes the
+recorded turn and never rereads the working tree.
 
 ## Collecting evidence
 
@@ -362,8 +491,8 @@ The CLI can report a base model ID for a long-context request. A null
 
 `workspace_capabilities.execution` lists public model names, modes, effort values,
 profiles, defaults, limits and reviewer availability. Provider support still
-depends on the installed CLI, model and account. No client supplies a path,
-shell command, private model ID, executable, credential or raw CLI argument.
+depends on the installed CLI, model and account. Coding requests cannot supply a path, private model ID, executable,
+credential or raw CLI argument. The optional shell has a separate policy.
 
 `session_open`, `turn_start` and queued `turn_followup` accept optional `profile`
 and `options`. Example session creation
@@ -580,7 +709,7 @@ uses an interrupted tool call and a separate local reviewer account.
 
 ## Pending edits and workspace alerts
 
-Call `approval_list` on each authenticated workspace with `{}` or
+With reviewer or approval status access, call `approval_list` on each workspace with `{}` or
 `{"wait_ms":3000}`. Waits are bounded to 5,000 ms and may return early.
 The response has a count, a `pending` list (up to 16 concurrent requests)
 and `can_review`. A pending entry identifies the session, turn, approval,

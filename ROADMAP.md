@@ -19,6 +19,10 @@ look up the original turn, and send a follow-up in the same session. The
 [protocol guide](docs/protocol.md) lists the supported tools. The
 [architecture guide](docs/architecture.md) describes execution, recovery and operator reads.
 
+Default workers see `workspace_capabilities`, `session_open`, `turn_start`,
+`turn_read` and `turn_cancel`. Other tools depend on [caller role and
+operator configuration](docs/protocol.md#optional-tools-and-migration).
+
 | Tool | Current behavior |
 | --- | --- |
 | `workspace_capabilities` | Inspect policy, authorization mode and available CLI choices without starting a turn. |
@@ -35,6 +39,9 @@ look up the original turn, and send a follow-up in the same session. The
 | `turn_start` | Queue one instruction and recognize retries by request ID. |
 | `turn_read` | Poll or wait for progress and page through results within a byte limit. |
 | `turn_followup` | Queue a next turn, check delivery or withdraw a pending instruction. |
+| `workspace_files`, `workspace_read` | List and read approved text at a pinned digest while idle. |
+| `exec_command` | Run an isolated noninteractive command on a read-only Linux working tree. |
+| `artifact_read` | Retrieve explicitly shared receipts, patches and test excerpts. |
 | `check_start` | Run a named Linux check against approved files without invoking a model. |
 | `turn_cancel` | Request termination and check the final state with `turn_read`. |
 | `session_close` | Close an idle conversation and retain its recorded results. |

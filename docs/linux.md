@@ -203,6 +203,52 @@ The JSON includes a `files` map and `sha256`. The digest covers the compact UTF-
 
 The scope is `approved_text_files_v1`. Unlisted files and directories are outside the claim. Listed deletions and creations change the digest. Symlinks, hardlinks, non-text files, executable files and unsafe paths are rejected under the same limits as [evidence capture](protocol.md#collecting-evidence). Ordinary permission bits, ownership and timestamps are outside the digest. Protect the prepared tree from concurrent external writers. Use an immutable source and separate OS isolation for complete repository integrity.
 
+## Read-only development commands
+
+Leave `commands` absent on general installations. To offer `exec_command`,
+prepare a fresh Linux assignment with an independently maintained image.
+The following example adds one tool to the default five.
+
+```json
+{"commands":{"root":"/opt/ade/command-root","timeout_seconds":60}}
+```
+
+This grants **every worker of the assignment** read access to the full
+working tree, including untracked files, hidden files and Git history.
+Use a clean checkout and remove credentials, sensitive remotes, host
+sockets, device nodes and nested mounts. Keep source-control publishing,
+model profiles and ADE state outside both roots. Use `mcp_workspace_files`
+instead when sharing only approved text. The shell grant is independent of
+the Claude read or edit policy. Enabling, changing or removing `commands`
+changes the assignment binding. Keep an existing assignment and prepare
+separate state to give a new controller shell access.
+
+Install `/usr/bin/bwrap` with unprivileged user namespaces. Use an absolute,
+canonical, trusted image directory with `/bin/sh`, required libraries,
+empty `/dev`, `/proc`, `/tmp` and `/workspace` mount points and only the
+desired development tools. Include Git or other utilities as needed. Keep
+the image and its parents protected against changes. Configure a deadline
+of 1 to 3600 seconds. Run `budeul-ade check --config "$CONFIG"` before
+serving. Startup probes the actual sandbox, including its script transport.
+Unsupported platforms and failed probes reject the configuration.
+
+ADE uses [Bubblewrap](https://github.com/containers/bubblewrap) with private
+namespaces, cleared environment, dropped capabilities, read-only image and
+workspace mounts, and a fresh 64 MiB temporary filesystem. The command
+starts at `/workspace` with `HOME=/tmp` and a fixed `PATH`. Stdin is closed
+to interaction. Commands have no external network, provider credential or
+writable checkout. Set scratch output paths explicitly, for example
+`CARGO_TARGET_DIR="$HOME/target" cargo test --offline` with sufficient
+space and preinstalled dependencies. Small images may support inspection
+only. Use named checks for reproducible verification on the approved inputs.
+
+Treat an arbitrary command as untrusted code. Enforce process, memory,
+CPU, disk and other limits at the VM or cgroup boundary. Review the
+[Bubblewrap options](https://manpages.debian.org/trixie/bubblewrap/bwrap.1.en.html)
+for your distribution. Output screening is a last check. It cannot make a
+checkout containing secrets safe to share. See [command recovery and
+errors](protocol.md#run-a-development-command).
+
 ## Independent Linux checks
 
 This opt-in path uses `check_start`. It runs independently of Claude Code and does not grant Bash access to the agent. Example configuration fields follow.
