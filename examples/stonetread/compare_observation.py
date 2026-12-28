@@ -118,6 +118,7 @@ def summarize(task, results):
             "model_ms": sum(step["elapsed_ms"] for step in steps),
             "status_requests": sum(row["status_requests"] for row in rows),
             "status_ms": sum(row["elapsed_ms"] for row in rows),
+            "connections": sum(row["connections"] for row in rows),
             "notifications": sum(row["notifications"] for row in rows),
             "probes": sum(row["probes"] for row in rows),
         }

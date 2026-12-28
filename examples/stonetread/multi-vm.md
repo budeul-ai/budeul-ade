@@ -97,7 +97,11 @@ git -C "$CLEAN" diff --cached
 After accepting the diff, use a local branch for the candidate. The
 [packager](package_change.py) compares the patch digest to the host report,
 replays the patch in a temporary Git index, and verifies the entire tree
-and single parent. It leaves the operator's index untouched.
+and single parent. Run it from the repository root or pass `--repo`.
+It checks every exported Git blob and executable bit. It rejects partial or
+transformed exports and leaves the operator's index untouched. This example
+packages regular files. For submodules or links, use an operator-verified
+checkout that accounts for those inputs.
 
 ```sh
 git -C "$CLEAN" switch -c "$BRANCH"
@@ -114,6 +118,7 @@ SHA-256 from `bundle/handoff.json` through the trusted operator channel.
 In a fresh VM B directory, verify the bytes before extracting them.
 
 ```sh
+set -euo pipefail
 printf '%s  source.tar\n' "$ARCHIVE_SHA256" | sha256sum --check -
 mkdir source
 tar -xf source.tar -C source
@@ -123,13 +128,16 @@ For a Rust project, stage the locked dependencies separately. Build as an
 unprivileged user in an isolated builder with read-only source, no network
 and a separate writable target directory. Generate manifests outside the
 source tree. Check for missing and additional files as well as hash changes.
-Projects using Git archive filters, submodules or external large files
-need an explicit check of every build input.
+Create a new build directory per candidate. Reusing a previous Cargo target
+can keep stale binaries when archive entries have older timestamps. Verify
+any external dependencies or large file objects separately.
 
 ```sh
+set -euo pipefail
 cd source
 find . -type f -print0 | sort -z | xargs -0 sha256sum > ../source.sha256
-export CARGO_TARGET_DIR="$HOME/build-output"
+CARGO_TARGET_DIR=$(mktemp -d -p "$HOME" ade-build.XXXXXXXX)
+export CARGO_TARGET_DIR
 cargo build --locked --offline
 cargo test --locked --offline --no-run --message-format=json > ../build.json
 find . -type f -print0 | sort -z | xargs -0 sha256sum | cmp - ../source.sha256

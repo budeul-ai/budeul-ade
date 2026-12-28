@@ -39,9 +39,11 @@ class Candidate(unittest.TestCase):
                 )
 
             git("init", "-q", "-b", "main")
-            source = repo / "change.txt"
+            (repo / "src").mkdir()
+            (repo / "outside.txt").write_text("unchanged\n")
+            source = repo / "src/change.txt"
             source.write_text("before\n")
-            git("add", "change.txt")
+            git("add", "src/change.txt", "outside.txt")
             git("commit", "-qm", "Base")
             base = git("rev-parse", "HEAD").decode().strip()
             source.write_text("after\n")
@@ -78,8 +80,20 @@ class Candidate(unittest.TestCase):
                 hashlib.sha256((out / "source.tar").read_bytes()).hexdigest(),
             )
             with tarfile.open(out / "source.tar") as tar:
-                self.assertEqual(tar.getnames(), ["change.txt"])
-                self.assertEqual(tar.extractfile("change.txt").read(), b"after\n")
+                self.assertEqual(
+                    tar.getnames(), ["outside.txt", "src", "src/change.txt"]
+                )
+                self.assertEqual(tar.extractfile("src/change.txt").read(), b"after\n")
+            with self.assertRaisesRegex(ValueError, "root"):
+                package(repo / "src", base, candidate, report, patch, root / "partial")
+            self.assertFalse((root / "partial").exists())
+            attributes = repo / ".git/info/attributes"
+            attributes.parent.mkdir(parents=True, exist_ok=True)
+            attributes.write_text("outside.txt export-ignore\n")
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                package(repo, base, candidate, report, patch, root / "omitted")
+            self.assertFalse((root / "omitted").exists())
+            attributes.write_text("")
             self.assertEqual(git("write-tree"), index)
             with self.assertRaises(ValueError):
                 package(repo, base, candidate, report, patch + b"changed", root / "bad")

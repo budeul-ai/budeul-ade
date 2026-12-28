@@ -6,10 +6,39 @@ import hashlib
 import json
 import os
 import subprocess
+import tarfile
 import tempfile
 from pathlib import Path
 
 from verify_workspaces import digest, revision
+
+
+def verify_archive(archive, listing):
+    """Reject partial or transformed exports before creating a handoff."""
+    expected = {}
+    for entry in listing.rstrip("\0").split("\0"):
+        info, path = entry.split("\t", 1)
+        mode, kind, oid = info.split()
+        if kind != "blob" or mode not in ("100644", "100755"):
+            raise ValueError("this build example needs a tree of regular files")
+        expected[path] = (mode, oid)
+    with tarfile.open(archive, "r:") as bundle:
+        for item in bundle:
+            if item.isdir():
+                continue
+            if not item.isfile() or item.name not in expected:
+                raise ValueError("unexpected archive entry")
+            mode, oid = expected.pop(item.name)
+            # Git hashes the type and size header along with each blob.
+            blob = hashlib.new("sha1" if len(oid) == 40 else "sha256")
+            blob.update(f"blob {item.size}\0".encode())
+            with bundle.extractfile(item) as content:
+                for block in iter(lambda: content.read(1024 * 1024), b""):
+                    blob.update(block)
+            if blob.hexdigest() != oid or bool(item.mode & 0o111) != (mode == "100755"):
+                raise ValueError("exported file differs from the candidate")
+    if expected:
+        raise ValueError("incomplete source archive")
 
 
 def package(repo, base, head, report, patch, output):
@@ -50,6 +79,8 @@ def package(repo, base, head, report, patch, output):
                 .strip()
             )
 
+        if git("rev-parse", "--show-prefix"):
+            raise ValueError("select the repository root")
         if git("rev-list", "--parents", "-1", head).split() != [head, base]:
             raise ValueError("candidate must be one commit directly on the pinned base")
         git("read-tree", base)
@@ -57,9 +88,13 @@ def package(repo, base, head, report, patch, output):
         tree = git("write-tree")
         if tree != git("rev-parse", head + "^{tree}"):
             raise ValueError("candidate contains changes outside the approved patch")
-        output.mkdir(mode=0o700)
         archive = (output / "source.tar").resolve()
-        git("archive", "--format=tar", "--output=" + str(archive), head)
+        with tempfile.TemporaryDirectory(dir=archive.parent.parent) as temp:
+            candidate = Path(temp) / "source.tar"
+            git("archive", "--format=tar", "--output=" + str(candidate), head)
+            verify_archive(candidate, git("ls-tree", "-rz", "--full-tree", head))
+            output.mkdir(mode=0o700)
+            candidate.rename(archive)
     checksum = hashlib.sha256()
     with archive.open("rb") as source:
         for block in iter(lambda: source.read(1024 * 1024), b""):
@@ -105,6 +140,7 @@ def main():
         ValueError,
         TypeError,
         KeyError,
+        tarfile.TarError,
         subprocess.SubprocessError,
     ) as error:
         parser.error(f"cannot verify or package this change ({type(error).__name__})")

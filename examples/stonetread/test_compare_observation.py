@@ -25,7 +25,14 @@ class Comparison(unittest.TestCase):
                 check_id=None,
                 verification={"receipt_sha256": "c" * 64, "answer_sha256": "d" * 64},
                 model_calls=1,
-                decisions=[{"tool": "turn_read", "elapsed_ms": 8}],
+                decisions=[
+                    {
+                        "tool": "turn_read",
+                        "elapsed_ms": 8,
+                        "status": "succeeded",
+                        "status_at_ms": 1510,
+                    }
+                ],
                 observations=[
                     {
                         "mode": mode,
@@ -34,6 +41,7 @@ class Comparison(unittest.TestCase):
                         "status_requests": 4 - i,
                         "elapsed_ms": 1500,
                         "notifications": i,
+                        "connections": i,
                         "probes": 0,
                     }
                 ],
@@ -56,6 +64,8 @@ class Comparison(unittest.TestCase):
         self.assertEqual(output["events"]["model_calls"], 1)
         self.assertEqual(output["events"]["status_requests"], 3)
         self.assertEqual(output["poll"]["wall_ms"], 1600)
+        self.assertEqual(output["events"]["terminal_ms"], 1510)
+        self.assertEqual(output["events"]["connections"], 1)
         self.assertNotIn("input_tokens", output["poll"])
 
     def test_reject_different_evidence_and_fallbacks(self):
