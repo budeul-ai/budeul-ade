@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::command::*;
 use crate::execution::ExecutionOverrides;
 mod page;
-pub use page::render;
+pub use page::{ToolFormat, render};
 
 fn valid_prompt(prompt: &str) -> bool {
     !prompt.trim().is_empty() && !prompt.contains('\0') && prompt.len() <= MAX_PROMPT

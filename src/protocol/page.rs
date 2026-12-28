@@ -3,14 +3,37 @@ use crate::{
     Result,
     command::{EVENT_PAGE as PAGE, Reply, TurnData, View},
 };
-use rmcp::model::CallToolResult;
+use rmcp::model::{CallToolResult, ProtocolVersion};
 use serde_json::{Value, json};
 const SMALL: crate::Error = crate::Error::BudgetTooSmall;
-fn encoded_size(value: &Value) -> usize {
-    serde_json::to_vec(&CallToolResult::structured(value.clone())).map_or(usize::MAX, |v| v.len())
+
+#[derive(Clone, Copy)]
+pub enum ToolFormat {
+    Legacy,
+    Typed,
+}
+
+impl ToolFormat {
+    // Mirror rmcp's result shaping. A missing version uses the legacy format.
+    pub fn for_version(version: Option<&ProtocolVersion>) -> Self {
+        if version.is_some_and(|v| v.as_str() >= ProtocolVersion::V_2026_07_28.as_str()) {
+            Self::Typed
+        } else {
+            Self::Legacy
+        }
+    }
+
+    fn size(self, value: &Value) -> usize {
+        let mut result = CallToolResult::structured(value.clone());
+        if matches!(self, Self::Legacy) {
+            result.result_type = None;
+        }
+        serde_json::to_vec(&result).map_or(usize::MAX, |v| v.len())
+    }
 }
 
 fn answer_page(
+    format: ToolFormat,
     mut result: Value,
     answer: Option<String>,
     prefix: &str,
@@ -27,26 +50,38 @@ fn answer_page(
     if !text.is_char_boundary(start) {
         return Err(crate::Error::InvalidCursor);
     }
-    // Reserve the largest possible cursor. Each input byte occurs in structured
-    // JSON and in an escaped JSON string. Count both in one pass, then verify
-    // the complete serialized result in the caller.
+    // Measure the envelope with `true` and no cursor digits, the smallest case.
+    // Each input byte occurs in structured JSON and in an escaped JSON string.
+    // Count both in one pass, then verify the complete result in the caller.
     result["answer_chunk"] = json!("");
-    result["has_more"] = json!(false);
-    result["next_page_token"] = json!(format!("{prefix}{}", text.len()));
-    let mut left = budget.saturating_sub(encoded_size(&result));
+    result["has_more"] = json!(true);
+    result["next_page_token"] = json!(prefix);
+    let mut left = budget.saturating_sub(format.size(&result));
     let mut end = start;
+    let cost = |byte| match byte {
+        b'"' | b'\\' => 6,
+        b'\n' | b'\t' | b'\r' | 8 | 12 => 5,
+        0..=31 => 13,
+        _ => 2,
+    };
     for byte in text[start..].bytes() {
-        let size = match byte {
-            b'"' | b'\\' => 6,
-            b'\n' | b'\t' | b'\r' | 8 | 12 => 5,
-            0..=31 => 13,
-            _ => 2,
-        };
+        let size = cost(byte);
         if size > left {
             break;
         }
         left -= size;
         end += 1;
+    }
+    // Each decimal digit and the extra byte in "false" appear twice. Trim
+    // only the tail to make room for them, then keep whole UTF-8 characters.
+    while end > start {
+        let digits = end.ilog10() as usize + 1;
+        let extra = 2 * (digits + usize::from(end == text.len()));
+        if extra <= left {
+            break;
+        }
+        end -= 1;
+        left += cost(text.as_bytes()[end]);
     }
     let end = text.floor_char_boundary(end);
     if start == end && end != text.len() {
@@ -58,10 +93,10 @@ fn answer_page(
     Ok(result)
 }
 
-pub fn render(reply: Reply) -> Result<Value> {
+pub fn render(reply: Reply, format: ToolFormat) -> Result<Value> {
     let data = match reply {
         Reply::Value(v) => return Ok(v),
-        Reply::Page(page) => return collection(*page),
+        Reply::Page(page) => return collection(*page, format),
         Reply::Turn(d) => d,
     };
     let TurnData {
@@ -75,13 +110,13 @@ pub fn render(reply: Reply) -> Result<Value> {
     let budget = a.max_bytes.unwrap_or(60 * 1024) as usize;
     match a.view {
         Some(View::Status) => {
-            return (encoded_size(&result) <= budget)
+            return (format.size(&result) <= budget)
                 .then_some(result)
                 .ok_or(SMALL);
         }
         Some(View::Answer) => {
-            let page = answer_page(result, answer, &prefix, start, budget)?;
-            return (encoded_size(&page) <= budget).then_some(page).ok_or(SMALL);
+            let page = answer_page(format, result, answer, &prefix, start, budget)?;
+            return (format.size(&page) <= budget).then_some(page).ok_or(SMALL);
         }
         None => {
             if let Some(answer) = answer {
@@ -99,7 +134,7 @@ pub fn render(reply: Reply) -> Result<Value> {
             result["next_page_token"] = json!(format!("{prefix}{seq}"));
             result["has_more"] = json!(n < count);
             result["events"] = json!(&events[..n]);
-            if encoded_size(&result) <= budget {
+            if format.size(&result) <= budget {
                 return Ok(result);
             }
             if n <= 1 {
@@ -128,7 +163,7 @@ fn row_size(row: &Value) -> Result<usize> {
         - 2)
 }
 
-fn collection(page: crate::command::Page) -> Result<Value> {
+fn collection(page: crate::command::Page, format: ToolFormat) -> Result<Value> {
     let mut body = page.body;
     body[page.key] = json!([]);
     body["has_more"] = json!(false);
@@ -141,7 +176,7 @@ fn collection(page: crate::command::Page) -> Result<Value> {
         body["next_cursor"] = Value::String(cursor);
         let more = content.len() + 1 < total || page.more;
         body["has_more"] = json!(more);
-        let envelope = encoded_size(&body);
+        let envelope = format.size(&body);
         if content.is_empty()
             && envelope + delta > page.max_bytes
             && let Some(item) = value.as_object_mut()
@@ -164,7 +199,92 @@ fn collection(page: crate::command::Page) -> Result<Value> {
         content.push(value);
     }
     body[page.key] = Value::Array(content);
-    (encoded_size(&body) <= page.max_bytes)
+    (format.size(&body) <= page.max_bytes)
         .then_some(body)
         .ok_or(SMALL)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PREFIX: &str = "a:turn:";
+
+    fn page(text: &str, start: usize, end: usize) -> Value {
+        json!({
+            "status": "succeeded",
+            "answer_chunk": &text[start..end],
+            "has_more": end < text.len(),
+            "next_page_token": format!("{PREFIX}{end}"),
+        })
+    }
+
+    fn read(text: &str, start: usize, budget: usize) -> Result<Value> {
+        let result = json!({"status": "succeeded"});
+        answer_page(
+            ToolFormat::Typed,
+            result,
+            Some(text.to_owned()),
+            PREFIX,
+            start,
+            budget,
+        )
+    }
+
+    // Each page comes back at its measured size. One byte less gives the
+    // previous boundary, or an error when not even one character fits.
+    fn check_pages(text: &str, start: usize) {
+        for (offset, c) in text[start..].char_indices() {
+            let previous = start + offset;
+            let want = page(text, start, previous + c.len_utf8());
+            let budget = ToolFormat::Typed.size(&want);
+            assert_eq!(read(text, start, budget).ok(), Some(want));
+            let below = read(text, start, budget - 1);
+            if previous == start {
+                assert!(matches!(below, Err(crate::Error::BudgetTooSmall)));
+            } else {
+                assert_eq!(below.ok(), Some(page(text, start, previous)));
+            }
+        }
+    }
+
+    #[test]
+    fn exact_budget_fits_a_non_final_character() {
+        check_pages("ab", 0);
+    }
+
+    #[test]
+    fn cursor_digits_are_charged_as_sent() {
+        // Crosses 9 to 10 and 99 to 100.
+        check_pages(&"x".repeat(101), 0);
+    }
+
+    #[test]
+    fn escapes_and_utf8_are_charged_in_both_copies() {
+        let text = "a\"\\\n\u{1}\u{e9}\u{d55c}\u{1f600}b";
+        for (start, _) in text.char_indices() {
+            check_pages(text, start);
+        }
+    }
+
+    #[test]
+    fn invalid_cursors_are_rejected() {
+        // Inside a character, past the end, and without an answer.
+        for (answer, start) in [(Some("\u{e9}"), 1), (Some("\u{e9}"), 3), (None, 1)] {
+            let answer = answer.map(str::to_owned);
+            let result = answer_page(
+                ToolFormat::Typed,
+                json!({}),
+                answer,
+                PREFIX,
+                start,
+                usize::MAX,
+            );
+            assert!(matches!(result, Err(crate::Error::InvalidCursor)));
+        }
+        // The end itself is valid and gives an empty final page.
+        let want = page("\u{e9}", 2, 2);
+        let budget = ToolFormat::Typed.size(&want);
+        assert_eq!(read("\u{e9}", 2, budget).ok(), Some(want));
+    }
 }

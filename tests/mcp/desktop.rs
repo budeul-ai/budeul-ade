@@ -243,8 +243,22 @@ async fn focused_pages_reconstruct_history_revalidate_outputs_and_stream_new_eve
     let turn = start(&c, &b, "wait", "dashboard-live").await;
     h.pids().await;
     let mut request = json!({"format":"selection","session_id":b,"known_turn_id":turn["turn_id"]});
-    let prior = pipe.call("state", request.clone());
+    // The fixture can write its PID file before the supervisor stores "Read".
+    // Save the sequence from the first snapshot that shows the event.
+    let read = json!({"kind":"tool","text":"Read"});
+    let mut prior = None;
+    for _ in 0..100 {
+        let state = pipe.call("state", request.clone());
+        let progress = &state["sessions"][0]["turns"][0]["output"]["progress"];
+        if progress.as_array().is_some_and(|p| p.contains(&read)) {
+            prior = Some(state);
+            break;
+        }
+        sleep(Duration::from_millis(40)).await;
+    }
+    let prior = prior.expect("Read event was not stored");
     let prev = &prior["sessions"][0]["turns"][0];
+    assert_eq!(prev["id"], turn["turn_id"]);
     assert_eq!(prev["status"], "running");
     request["after_seq"] = prev["events"].clone();
     db.execute(

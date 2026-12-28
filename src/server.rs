@@ -58,6 +58,15 @@ struct Ade {
 
 impl Ade {
     fn execute(&self, grant: &Grant, action: Action) -> Result<Value> {
+        self.execute_for(grant, action, protocol::ToolFormat::Typed)
+    }
+
+    fn execute_for(
+        &self,
+        grant: &Grant,
+        action: Action,
+        format: protocol::ToolFormat,
+    ) -> Result<Value> {
         let refresh = matches!(&action,Action::Capabilities(a) if a.refresh_models);
         if refresh && !grant.can_manage() {
             return Err(crate::Error::WorkspaceSettingsForbidden);
@@ -74,7 +83,7 @@ impl Ade {
             _ => self.cfg.clone(),
         };
         let result = crate::application::execute(&self.db, &cfg, grant, action)?;
-        let response = protocol::render(result)?;
+        let response = protocol::render(result, format)?;
         if !self.authority.permits(&self.cfg, grant)? {
             return Err(crate::Error::LeaseChanged);
         }
@@ -85,6 +94,7 @@ impl Ade {
         &self,
         request: CallToolRequestParams,
         grant: Option<Grant>,
+        format: protocol::ToolFormat,
     ) -> Result<Value> {
         let grant = grant.ok_or(crate::Error::LeaseChanged)?;
         let args = Value::Object(request.arguments.unwrap_or_default());
@@ -112,9 +122,10 @@ impl Ade {
         loop {
             let ade = self.clone();
             let current = grant.clone();
-            let page = tokio::task::spawn_blocking(move || ade.execute(&current, action))
-                .await
-                .map_err(|_| crate::Error::InternalFailure)??;
+            let page =
+                tokio::task::spawn_blocking(move || ade.execute_for(&current, action, format))
+                    .await
+                    .map_err(|_| crate::Error::InternalFailure)??;
             let Some((read, deadline)) = &wait else {
                 return Ok(page);
             };
@@ -269,7 +280,8 @@ impl ServerHandler for Ade {
         ctx: RequestContext<RoleServer>,
     ) -> std::result::Result<CallToolResponse, ErrorData> {
         let grant = extract_grant(&ctx);
-        let outcome = self.dispatch(request, grant).await;
+        let format = protocol::ToolFormat::for_version(ctx.protocol_version().as_ref());
+        let outcome = self.dispatch(request, grant, format).await;
         Ok(CallToolResponse::Complete(match outcome {
             Ok(value) => CallToolResult::structured(value),
             Err(code) => CallToolResult::structured_error(json!({"error":code})),
